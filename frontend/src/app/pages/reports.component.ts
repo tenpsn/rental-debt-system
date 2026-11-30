@@ -54,7 +54,7 @@ const LIST_LIMIT = 1000;
           </div>
           }
         </div>
-        <div class="tabs" style="margin-top:6px">
+        <div class="tabs tabs-3col" style="margin-top:6px">
           <button class="tab" [class.active]="tab() === 'rep'" (click)="setTab('rep')">ตามผู้แทน</button>
           <button class="tab" [class.active]="tab() === 'hospital'" (click)="setTab('hospital')">ตามโรงพยาบาล</button>
           <button class="tab" [class.active]="tab() === 'aging'" (click)="setTab('aging')">อายุหนี้</button>

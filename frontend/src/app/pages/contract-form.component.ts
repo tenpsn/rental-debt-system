@@ -134,12 +134,12 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
               <button class="btn sm" (click)="addEquipment()">+ เพิ่มรายการ</button>
             </div>
             @for (e of equipment(); track $index) {
-              <div class="grid" style="grid-template-columns:2fr 1.4fr 1.2fr 80px 40px;gap:8px;margin-bottom:8px">
-                <input [(ngModel)]="e.name" placeholder="ชื่อเครื่อง" />
-                <input [(ngModel)]="e.model" placeholder="รุ่น" />
-                <input [(ngModel)]="e.serialNo" placeholder="Serial No." />
-                <input type="number" min="1" [(ngModel)]="e.qty" />
-                <button class="btn sm" (click)="removeEquipment($index)" title="ลบ">✕</button>
+              <div class="equip-row">
+                <input class="equip-name" [(ngModel)]="e.name" placeholder="ชื่อเครื่อง" aria-label="ชื่อเครื่อง" />
+                <input class="equip-model" [(ngModel)]="e.model" placeholder="รุ่น" aria-label="รุ่น" />
+                <input class="equip-serial" [(ngModel)]="e.serialNo" placeholder="Serial No." aria-label="Serial No." />
+                <input class="equip-qty" type="number" min="1" [(ngModel)]="e.qty" placeholder="จำนวน" aria-label="จำนวน" />
+                <button class="btn sm equip-del" (click)="removeEquipment($index)" title="ลบ" aria-label="ลบรายการเครื่อง">✕</button>
               </div>
             } @empty {
               <div class="small muted">ยังไม่มีรายการเครื่อง (สามารถบันทึกภายหลังได้)</div>
