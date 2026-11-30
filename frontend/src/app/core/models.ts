@@ -10,6 +10,7 @@ export interface User {
   phone?: string | null;
   isActive?: boolean;
   lastLoginAt?: string | null;
+  hasPassword?: boolean;
   hospitalCount?: number;
 }
 
@@ -75,6 +76,7 @@ export interface Period {
   periodStart: string;
   periodEnd: string;
   dueDate: string;
+  invoiceDueDate: string | null;
   expectedAmount: number | null;
   invoiceId: string | null;
   invoiceNo: string | null;
@@ -111,7 +113,7 @@ export interface Invoice {
   usageQty: number | null;
   pricingMode: string;
   status: string;
-  paymentState: 'NOT_SENT' | 'SENT' | 'PARTIAL' | 'PAID' | 'CANCELLED';
+  paymentState: 'NOT_SENT' | 'SENT' | 'PARTIAL' | 'AWAITING_CLEARANCE' | 'PAID' | 'CANCELLED';
   outstandingAmount: number;
   chequeReceivedAmount: number;
   daysOverdue: number;
@@ -167,6 +169,8 @@ export interface Cheque {
   repName: string | null;
   deliveryMethod: string;
   companyReceivedDate: string | null;
+  depositedDate: string | null;
+  clearedDate: string | null;
   status: string;
   note: string | null;
   allocatedAmount: number;
@@ -267,6 +271,7 @@ export interface UnpaidInvoice {
   dueDate: string;
   totalAmount: number;
   outstandingAmount: number;
+  unallocatedAmount: number;
   daysOverdue: number;
   paymentState: string;
   lastDeliveredOn: string | null;
@@ -295,4 +300,36 @@ export interface DeliveryCoverageRow {
   invoiceCount: number;
   deliveredCount: number;
   undeliveredCount: number;
+}
+
+// สรุประยะเวลาที่แต่ละโรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน
+export interface TimelinessHospital {
+  hospitalId: string;
+  hospitalName: string;
+  repName: string;
+  total: number;
+  paidCount: number;
+  unpaidCount: number;
+  avgMonths: number | null;
+}
+
+// ใบแจ้งหนี้หนึ่งใบ กับจำนวนเดือนจากเดือนที่ออกใบถึงเดือนที่ได้เช็คครบ หรือถึงเดือนนี้ถ้ายังไม่ได้
+export interface TimelinessInvoice {
+  id: string;
+  invoiceNo: string;
+  contractNo: string;
+  periodNo: number | null;
+  hospitalId: string;
+  hospitalName: string;
+  repName: string;
+  totalAmount: number;
+  issueDate: string;
+  paidDate: string | null;
+  paid: boolean;
+  months: number;
+}
+
+export interface PaymentTimeliness {
+  hospitals: TimelinessHospital[];
+  invoices: TimelinessInvoice[];
 }

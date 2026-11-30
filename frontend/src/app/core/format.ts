@@ -67,7 +67,9 @@ export const PAYMENT_STATE_LABEL: Record<string, { text: string; tone: string }>
   NOT_SENT: { text: 'ยังไม่ส่ง', tone: 'amber' },
   SENT: { text: 'ส่งแล้ว รอเช็ค', tone: 'blue' },
   PARTIAL: { text: 'รับเช็คบางส่วน', tone: 'violet' },
-  PAID: { text: 'รับเช็คครบ', tone: 'green' },
+  // ได้เช็คครบยอดแล้ว แต่เงินยังไม่เข้าบัญชี ยังนับเป็นหนี้ค้าง
+  AWAITING_CLEARANCE: { text: 'รอเงินเข้า', tone: 'violet' },
+  PAID: { text: 'ชำระครบ', tone: 'green' },
   CANCELLED: { text: 'ยกเลิก', tone: '' },
 };
 
@@ -84,6 +86,15 @@ export const CHEQUE_STATUS_LABEL: Record<string, { text: string; tone: string }>
   CLEARED: { text: 'เงินเข้าแล้ว', tone: 'green' },
   BOUNCED: { text: 'เช็คเด้ง', tone: 'red' },
   RETURNED: { text: 'คืนเช็ค', tone: 'red' },
+};
+
+// สถานะเช็คที่เปลี่ยนต่อได้ ต้องตรงกับฝั่ง API
+export const NEXT_CHEQUE_STATUS: Record<string, string[]> = {
+  RECEIVED: ['DEPOSITED', 'RETURNED'],
+  DEPOSITED: ['CLEARED', 'BOUNCED'],
+  CLEARED: [],
+  BOUNCED: [],
+  RETURNED: [],
 };
 
 export const DELIVERY_METHOD_LABEL: Record<string, string> = {
@@ -139,6 +150,8 @@ export const ACTION_LABEL: Record<string, string> = {
   BULK_CREATE: 'ออกใบแจ้งหนี้หลายใบ',
   RENEW: 'ต่อสัญญา',
   CHANGE_PASSWORD: 'เปลี่ยนรหัสผ่าน',
+  INVITE_LINK: 'ขอลิงก์ตั้งรหัสผ่าน',
+  SET_PASSWORD: 'ตั้งรหัสผ่านจากลิงก์',
   SEED: 'ข้อมูลตัวอย่าง',
 };
 
@@ -150,6 +163,8 @@ export const ACTION_TONE: Record<string, string> = {
   RENEW: 'green',
   UPDATE: 'amber',
   CHANGE_PASSWORD: 'amber',
+  INVITE_LINK: 'blue',
+  SET_PASSWORD: 'amber',
   DELETE: 'red',
   CANCEL: 'red',
   UPLOAD: 'violet',
@@ -182,3 +197,13 @@ export function fileSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
+
+// กลุ่มอายุหนี้ตามจำนวนเดือน ใช้สีและชื่อเดียวกันทุกหน้า
+export type MonthBucket = 'M0_2' | 'M3_5' | 'M6_8' | 'M9';
+export const MONTH_BUCKETS: Record<MonthBucket, { label: string; color: string }> = {
+  M0_2: { label: '0-2 เดือน', color: '#12805c' },
+  M3_5: { label: '3-5 เดือน', color: '#d9a21b' },
+  M6_8: { label: '6-8 เดือน', color: '#7c3aed' },
+  M9: { label: '9 เดือนขึ้นไป', color: '#c02b2b' },
+};
+export const MONTH_BUCKET_ORDER: MonthBucket[] = ['M0_2', 'M3_5', 'M6_8', 'M9'];

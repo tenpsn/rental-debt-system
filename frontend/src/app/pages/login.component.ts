@@ -2,7 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { AuthService } from '../core/auth.service';
+import { AuthService, takeLogoutReason } from '../core/auth.service';
 import { errorMessage } from '../core/auth.interceptor';
 
 @Component({
@@ -35,8 +35,11 @@ import { errorMessage } from '../core/auth.interceptor';
           <h2>เข้าสู่ระบบ</h2>
           <p class="muted small" style="margin:4px 0 20px">ใช้บัญชีที่ผู้ดูแลระบบออกให้</p>
 
+          @if (passwordSet() && !error()) {
+            <div class="alert info" style="margin-bottom:14px">ตั้งรหัสผ่านเรียบร้อยแล้ว เข้าสู่ระบบด้วยรหัสผ่านใหม่ได้เลย</div>
+          }
           @if (expired() && !error()) {
-            <div class="alert info" style="margin-bottom:14px">หมดเวลาเข้าสู่ระบบ กรุณาเข้าสู่ระบบใหม่อีกครั้ง</div>
+            <div class="alert info" style="margin-bottom:14px">{{ logoutReason || 'หมดเวลาเข้าสู่ระบบ กรุณาเข้าสู่ระบบใหม่อีกครั้ง' }}</div>
           }
           @if (error()) {
             <div class="alert" style="margin-bottom:14px">{{ error() }}</div>
@@ -101,7 +104,11 @@ export class LoginComponent {
   readonly error = signal<string | null>(null);
   // มาจากการหมดเวลาเข้าสู่ระบบ และหน้าที่จะพากลับไปหลังล็อกอิน
   readonly expired = signal(this.route.snapshot.queryParamMap.get('expired') === '1');
-  private readonly returnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
+  // เหตุผลจากเซิร์ฟเวอร์ เช่น บัญชีถูกปิด หรือบทบาทถูกเปลี่ยน
+  readonly logoutReason = takeLogoutReason();
+  // มาจากหน้าตั้งรหัสผ่านจากลิงก์
+  readonly passwordSet = signal(this.route.snapshot.queryParamMap.get('passwordSet') === '1');
+  private readonly returnUrl =this.route.snapshot.queryParamMap.get('returnUrl');
 
   submit() {
     if (!this.email || !this.password) {

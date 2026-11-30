@@ -33,7 +33,6 @@ export const config = {
   maxUploadMb: Number(process.env.MAX_UPLOAD_MB || 10),
   corsOrigin: process.env.CORS_ORIGIN || '*',
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
-  defaultPassword: process.env.DEFAULT_PASSWORD || 'ChangeMe123!',
 };
 
 const WEAK_SECRETS = new Set(['change-me-in-production', 'secret', 'changeme']);

@@ -6,7 +6,7 @@ import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { Overview, Region, UninvoicedPeriod, UnpaidInvoice, User } from '../core/models';
-import { baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../core/format';
+import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../core/format';
 
 @Component({
   selector: 'app-dashboard',
@@ -45,18 +45,18 @@ import { baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../c
       <div class="card"><div class="empty">กำลังโหลดข้อมูล…</div></div>
     } @else if (overview(); as ov) {
       <!-- KPI -->
-      <div class="grid grid-kpi" style="margin-bottom:14px">
+      <div class="grid grid-kpi kpi-5" style="margin-bottom:14px">
         <div class="kpi violet">
           <div class="bar"></div>
-          <div class="label">งวดที่ยังไม่แจ้งหนี้</div>
-          <div class="value">{{ ov.kpi.notInvoicedPeriods }}<small> / {{ ov.kpi.totalPeriods }} งวด</small></div>
-          <div class="meta">ถึงรอบแล้ว {{ ov.kpi.dueNotInvoicedPeriods }} งวด · {{ baht(ov.kpi.dueNotInvoicedAmount) }}</div>
+          <div class="label">ถึงรอบแล้วยังไม่แจ้งหนี้</div>
+          <div class="value">{{ ov.kpi.dueNotInvoicedPeriods }}<small> งวด</small></div>
+          <div class="meta">{{ baht(ov.kpi.dueNotInvoicedAmount) }} · ยังไม่แจ้งทั้งหมด {{ ov.kpi.notInvoicedPeriods }} จาก {{ ov.kpi.totalPeriods }} งวด</div>
         </div>
         <div class="kpi">
           <div class="bar"></div>
           <div class="label">มูลค่าคงเหลือในสัญญา</div>
           <div class="value">{{ compactBaht(ov.kpi.remainingValue) }}</div>
-          <div class="meta">ยังไม่ออกใบแจ้งหนี้ · ไม่รวม VAT</div>
+          <div class="meta">ยังไม่ออกใบแจ้งหนี้ · ตามราคาในสัญญา</div>
         </div>
         <div class="kpi">
           <div class="bar"></div>
@@ -72,29 +72,23 @@ import { baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../c
         </div>
         <div class="kpi amber">
           <div class="bar"></div>
-          <div class="label">รอรับเช็ค</div>
+          <div class="label">ค้างรับเงิน</div>
           <div class="value">{{ ov.kpi.awaitingCount }}<small> ใบ</small></div>
           <div class="meta">{{ baht(ov.kpi.awaitingAmount) }}</div>
-        </div>
-        <div class="kpi red">
-          <div class="bar"></div>
-          <div class="label">เกินกำหนดชำระ</div>
-          <div class="value">{{ ov.kpi.overdueCount }}<small> ใบ</small></div>
-          <div class="meta">{{ baht(ov.kpi.overdueAmount) }}</div>
         </div>
       </div>
 
       <div class="grid grid-3" style="margin-bottom:14px;align-items:start">
         <!-- aging -->
         <div class="card" style="grid-column: span 2">
-          <div class="card-head"><h2>อายุหนี้ (Aging)</h2><span class="small muted">นับจากวันครบกำหนดชำระ</span></div>
+          <div class="card-head"><h2>อายุหนี้ (Aging)</h2><span class="small muted">ใบที่ยังค้าง นับเดือนจากเดือนที่ออกใบแจ้งหนี้</span></div>
           <div class="card-body">
             <div class="bar-chart">
               @for (a of ov.aging; track a.bucket) {
                 <div class="col">
                   <div class="val">{{ compactBaht(a.amount) }}</div>
                   <div class="bar" [style.height.%]="barHeight(a.amount)"
-                       [style.background]="a.bucket === 'NOT_DUE' ? '#8fa6c2' : a.bucket === 'D1_30' ? '#d99a2b' : a.bucket === 'D31_60' ? '#e07a2b' : a.bucket === 'D61_90' ? '#d9534f' : '#a32020'"></div>
+                       [style.background]="bucketColor(a.bucket)"></div>
                   <div class="cap">{{ a.label }}<br /><b>{{ a.count }} ใบ</b></div>
                 </div>
               }
@@ -172,7 +166,7 @@ import { baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../c
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>โรงพยาบาล / สัญญา</th><th>งวด</th><th class="num">มูลค่า</th><th>เกินกำหนด</th></tr></thead>
+              <thead><tr><th>โรงพยาบาล / สัญญา</th><th>งวด</th><th class="num">มูลค่า</th><th>เลยกำหนดวางบิล</th></tr></thead>
               <tbody>
                 @for (p of uninvoiced().slice(0, 8); track p.id) {
                   <tr class="clickable" [routerLink]="['/contracts', p.contractId]">
@@ -198,7 +192,7 @@ import { baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../c
         <!-- unpaid invoices -->
         <div class="card">
           <div class="card-head">
-            <h2>ใบแจ้งหนี้ที่ยังไม่ได้รับเช็ค</h2>
+            <h2>ใบแจ้งหนี้ที่ยังไม่ได้รับเงิน</h2>
             <a routerLink="/invoices" class="small">ดูทั้งหมด →</a>
           </div>
           <div class="table-wrap">
@@ -226,6 +220,14 @@ import { baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../c
       </div>
     }
   `,
+  styles: `
+    /* กล่องสรุปเหลือ 5 กล่อง ให้เต็มแถวพอดี จอแคบค่อยตัดขึ้นบรรทัดใหม่ */
+    .grid-kpi.kpi-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    @media (max-width: 1379px) { .grid-kpi.kpi-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 639px) { .grid-kpi.kpi-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 479px) { .grid-kpi.kpi-5 { grid-template-columns: minmax(0, 1fr); } }
+  `,
+
 })
 export class DashboardComponent {
   private api = inject(ApiService);
@@ -247,6 +249,11 @@ export class DashboardComponent {
   readonly money = money;
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
+
+  // สีของกลุ่มอายุหนี้ ใช้ชุดเดียวกับหน้ากราฟการจ่ายเงิน
+  bucketColor(bucket: string) {
+    return MONTH_BUCKETS[bucket as MonthBucket]?.color ?? '#8fa6c2';
+  }
 
   readonly maxAging = computed(() => Math.max(1, ...(this.overview()?.aging.map((a) => a.amount) ?? [1])));
 

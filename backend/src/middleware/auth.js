@@ -25,19 +25,30 @@ export function authenticate(db) {
     }
 
     const { rows } = await db.query(
-      `SELECT id, email, full_name, role, region_id, is_active, password_changed_at
+      `SELECT id, email, full_name, role, region_id, is_active, password_changed_at, sessions_revoked_at
          FROM users WHERE id = $1`,
       [payload.sub],
     );
     const user = rows[0];
     if (!user || !user.is_active) throw ApiError.unauthorized('บัญชีถูกปิดการใช้งาน');
     // token ที่ออกก่อนเปลี่ยนรหัสผ่านครั้งล่าสุด ใช้ไม่ได้แล้ว
-    if (user.password_changed_at && payload.iat < Math.floor(new Date(user.password_changed_at).getTime() / 1000)) {
+    if (issuedBefore(payload, user.password_changed_at)) {
       throw ApiError.unauthorized('รหัสผ่านถูกเปลี่ยนแล้ว กรุณาเข้าสู่ระบบใหม่');
     }
+    // token ที่ออกก่อนผู้ดูแลเปลี่ยนบทบาท ใช้ไม่ได้แล้ว
+    if (issuedBefore(payload, user.sessions_revoked_at)) {
+      throw ApiError.unauthorized('บทบาทของบัญชีถูกเปลี่ยน กรุณาเข้าสู่ระบบใหม่');
+    }
+    delete user.password_changed_at;
+    delete user.sessions_revoked_at;
     req.user = user;
     next();
   });
+}
+
+// token ออกก่อนเวลาที่กำหนดหรือไม่ ถ้าไม่มีเวลากำหนดถือว่ายังใช้ได้
+function issuedBefore(payload, time) {
+  return !!time && payload.iat < Math.floor(new Date(time).getTime() / 1000);
 }
 
 export function authorize(...roles) {

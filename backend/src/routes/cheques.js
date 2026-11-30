@@ -24,6 +24,15 @@ const createSchema = z.object({
     .default([]),
 });
 
+// สถานะถัดไปที่เปลี่ยนได้ เช็คต้องเดินตามลำดับ ผู้ดูแลระบบเท่านั้นที่ย้อนหรือข้ามขั้นได้
+export const NEXT_CHEQUE_STATUS = {
+  RECEIVED: ['DEPOSITED', 'RETURNED'],
+  DEPOSITED: ['CLEARED', 'BOUNCED'],
+  CLEARED: [],
+  BOUNCED: [],
+  RETURNED: [],
+};
+
 const mapCheque = (c) => ({
   id: c.id,
   chequeNo: c.cheque_no,
@@ -39,6 +48,8 @@ const mapCheque = (c) => ({
   repName: c.rep_name,
   deliveryMethod: c.delivery_method,
   companyReceivedDate: c.company_received_date,
+  depositedDate: c.deposited_date,
+  clearedDate: c.cleared_date,
   status: c.status,
   note: c.note,
   allocatedAmount: Number(c.allocated_amount || 0),
@@ -190,7 +201,7 @@ export default function chequeRoutes(db) {
         const allocationDetails = [];
         for (const a of b.allocations) {
           const inv = await client.query(
-            `SELECT v.id, v.invoice_no, v.hospital_id, v.outstanding_amount FROM v_invoice_receivable v
+            `SELECT v.id, v.invoice_no, v.hospital_id, v.unallocated_amount FROM v_invoice_receivable v
               WHERE v.id = $1 AND v.status <> 'CANCELLED'`,
             [a.invoiceId],
           );
@@ -198,12 +209,12 @@ export default function chequeRoutes(db) {
           allocationDetails.push({
             invoiceNo: inv.rows[0].invoice_no,
             amount: round2(a.amount),
-            outstandingBefore: round2(inv.rows[0].outstanding_amount),
+            outstandingBefore: round2(inv.rows[0].unallocated_amount),
           });
           if (inv.rows[0].hospital_id !== b.hospitalId) {
             throw ApiError.badRequest('ใบแจ้งหนี้ไม่ได้เป็นของโรงพยาบาลเดียวกับเช็ค');
           }
-          if (round2(a.amount) > round2(inv.rows[0].outstanding_amount) + 0.01) {
+          if (round2(a.amount) > round2(inv.rows[0].unallocated_amount) + 0.01) {
             throw ApiError.badRequest('ยอดตัดชำระมากกว่ายอดค้างของใบแจ้งหนี้');
           }
         }
@@ -256,6 +267,8 @@ export default function chequeRoutes(db) {
         z.object({
           status: z.enum(['RECEIVED', 'DEPOSITED', 'CLEARED', 'BOUNCED', 'RETURNED']).optional(),
           companyReceivedDate: dateStr.optional().nullable(),
+          depositedDate: dateStr.optional().nullable(),
+          clearedDate: dateStr.optional().nullable(),
           note: z.string().optional().nullable(),
         }),
         req.body,
@@ -265,16 +278,49 @@ export default function chequeRoutes(db) {
       if (b.status) { params.push(b.status); sets.push(`status = $${params.length}`); }
       if (b.companyReceivedDate !== undefined) { params.push(b.companyReceivedDate); sets.push(`company_received_date = $${params.length}`); }
       if (b.note !== undefined) { params.push(b.note); sets.push(`note = $${params.length}`); }
-      if (!sets.length) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
+      if (!sets.length && b.depositedDate === undefined && b.clearedDate === undefined) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
       // เก็บค่าเดิมไว้ เพื่อบันทึกว่าเปลี่ยนจากอะไรเป็นอะไร
       const before = await db.query(
-        'SELECT cheque_no, status, company_received_date, note FROM cheques WHERE id = $1',
+        'SELECT cheque_no, status, company_received_date, deposited_date, cleared_date, received_date, note FROM cheques WHERE id = $1',
         [req.params.id],
       );
       if (!before.rowCount) throw ApiError.notFound('ไม่พบเช็ค');
+      const fromStatus = before.rows[0].status;
+      if (b.status && b.status !== fromStatus && !['ADMIN', 'MANAGER'].includes(req.user.role)
+          && !NEXT_CHEQUE_STATUS[fromStatus].includes(b.status)) {
+        throw ApiError.conflict('สถานะเช็คต้องเปลี่ยนตามลำดับ รับเช็ค นำฝาก แล้วเงินเข้าหรือเด้ง ถ้ากดผิดให้ผู้ดูแลระบบหรือผู้จัดการแก้');
+      }
+      // วันที่นำฝาก ตอนเปลี่ยนเป็นนำฝากแล้วถ้าไม่ระบุใช้วันนี้ ถ้าย้อนกลับไปรับเช็คแล้วให้ล้างทิ้ง
+      let depositedDate = b.depositedDate;
+      // ต้องระบุวันที่นำฝาก ยกเว้นเคยนำฝากแล้ว เช่น ผู้ดูแลระบบย้อนจากเงินเข้า ให้ใช้วันที่เดิม
+      if (b.status === 'DEPOSITED' && fromStatus !== 'DEPOSITED' && !depositedDate && !before.rows[0].deposited_date) {
+        throw ApiError.badRequest('กรุณาระบุวันที่นำฝาก');
+      }
+      if (b.status === 'RECEIVED' || b.status === 'RETURNED') depositedDate = null;
+      if (depositedDate && depositedDate < before.rows[0].received_date) {
+        throw ApiError.badRequest('วันที่นำฝากต้องไม่อยู่ก่อนวันที่รับเช็ค');
+      }
+      if (depositedDate !== undefined) { params.push(depositedDate); sets.push(`deposited_date = $${params.length}`); }
+
+      // วันที่เงินเข้า ต้องระบุตอนเปลี่ยนเป็นเงินเข้าแล้ว ถ้าเปลี่ยนเป็นสถานะอื่นให้ล้างทิ้ง
+      let clearedDate = b.clearedDate;
+      if (b.status === 'CLEARED' && fromStatus !== 'CLEARED' && !clearedDate) {
+        throw ApiError.badRequest('กรุณาระบุวันที่เงินเข้า');
+      }
+      if (b.status && b.status !== 'CLEARED') clearedDate = null;
+      const earliest = (depositedDate === undefined ? before.rows[0].deposited_date : depositedDate) || before.rows[0].received_date;
+      if (clearedDate && clearedDate < earliest) {
+        throw ApiError.badRequest('วันที่เงินเข้าต้องไม่อยู่ก่อนวันที่นำฝากหรือวันที่รับเช็ค');
+      }
+      if (clearedDate !== undefined) { params.push(clearedDate); sets.push(`cleared_date = $${params.length}`); }
       params.push(req.params.id);
-      const { rowCount } = await db.query(`UPDATE cheques SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
-      if (!rowCount) throw ApiError.notFound('ไม่พบเช็ค');
+      // เปลี่ยนได้เฉพาะเมื่อสถานะยังเป็นค่าเดิม กันคนสองคนกดพร้อมกัน
+      params.push(fromStatus);
+      const { rowCount } = await db.query(
+        `UPDATE cheques SET ${sets.join(', ')} WHERE id = $${params.length - 1} AND status = $${params.length}`,
+        params,
+      );
+      if (!rowCount) throw ApiError.conflict('สถานะเช็คถูกเปลี่ยนไปแล้ว กรุณาโหลดหน้าใหม่');
       const old = before.rows[0];
       await audit(db, req, {
         action: 'UPDATE',
@@ -282,8 +328,15 @@ export default function chequeRoutes(db) {
         entityId: req.params.id,
         payload: {
           chequeNo: old.cheque_no,
-          before: { status: old.status, companyReceivedDate: old.company_received_date, note: old.note },
-          after: b,
+          before: {
+            status: old.status, companyReceivedDate: old.company_received_date,
+            depositedDate: old.deposited_date, clearedDate: old.cleared_date, note: old.note,
+          },
+          after: {
+            ...b,
+            ...(depositedDate !== undefined ? { depositedDate } : {}),
+            ...(clearedDate !== undefined ? { clearedDate } : {}),
+          },
         },
       });
       res.json({ ok: true });

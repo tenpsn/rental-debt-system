@@ -3,7 +3,7 @@
 import { ApiError } from './errors.js';
 
 const WINDOW_MS = 15 * 60 * 1000;
-const LOCK_MS = 15 * 60 * 1000;
+const LOCK_MS = 5 * 60 * 1000;
 const MAX_PER_EMAIL = 5;
 const MAX_PER_IP = 20;
 

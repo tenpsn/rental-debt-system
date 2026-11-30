@@ -1,8 +1,9 @@
 /**
  * สร้างงวดการเรียกเก็บเงินจากช่วงสัญญา + รอบการจ่าย
  * - MONTHLY        : ตัดงวดตามเดือนปฏิทิน (งวดแรกเริ่มวันที่เริ่มสัญญา)
- * - EVERY_10_DAYS  : งวดละ 10 วัน
- * - EVERY_15_DAYS  : งวดละ 15 วัน
+ * - EVERY_10_DAYS  : ตัดตามปฏิทิน วันที่ 1 ถึง 10, 11 ถึง 20, 21 ถึงสิ้นเดือน
+ * - EVERY_15_DAYS  : ตัดตามปฏิทิน วันที่ 1 ถึง 15, 16 ถึงสิ้นเดือน
+ * งวดแรกเริ่มวันที่เริ่มสัญญา และเก็บเต็มงวดเสมอ ไม่ว่าเริ่มวันไหน
  */
 
 import { ApiError } from '../lib/errors.js';
@@ -28,7 +29,16 @@ function endOfMonth(date) {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0));
 }
 
-const CYCLE_DAYS = { EVERY_10_DAYS: 10, EVERY_15_DAYS: 15 };
+// วันที่ตัดงวดในแต่ละเดือน วันสุดท้ายของเดือนตัดเสมอ
+const CUT_DAYS = { EVERY_10_DAYS: [10, 20], EVERY_15_DAYS: [15] };
+
+// หาวันสิ้นงวดตามปฏิทิน จากวันเริ่มงวด
+function calendarPeriodEnd(cursor, cutDays) {
+  const day = cursor.getUTCDate();
+  const cut = cutDays.find((d) => day <= d);
+  if (cut === undefined) return endOfMonth(cursor);
+  return new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), cut));
+}
 
 /**
  * @returns {Array<{period_no:number, period_start:string, period_end:string, due_date:string, expected_amount:number|null}>}
@@ -61,13 +71,14 @@ export function buildPeriods({
     if (billingCycle === 'MONTHLY') {
       periodEnd = endOfMonth(cursor);
     } else {
-      const span = CYCLE_DAYS[billingCycle];
-      if (!span) throw ApiError.badRequest('รอบการจ่ายไม่ถูกต้อง');
-      periodEnd = addDays(cursor, span - 1);
+      const cutDays = CUT_DAYS[billingCycle];
+      if (!cutDays) throw ApiError.badRequest('รอบการจ่ายไม่ถูกต้อง');
+      periodEnd = calendarPeriodEnd(cursor, cutDays);
     }
     if (periodEnd > end) periodEnd = end;
 
-    const dueDate = addDays(periodEnd, Number(paymentTermDays || 0));
+    // วันควรวางบิลของงวด คือวันสิ้นงวด ส่วนวันครบกำหนดชำระนับจากวันที่โรงพยาบาลได้รับใบแจ้งหนี้
+    const dueDate = periodEnd;
     periods.push({
       period_no: no,
       period_start: fmt(cursor),

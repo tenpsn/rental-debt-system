@@ -3,6 +3,7 @@ import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
+import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
@@ -12,7 +13,7 @@ import { ModalDirective } from '../core/modal.directive';
 @Component({
   selector: 'app-hospitals',
   standalone: true,
-  imports: [CommonModule, FormsModule, ModalDirective],
+  imports: [CommonModule, FormsModule, ModalDirective, PagerComponent],
   template: `
     <div class="page-head">
       <div>
@@ -34,7 +35,7 @@ import { ModalDirective } from '../core/modal.directive';
           @if (!auth.isRep()) {
           <div class="field">
             <label>ภาค</label>
-            <select [(ngModel)]="regionId" (ngModelChange)="load()">
+            <select [(ngModel)]="regionId" (ngModelChange)="pager.reset(); load()">
               <option [ngValue]="null">ทุกภาค</option>
               @for (r of regions(); track r.id) { <option [ngValue]="r.id">{{ r.name }}</option> }
             </select>
@@ -43,7 +44,7 @@ import { ModalDirective } from '../core/modal.directive';
           @if (!auth.isRep()) {
           <div class="field">
             <label>ผู้แทน</label>
-            <select [(ngModel)]="repId" (ngModelChange)="load()">
+            <select [(ngModel)]="repId" (ngModelChange)="pager.reset(); load()">
               <option [ngValue]="null">ทุกคน</option>
               @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
             </select>
@@ -60,7 +61,7 @@ import { ModalDirective } from '../core/modal.directive';
             <tr><th>รหัส</th><th>โรงพยาบาล</th><th>จังหวัด</th><th>ภาค / ผู้แทน</th><th>ผู้ประสานงาน</th><th class="num">สัญญาใช้งาน</th><th></th></tr>
           </thead>
           <tbody>
-            @for (h of hospitals(); track h.id) {
+            @for (h of pager.rows(); track h.id) {
               <tr>
                 <td class="mono small">{{ h.code }}</td>
                 <td><b>{{ h.name }}</b><div class="small muted">{{ h.hospitalType || '—' }}</div></td>
@@ -83,6 +84,7 @@ import { ModalDirective } from '../core/modal.directive';
           </tbody>
         </table>
       </div>
+      <app-pager [pager]="pager" />
     </div>
 
     @if (formOpen()) {
@@ -136,6 +138,8 @@ export class HospitalsComponent {
   private toast = inject(ToastService);
 
   readonly hospitals = signal<Hospital[]>([]);
+  // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
+  readonly pager = new Pager(this.hospitals, 10);
   readonly regions = signal<Region[]>([]);
   readonly reps = signal<User[]>([]);
   readonly formOpen = signal(false);
@@ -174,7 +178,10 @@ export class HospitalsComponent {
 
   debouncedLoad() {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.load(), 350);
+    this.timer = setTimeout(() => {
+      this.pager.reset();
+      this.load();
+    }, 350);
   }
 
   load() {

@@ -1,4 +1,5 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, inject, input, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -10,6 +11,8 @@ import { baht, thaiDate } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 
 type EquipmentRow = { name: string; model: string; serialNo: string; qty: number };
+// งวดตัวอย่างที่ระบบสร้างให้ก่อนบันทึกสัญญา
+type PreviewPeriod = { period_no: number; period_start: string; period_end: string; due_date: string };
 
 @Component({
   selector: 'app-contract-form',
@@ -18,9 +21,15 @@ type EquipmentRow = { name: string; model: string; serialNo: string; qty: number
   template: `
     <div class="page-head">
       <div>
-        <a routerLink="/contracts" class="small">← กลับไปรายการสัญญา</a>
-        <h1>สร้างสัญญาใหม่</h1>
-        <p>ระบบจะสร้างงวดการเรียกเก็บให้อัตโนมัติตามรอบการจ่ายที่กำหนด</p>
+        @if (id()) {
+          <a [routerLink]="['/contracts', id()]" class="small">← กลับไปหน้าสัญญา</a>
+          <h1>แก้ไขสัญญา {{ originalNo() }}</h1>
+          <p>ถ้าแก้วันที่ รอบการจ่าย ราคา เครดิตเทอม หรือ VAT ระบบจะยกเลิกใบแจ้งหนี้เดิมและสร้างงวดใหม่ให้</p>
+        } @else {
+          <a routerLink="/contracts" class="small">← กลับไปรายการสัญญา</a>
+          <h1>สร้างสัญญาใหม่</h1>
+          <p>ระบบจะสร้างงวดการเรียกเก็บให้อัตโนมัติตามรอบการจ่ายที่กำหนด</p>
+        }
       </div>
     </div>
 
@@ -109,6 +118,7 @@ type EquipmentRow = { name: string; model: string; serialNo: string; qty: number
               <select [(ngModel)]="form.status">
                 <option value="ACTIVE">ใช้งาน</option>
                 <option value="DRAFT">ฉบับร่าง</option>
+                @if (id()) { <option value="COMPLETED">สิ้นสุดแล้ว</option> }
               </select>
             </div>
           </div>
@@ -142,7 +152,7 @@ type EquipmentRow = { name: string; model: string; serialNo: string; qty: number
           </div>
         </div>
         <div class="modal-foot">
-          <a class="btn" routerLink="/contracts">ยกเลิก</a>
+          <a class="btn" [routerLink]="id() ? ['/contracts', id()] : ['/contracts']">ยกเลิก</a>
           <button class="btn primary" (click)="save()" [disabled]="saving()">บันทึกสัญญา</button>
         </div>
       </div>
@@ -158,16 +168,36 @@ type EquipmentRow = { name: string; model: string; serialNo: string; qty: number
               <div class="meta">
                 @if (form.pricingMode === 'FIXED') {
                   มูลค่ารวม {{ baht((form.periodAmount || 0) * pv.count) }} ก่อน VAT
+                  <div>รวม VAT {{ form.vatRate || 0 }}% {{ baht(withVat(form.periodAmount) * pv.count) }} · งวดละ {{ baht(withVat(form.periodAmount)) }}</div>
                 } @else {
                   คิดตามปริมาณการใช้จริงแต่ละงวด
                 }
               </div>
             </div>
+            <div class="small muted" style="margin-bottom:6px">วันด้านขวาคือวันควรวางบิล กด "แก้" ถ้าสัญญากำหนดวันส่งมอบงวดนั้นต่างจากวันสิ้นงวด</div>
             <div class="scroll-y small">
               @for (p of pv.periods; track p.period_no) {
-                <div class="row between" style="padding:6px 0;border-bottom:1px solid var(--line)">
-                  <span>งวด {{ p.period_no }} · {{ thaiDate(p.period_start) }}</span>
-                  <span class="muted">{{ thaiDate(p.period_end) }}</span>
+                <div class="period-row">
+                  <div>
+                    <div>งวด {{ p.period_no }}</div>
+                    <div class="muted">{{ thaiDate(p.period_start) }} – {{ thaiDate(p.period_end) }}</div>
+                  </div>
+                  @if (editingPeriodNo() === p.period_no) {
+                    <div class="period-edit">
+                      <app-date-input [ngModel]="billingDate(p)" (ngModelChange)="setBillingDate(p, $event)" />
+                      <button type="button" class="btn-link small" (click)="editingPeriodNo.set(null)">เสร็จ</button>
+                    </div>
+                  } @else {
+                    <div class="period-date">
+                      <span [class.changed]="isChanged(p)">{{ thaiDate(billingDate(p)) }}</span>
+                      <button type="button" class="btn-link small" (click)="editingPeriodNo.set(p.period_no)"
+                              [attr.aria-label]="'แก้วันควรวางบิล งวดที่ ' + p.period_no">แก้</button>
+                      @if (isChanged(p)) {
+                        <button type="button" class="btn-link small muted" (click)="resetBillingDate(p)"
+                                [attr.aria-label]="'คืนค่าวันควรวางบิล งวดที่ ' + p.period_no">คืนค่า</button>
+                      }
+                    </div>
+                  }
                 </div>
               }
             </div>
@@ -178,6 +208,13 @@ type EquipmentRow = { name: string; model: string; serialNo: string; qty: number
       </div>
     </div>
   `,
+  styles: `
+    .period-row { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+                  padding: 7px 0; border-bottom: 1px solid var(--line); }
+    .period-date { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .period-date .changed { color: var(--brand); font-weight: 600; }
+    .period-edit { display: flex; align-items: center; gap: 6px; width: 190px; }
+  `,
 })
 export class ContractFormComponent {
   private api = inject(ApiService);
@@ -186,8 +223,17 @@ export class ContractFormComponent {
 
   readonly hospitals = signal<Hospital[]>([]);
   readonly equipment = signal<EquipmentRow[]>([]);
-  readonly preview = signal<{ count: number; periods: { period_no: number; period_start: string; period_end: string }[] } | null>(null);
+  readonly preview = signal<{ count: number; periods: PreviewPeriod[] } | null>(null);
+
+  // วันควรวางบิลที่แก้เองรายงวด เก็บตามเลขงวด งวดที่ไม่ได้แก้ใช้วันที่ระบบสร้างให้
+  readonly billingOverrides = signal<Record<number, string>>({});
+  readonly editingPeriodNo = signal<number | null>(null);
+  // หน้าแก้ไขสัญญา จำวันควรวางบิลเดิมของแต่ละงวดไว้ เติมลงตัวอย่างงวดครั้งแรก
+  private savedDueDates: Record<number, string> | null = null;
   readonly saving = signal(false);
+  // มีรหัสสัญญาในลิงก์ แปลว่าเป็นหน้าแก้ไข ไม่มีคือหน้าสร้างใหม่
+  readonly id = input<string>();
+  readonly originalNo = signal('');
 
   form = {
     hospitalId: '',
@@ -208,10 +254,49 @@ export class ContractFormComponent {
   };
 
   readonly baht = baht;
+
+  // ยอดต่องวดรวม VAT ปัดสองตำแหน่งแบบเดียวกับตอนออกใบแจ้งหนี้
+  withVat(amount: number | null | undefined) {
+    const base = Number(amount) || 0;
+    const vat = Math.round(((base * (Number(this.form.vatRate) || 0)) / 100) * 100) / 100;
+    return Math.round((base + vat) * 100) / 100;
+  }
   readonly thaiDate = thaiDate;
 
   constructor() {
     this.api.hospitals().subscribe((rows) => this.hospitals.set(rows.filter((h) => h.isActive)));
+  }
+
+  ngOnInit() {
+    const id = this.id();
+    if (!id) return;
+    // หน้าแก้ไข เติมค่าเดิมของสัญญาลงฟอร์ม
+    this.api.contract(id).subscribe({
+      next: (c) => {
+        this.originalNo.set(c.contractNo);
+        this.form = {
+          hospitalId: c.hospitalId,
+          contractNo: c.contractNo,
+          contractType: c.contractType,
+          title: c.title ?? '',
+          startDate: c.startDate,
+          endDate: c.endDate,
+          billingCycle: c.billingCycle,
+          pricingMode: c.pricingMode,
+          periodAmount: c.periodAmount,
+          unitPrice: c.unitPrice,
+          unitName: c.unitName ?? '',
+          paymentTermDays: c.paymentTermDays,
+          vatRate: c.vatRate,
+          status: c.status,
+          note: c.note ?? '',
+        };
+        this.equipment.set(c.equipment.map((e) => ({ name: e.name, model: e.model ?? '', serialNo: e.serialNo ?? '', qty: e.qty })));
+        this.savedDueDates = Object.fromEntries(c.periods.map((p) => [p.periodNo, p.dueDate]));
+        this.refreshPreview();
+      },
+      error: (e) => this.toast.error(errorMessage(e)),
+    });
   }
 
   addEquipment() {
@@ -243,7 +328,58 @@ export class ContractFormComponent {
         mode: this.form.pricingMode,
         amount: this.form.periodAmount ?? null,
       })
-      .subscribe({ next: (pv) => this.preview.set(pv), error: () => this.preview.set(null) });
+      .subscribe({
+        next: (pv) => {
+          this.preview.set(pv);
+          this.syncOverrides(pv.periods);
+        },
+        error: () => this.preview.set(null),
+      });
+  }
+
+  // เก็บวันที่แก้ไว้เฉพาะงวดที่ยังมีอยู่ และวันที่ยังไม่ก่อนวันเริ่มงวด
+  // หน้าแก้ไข เติมวันที่เคยแก้ไว้ในสัญญาเดิมลงไปครั้งแรก
+  private syncOverrides(periods: PreviewPeriod[]) {
+    const current = { ...this.billingOverrides() };
+    if (this.savedDueDates) {
+      for (const p of periods) {
+        const saved = this.savedDueDates[p.period_no];
+        if (saved && saved !== p.due_date) current[p.period_no] = saved;
+      }
+      this.savedDueDates = null;
+    }
+    const next: Record<number, string> = {};
+    for (const p of periods) {
+      const date = current[p.period_no];
+      if (date && date !== p.due_date && date >= p.period_start) next[p.period_no] = date;
+    }
+    this.billingOverrides.set(next);
+  }
+
+  billingDate(p: PreviewPeriod) {
+    return this.billingOverrides()[p.period_no] ?? p.due_date;
+  }
+
+  isChanged(p: PreviewPeriod) {
+    return this.billingOverrides()[p.period_no] !== undefined;
+  }
+
+  setBillingDate(p: PreviewPeriod, value: string) {
+    if (!value) return;
+    if (value < p.period_start) {
+      this.toast.error(`วันควรวางบิลงวดที่ ${p.period_no} ต้องไม่ก่อนวันเริ่มงวด`);
+      return;
+    }
+    const next = { ...this.billingOverrides() };
+    if (value === p.due_date) delete next[p.period_no];
+    else next[p.period_no] = value;
+    this.billingOverrides.set(next);
+  }
+
+  resetBillingDate(p: PreviewPeriod) {
+    const next = { ...this.billingOverrides() };
+    delete next[p.period_no];
+    this.billingOverrides.set(next);
   }
 
   save() {
@@ -269,8 +405,14 @@ export class ContractFormComponent {
       unitPrice: this.form.pricingMode === 'PAY_PER_USE' ? this.form.unitPrice : null,
       unitName: this.form.pricingMode === 'PAY_PER_USE' ? this.form.unitName || 'หน่วย' : null,
       equipment: this.equipment().filter((e) => e.name.trim()).map((e) => ({ ...e, name: e.name.trim() })),
+      periodDueDates: Object.entries(this.billingOverrides()).map(([periodNo, dueDate]) => ({ periodNo: Number(periodNo), dueDate })),
     };
     this.saving.set(true);
+    const id = this.id();
+    if (id) {
+      this.update(id, body, false);
+      return;
+    }
     this.api.createContract(body).subscribe({
       next: (res) => {
         this.saving.set(false);
@@ -280,6 +422,37 @@ export class ContractFormComponent {
       error: (e) => {
         this.saving.set(false);
         this.toast.error(errorMessage(e));
+      },
+    });
+  }
+
+  // บันทึกการแก้ไข ถ้าสัญญาออกใบแจ้งหนี้แล้ว ระบบจะถามยืนยันก่อนยกเลิกใบเดิม
+  private update(id: string, body: Record<string, unknown>, force: boolean) {
+    this.api.updateContract(id, body, force).subscribe({
+      next: (res) => {
+        this.saving.set(false);
+        const cancelled = res.cancelledInvoices?.length ?? 0;
+        this.toast.success(cancelled
+          ? `แก้ไขสัญญาแล้ว ยกเลิกใบแจ้งหนี้เดิม ${cancelled} ใบ ออกใบใหม่ได้ที่หน้าสัญญา`
+          : 'แก้ไขสัญญาแล้ว');
+        this.router.navigate(['/contracts', id]);
+      },
+      error: (e: HttpErrorResponse) => {
+        const details = e.error?.error?.details;
+        if (!force && e.status === 409 && details?.invoices) {
+          const list = (details.invoiceNos ?? []).join(', ');
+          const ok = confirm(
+            `สัญญานี้ออกใบแจ้งหนี้แล้ว ${details.invoices} ใบ\n${list}\n\n`
+            + 'ระบบจะยกเลิกใบเดิมทั้งหมด แล้วสร้างงวดใหม่ตามเงื่อนไขใหม่ จากนั้นออกใบแจ้งหนี้ใหม่ได้ที่หน้าสัญญา ยืนยันหรือไม่',
+          );
+          if (ok) {
+            this.update(id, body, true);
+            return;
+          }
+        } else {
+          this.toast.error(errorMessage(e));
+        }
+        this.saving.set(false);
       },
     });
   }

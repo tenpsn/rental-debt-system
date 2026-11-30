@@ -9,6 +9,11 @@ export const routes: Routes = [
     title: 'เข้าสู่ระบบ',
   },
   {
+    path: 'set-password/:token',
+    loadComponent: () => import('./pages/set-password.component').then((m) => m.SetPasswordComponent),
+    title: 'ตั้งรหัสผ่าน',
+  },
+  {
     path: '',
     component: ShellComponent,
     canActivate: [authGuard],
@@ -27,6 +32,12 @@ export const routes: Routes = [
       {
         path: 'contracts/new',
         data: { title: 'สร้างสัญญาใหม่' },
+        canActivate: [editorGuard],
+        loadComponent: () => import('./pages/contract-form.component').then((m) => m.ContractFormComponent),
+      },
+      {
+        path: 'contracts/:id/edit',
+        data: { title: 'แก้ไขสัญญา' },
         canActivate: [editorGuard],
         loadComponent: () => import('./pages/contract-form.component').then((m) => m.ContractFormComponent),
       },
@@ -64,6 +75,11 @@ export const routes: Routes = [
         path: 'reports',
         data: { title: 'รายงาน' },
         loadComponent: () => import('./pages/reports.component').then((m) => m.ReportsComponent),
+      },
+      {
+        path: 'payment-chart',
+        data: { title: 'กราฟการจ่ายเงิน' },
+        loadComponent: () => import('./pages/payment-chart.component').then((m) => m.PaymentChartComponent),
       },
       {
         path: 'users',

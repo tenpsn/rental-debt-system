@@ -1,11 +1,24 @@
 import { Injectable, computed, signal } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpContext } from '@angular/common/http';
+import { SILENT_REQUEST } from './http-context';
 import { Router } from '@angular/router';
 import { tap } from 'rxjs';
 import { User } from './models';
 
 const TOKEN_KEY = 'rds.token';
 const USER_KEY = 'rds.user';
+const LOGOUT_REASON_KEY = 'rds.logoutReason';
+
+// อ่านเหตุผลที่ถูกพาออกจากระบบครั้งล่าสุด อ่านแล้วลบทิ้ง
+export function takeLogoutReason(): string | null {
+  try {
+    const reason = sessionStorage.getItem(LOGOUT_REASON_KEY);
+    sessionStorage.removeItem(LOGOUT_REASON_KEY);
+    return reason;
+  } catch {
+    return null;
+  }
+}
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -15,10 +28,12 @@ export class AuthService {
   // สิทธิ์ฝั่งหน้าเว็บ ต้องตรงกับที่ backend อนุญาต
   readonly isAdmin = computed(() => this._user()?.role === 'ADMIN');
   readonly isRep = computed(() => this._user()?.role === 'REP');
-  readonly canViewAudit = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
+  // ผู้จัดการทำได้เหมือนผู้ดูแลระบบ ยกเว้นหน้าผู้ใช้งานและบันทึกการใช้งาน
+  readonly canManage = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
+  readonly canViewAudit = computed(() => this._user()?.role === 'ADMIN');
   readonly canEdit = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
   readonly canInvoice = computed(() => ['ADMIN', 'MANAGER', 'ACCOUNTING'].includes(this._user()?.role ?? ''));
-  readonly canCancelInvoice = computed(() => ['ADMIN', 'ACCOUNTING'].includes(this._user()?.role ?? ''));
+  readonly canCancelInvoice = computed(() => ['ADMIN', 'MANAGER', 'ACCOUNTING'].includes(this._user()?.role ?? ''));
   readonly canDeleteAttachment = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
   readonly canDeleteDelivery = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
 
@@ -62,11 +77,20 @@ export class AuthService {
 
   // token หมดอายุหรือถูกยกเลิก พากลับหน้าเข้าสู่ระบบพร้อมบอกเหตุผล และจำหน้าเดิมไว้กลับมาหลังล็อกอิน
   // เรียกซ้ำพร้อมกันหลายครั้งได้ จะทำงานแค่ครั้งแรก
-  expireSession(returnUrl: string) {
+  expireSession(returnUrl: string, reason?: string) {
     if (!this._user() && !this.token()) return;
     this.logout(false);
+    // เก็บเหตุผลไว้ให้หน้าเข้าสู่ระบบแสดง ไม่ใส่ใน URL
+    try {
+      if (reason) sessionStorage.setItem(LOGOUT_REASON_KEY, reason);
+    } catch {}
     const safeReturn = returnUrl.startsWith('/') && !returnUrl.startsWith('/login') ? returnUrl : undefined;
     this.router.navigate(['/login'], { queryParams: { expired: 1, returnUrl: safeReturn } });
+  }
+
+  // ถามเซิร์ฟเวอร์ว่าบัญชียังใช้ได้อยู่ไหม ถ้าถูกปิดหรือเปลี่ยนรหัสหรือบทบาท จะได้ 401 แล้วถูกพาออก
+  checkSession() {
+    return this.http.get('/api/auth/me', { context: new HttpContext().set(SILENT_REQUEST, true) });
   }
 
   // อ่านเวลาหมดอายุจาก token ถ้าหมดแล้วไม่ต้องรอให้ API ตอบ 401

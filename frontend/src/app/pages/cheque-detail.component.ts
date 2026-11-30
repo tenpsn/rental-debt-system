@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, input, signal } from '@angular/core';
+import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
 import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -8,15 +8,16 @@ import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { ChequeDetail } from '../core/models';
+import { DateInputComponent } from '../core/date-input.component';
 import {
-  CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, PAYMENT_STATE_LABEL,
+  CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, NEXT_CHEQUE_STATUS, PAYMENT_STATE_LABEL,
   baht, fileIcon, fileSize, thaiDate, thaiDateShort, thaiDateTime,
 } from '../core/format';
 
 @Component({
   selector: 'app-cheque-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent],
   template: `
     @if (ch(); as c) {
       <div class="page-head">
@@ -25,16 +26,17 @@ import {
           <h1 class="mono">เช็ค {{ c.chequeNo }}</h1>
           <p>{{ c.hospitalName }} · {{ c.bankName }}{{ c.bankBranch ? ' สาขา' + c.bankBranch : '' }}</p>
         </div>
-        @if (auth.canInvoice()) {
+        @if (auth.canInvoice() && statusChoices().length > 1) {
           <div class="row wrap">
-            <select [(ngModel)]="newStatus" style="width:170px">
-              <option value="RECEIVED">รับเช็คแล้ว</option>
-              <option value="DEPOSITED">นำฝากแล้ว</option>
-              <option value="CLEARED">เงินเข้าแล้ว</option>
-              <option value="BOUNCED">เช็คเด้ง</option>
-              <option value="RETURNED">คืนเช็ค</option>
+            <select [(ngModel)]="newStatus" (ngModelChange)="onStatusPicked(c)" style="width:170px">
+              @for (s of statusChoices(); track s) { <option [value]="s">{{ statusLabel(s) }}</option> }
             </select>
-            <button class="btn primary" (click)="updateStatus()" [disabled]="busy()">อัปเดตสถานะ</button>
+            @if (statusDateLabel(c.status); as label) {
+              <div style="width:170px" [title]="label">
+                <app-date-input [(ngModel)]="statusDate" [attr.aria-label]="label" />
+              </div>
+            }
+            <button class="btn primary" (click)="updateStatus()" [disabled]="busy() || newStatus === c.status">อัปเดตสถานะ</button>
           </div>
         }
       </div>
@@ -105,6 +107,8 @@ import {
                 <dt>เลขที่เช็ค</dt><dd class="mono">{{ c.chequeNo }}</dd>
                 <dt>วันที่หน้าเช็ค</dt><dd>{{ thaiDate(c.chequeDate) }}</dd>
                 <dt>วันที่รับ</dt><dd>{{ thaiDate(c.receivedDate) }}</dd>
+                <dt>วันที่นำฝาก</dt><dd>{{ c.depositedDate ? thaiDate(c.depositedDate) : 'ยังไม่นำฝาก' }}</dd>
+                <dt>วันที่เงินเข้า</dt><dd>{{ c.clearedDate ? thaiDate(c.clearedDate) : 'ยังไม่เข้า' }}</dd>
                 <dt>วิธีนำส่ง</dt><dd>{{ deliveryLabel(c.deliveryMethod) }}</dd>
                 <dt>ถึงบริษัท</dt><dd>{{ c.atCompany ? thaiDate(c.companyReceivedDate) : 'ยังไม่ถึงบริษัท' }}</dd>
                 @if (c.note) { <dt>หมายเหตุ</dt><dd>{{ c.note }}</dd> }
@@ -158,7 +162,7 @@ import {
     }
   `,
 })
-export class ChequeDetailComponent implements OnInit {
+export class ChequeDetailComponent {
   // กันกดลบไฟล์ซ้ำระหว่างรอผล
   readonly deletingFile = signal(false);
   // ข้อความเมื่อโหลดข้อมูลหลักของหน้าไม่สำเร็จ
@@ -173,6 +177,21 @@ export class ChequeDetailComponent implements OnInit {
 
   readonly ch = signal<ChequeDetail | null>(null);
   newStatus = 'RECEIVED';
+  // วันที่ของสถานะใหม่ ใช้ตอนเปลี่ยนเป็นนำฝากแล้วหรือเงินเข้าแล้ว ค่าเริ่มต้นคือวันนี้
+  statusDate = '';
+
+  // เลือกสถานะใหม่ ล้างช่องวันที่ ถ้าเคยมีวันที่ของสถานะนั้นอยู่แล้วให้ใช้วันเดิม
+  onStatusPicked(c: ChequeDetail) {
+    this.statusDate = this.newStatus === 'DEPOSITED' ? c.depositedDate ?? '' : '';
+  }
+
+  // ชื่อช่องวันที่ที่ต้องกรอก ตามสถานะที่เลือก ถ้าไม่ต้องกรอกคืนค่าว่าง
+  statusDateLabel(current: string): string {
+    if (this.newStatus === current) return '';
+    if (this.newStatus === 'DEPOSITED') return 'วันที่นำฝาก';
+    if (this.newStatus === 'CLEARED') return 'วันที่เงินเข้า';
+    return '';
+  }
 
   readonly baht = baht;
   readonly thaiDate = thaiDate;
@@ -185,17 +204,39 @@ export class ChequeDetailComponent implements OnInit {
   readonly paymentState = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
   readonly paymentTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
 
-  ngOnInit() {
-    this.load();
+  // ตัวเลือกสถานะ คนทั่วไปเลือกได้แค่ขั้นถัดไป ผู้ดูแลระบบและผู้จัดการเลือกได้ทุกสถานะไว้แก้กรณีกดผิด
+  readonly statusChoices = computed(() => {
+    const current = this.ch()?.status;
+    if (!current) return [];
+    if (this.auth.canManage()) return Object.keys(CHEQUE_STATUS_LABEL);
+    return [current, ...(NEXT_CHEQUE_STATUS[current] ?? [])];
+  });
+
+  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
+  constructor() {
+    effect(() => {
+      this.id();
+      untracked(() => {
+        this.ch.set(null);
+        this.loadError.set('');
+        this.load();
+      });
+    });
   }
 
   load() {
-    this.api.cheque(this.id()).subscribe({
+    const id = this.id();
+    this.api.cheque(id).subscribe({
+      // ข้ามผลที่มาช้าของใบก่อนหน้า
       next: (c) => {
+        if (id !== this.id()) return;
         this.ch.set(c);
         this.newStatus = c.status;
+        this.statusDate = '';
       },
-      error: (e) => this.loadError.set(errorMessage(e)),
+      error: (e) => {
+        if (id === this.id()) this.loadError.set(errorMessage(e));
+      },
     });
   }
 
@@ -221,8 +262,18 @@ export class ChequeDetailComponent implements OnInit {
 
   updateStatus() {
     if (this.busy()) return;
+    const c = this.ch();
+    const label = c ? this.statusDateLabel(c.status) : '';
+    // ต้องเลือกวันที่ก่อน ไม่อย่างนั้นไม่อัปเดต
+    if (label && !this.statusDate) {
+      this.toast.error(`กรุณาเลือก${label}ก่อนอัปเดตสถานะ`);
+      return;
+    }
     this.busy.set(true);
-    this.api.updateCheque(this.id(), { status: this.newStatus }).pipe(finalize(() => this.busy.set(false))).subscribe({
+    const body: Record<string, string> = { status: this.newStatus };
+    if (this.newStatus === 'DEPOSITED' && this.statusDate) body['depositedDate'] = this.statusDate;
+    if (this.newStatus === 'CLEARED' && this.statusDate) body['clearedDate'] = this.statusDate;
+    this.api.updateCheque(this.id(), body).pipe(finalize(() => this.busy.set(false))).subscribe({
       next: () => {
         this.toast.success('อัปเดตสถานะเช็คแล้ว');
         this.load();

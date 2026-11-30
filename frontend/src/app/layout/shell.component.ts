@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { FormsModule } from '@angular/forms';
@@ -9,6 +9,8 @@ import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { ROLE_LABEL } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
+
+const SESSION_CHECK_MS = 60_000;
 
 @Component({
   selector: 'app-shell',
@@ -36,6 +38,7 @@ import { ModalDirective } from '../core/modal.directive';
 
           <div class="nav-label">วิเคราะห์</div>
           <a routerLink="/reports" routerLinkActive="active"><span class="ic">◫</span> รายงาน</a>
+          <a routerLink="/payment-chart" routerLinkActive="active"><span class="ic">▥</span> กราฟการจ่ายเงิน</a>
           <a routerLink="/hospitals" routerLinkActive="active"><span class="ic">⌂</span> โรงพยาบาล</a>
 
           @if (auth.canViewAudit()) {
@@ -135,6 +138,21 @@ export class ShellComponent {
       this.menuOpen.set(false);
       // เปลี่ยนหน้าแล้วปิดเมนูด้านข้างบนจอเล็ก
       this.navOpen.set(false);
+    });
+
+    // ตรวจทุก 1 นาที และทุกครั้งที่กลับมาที่แท็บนี้ ว่าบัญชียังใช้ได้อยู่
+    // ถ้าผู้ดูแลปิดบัญชี เปลี่ยนรหัส หรือเปลี่ยนบทบาท เครื่องนี้จะถูกพาออกเอง
+    const check = () => {
+      if (this.auth.isLoggedIn()) this.auth.checkSession().subscribe({ error: () => {} });
+    };
+    const timer = setInterval(check, SESSION_CHECK_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') check();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    inject(DestroyRef).onDestroy(() => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     });
   }
 

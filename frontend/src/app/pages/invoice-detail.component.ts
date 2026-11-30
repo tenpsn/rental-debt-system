@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, input, signal } from '@angular/core';
+import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
 import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -62,8 +62,13 @@ import { ModalDirective } from '../core/modal.directive';
         <div class="kpi" [class.red]="i.daysOverdue > 0">
           <div class="bar"></div>
           <div class="label">ครบกำหนด / อายุหนี้</div>
-          <div class="value" style="font-size:20px">{{ thaiDate(i.dueDate) }}</div>
-          <div class="meta">{{ i.daysOverdue > 0 ? 'เกินกำหนด ' + i.daysOverdue + ' วัน' : 'ยังไม่เกินกำหนด' }}</div>
+          @if (i.dueDate) {
+            <div class="value" style="font-size:20px">{{ thaiDate(i.dueDate) }}</div>
+            <div class="meta">{{ i.daysOverdue > 0 ? 'เกินกำหนด ' + i.daysOverdue + ' วัน' : 'ยังไม่เกินกำหนด' }}</div>
+          } @else {
+            <div class="value" style="font-size:20px">รอส่งถึง</div>
+            <div class="meta">นับเครดิตเทอมเมื่อบันทึกว่าส่งถึงหรือผู้รับตอบรับ</div>
+          }
         </div>
       </div>
 
@@ -253,7 +258,7 @@ import { ModalDirective } from '../core/modal.directive';
     }
   `,
 })
-export class InvoiceDetailComponent implements OnInit {
+export class InvoiceDetailComponent {
   // กันกดลบไฟล์ซ้ำระหว่างรอผล
   readonly deletingFile = signal(false);
   readonly deletingDelivery = signal(false);
@@ -285,8 +290,18 @@ export class InvoiceDetailComponent implements OnInit {
 
   delivery = this.blankDelivery();
 
-  ngOnInit() {
-    this.load();
+  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
+  constructor() {
+    effect(() => {
+      this.id();
+      untracked(() => {
+        this.inv.set(null);
+        this.loadError.set('');
+        this.deliveryOpen.set(false);
+        this.delivery = this.blankDelivery();
+        this.load();
+      });
+    });
   }
 
   private blankDelivery() {
@@ -303,9 +318,15 @@ export class InvoiceDetailComponent implements OnInit {
   }
 
   load() {
-    this.api.invoice(this.id()).subscribe({
-      next: (i) => this.inv.set(i),
-      error: (e) => this.loadError.set(errorMessage(e)),
+    const id = this.id();
+    this.api.invoice(id).subscribe({
+      // ข้ามผลที่มาช้าของใบก่อนหน้า
+      next: (i) => {
+        if (id === this.id()) this.inv.set(i);
+      },
+      error: (e) => {
+        if (id === this.id()) this.loadError.set(errorMessage(e));
+      },
     });
   }
 

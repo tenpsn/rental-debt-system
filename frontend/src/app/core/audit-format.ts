@@ -32,8 +32,8 @@ const FIELD_LABEL: Record<string, string> = {
   allocatedTotal: 'ยอดตัดชำระรวม', outstandingBefore: 'ยอดค้างก่อนตัด',
   periodAmount: 'ค่าเช่าต่องวด', unitPrice: 'ราคาต่อหน่วย', unitName: 'หน่วย',
   usageQty: 'จำนวนที่ใช้', periodNo: 'งวดที่', count: 'จำนวน', periods: 'จำนวนงวด',
-  issueDate: 'วันที่ออก', dueDate: 'วันครบกำหนด', chequeDate: 'วันที่หน้าเช็ค', receivedDate: 'วันที่รับเช็ค',
-  companyReceivedDate: 'วันที่ถึงบริษัท', startDate: 'วันเริ่ม', endDate: 'วันสิ้นสุด',
+  issueDate: 'วันที่ออก', dueDate: 'วันครบกำหนด', billingDate: 'วันควรวางบิล', billingDatesChanged: 'จำนวนงวดที่แก้วันควรวางบิล', chequeDate: 'วันที่หน้าเช็ค', receivedDate: 'วันที่รับเช็ค',
+  companyReceivedDate: 'วันที่ถึงบริษัท', depositedDate: 'วันที่นำฝาก', clearedDate: 'วันที่เงินเข้า', startDate: 'วันเริ่ม', endDate: 'วันสิ้นสุด',
   delivered_on: 'วันที่ส่ง', deliveredOn: 'วันที่ส่ง',
   method: 'วิธีส่ง', deliveryMethod: 'วิธีนำส่งเช็ค', status: 'สถานะ',
   recipient_type: 'ผู้รับ', recipientType: 'ผู้รับ', recipient_name: 'ชื่อผู้รับ', recipientName: 'ชื่อผู้รับ',
@@ -42,6 +42,7 @@ const FIELD_LABEL: Record<string, string> = {
   fileName: 'ชื่อไฟล์', sizeBytes: 'ขนาดไฟล์', size: 'ขนาดไฟล์', entityType: 'แนบกับ',
   contractType: 'ประเภทสัญญา', billingCycle: 'รอบการจ่าย', pricingMode: 'รูปแบบคิดเงิน',
   paymentTermDays: 'เครดิตเทอม (วัน)', vatRate: 'VAT (%)',
+  equipmentList: 'รายการเครื่อง', regenerated: 'สร้างงวดใหม่',
   name: 'ชื่อ', code: 'รหัส', province: 'จังหวัด', hospitalType: 'ประเภท',
   contactName: 'ผู้ประสานงาน', contactPhone: 'โทรศัพท์ผู้ประสานงาน', contactEmail: 'อีเมลผู้ประสานงาน', address: 'ที่อยู่',
   fullName: 'ชื่อ', email: 'อีเมล', role: 'ตำแหน่ง', phone: 'โทรศัพท์', isActive: 'สถานะบัญชี',
@@ -76,6 +77,7 @@ function formatValue(key: string, value: unknown): string {
   if (key === 'pricingMode') return value === 'PAY_PER_USE' ? 'จ่ายตามใช้' : value === 'FIXED' ? 'เหมารายงวด' : String(value);
   if (key === 'role') return ROLE_LABEL[String(value)] ?? String(value);
   if (key === 'isActive') return value ? 'ใช้งาน' : 'ปิดใช้งาน';
+  if (key === 'regenerated') return value ? 'ใช่' : 'ไม่';
   if (typeof value === 'string' && ISO_DATE.test(value.slice(0, 10)) && value.length <= 10) return thaiDate(value);
   if (typeof value === 'object') return '';
   return String(value);
@@ -85,7 +87,7 @@ function formatValue(key: string, value: unknown): string {
 const ORDER = [
   'invoiceNo', 'invoice_no', 'contractNo', 'contract_no', 'chequeNo', 'cheque_no', 'name', 'fullName', 'code', 'email',
   'fileName', 'entityType', 'sizeBytes',
-  'delivered_on', 'deliveredOn', 'issueDate', 'chequeDate', 'receivedDate', 'companyReceivedDate', 'startDate', 'endDate', 'dueDate',
+  'delivered_on', 'deliveredOn', 'issueDate', 'chequeDate', 'receivedDate', 'companyReceivedDate', 'depositedDate', 'clearedDate', 'startDate', 'endDate', 'dueDate', 'billingDate',
   'contractType', 'billingCycle', 'pricingMode', 'periodAmount', 'unitPrice', 'unitName', 'paymentTermDays', 'vatRate', 'periods',
   'method', 'deliveryMethod', 'recipient_type', 'recipientType', 'recipient_name', 'recipientName',
   'courier_name', 'courierName', 'tracking_no', 'trackingNo',

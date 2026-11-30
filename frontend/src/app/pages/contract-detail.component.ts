@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, input, signal } from '@angular/core';
+import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
 import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -15,11 +15,12 @@ import {
   todayIso,
 } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
+import { Pager, PagerComponent } from '../core/pager.component';
 
 @Component({
   selector: 'app-contract-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent],
   template: `
     @if (contract(); as c) {
       <div class="page-head">
@@ -33,13 +34,11 @@ import { ModalDirective } from '../core/modal.directive';
           </p>
         </div>
         <div class="row wrap">
-          @if (auth.canEdit()) {
+          @if (auth.canEdit() && !isCancelled()) {
+            <a class="btn" [routerLink]="['/contracts', c.id, 'edit']">แก้ไขสัญญา</a>
             <button class="btn" (click)="openRenew()">ต่อสัญญาใหม่</button>
           }
-          @if (auth.canInvoice() && bulkCandidates().length) {
-            <button class="btn primary" (click)="bulkIssue()" [disabled]="saving()">ออกใบแจ้งหนี้ที่ค้าง {{ bulkCandidates().length }} งวด</button>
-          }
-          @if (auth.isAdmin() && c.status !== 'CANCELLED') {
+          @if (auth.canManage() && c.status !== 'CANCELLED') {
             <button class="btn danger" (click)="cancelContract()" [disabled]="saving()">ยกเลิกสัญญา</button>
           }
         </div>
@@ -68,7 +67,7 @@ import { ModalDirective } from '../core/modal.directive';
           <div class="bar"></div>
           <div class="label">ค้างรับชำระ</div>
           <div class="value">{{ compactBaht(c.outstandingAmount) }}</div>
-          <div class="meta">งวดถัดไปครบกำหนด {{ thaiDate(c.nextDueDate) }}</div>
+          <div class="meta">งวดถัดไปควรวางบิล {{ thaiDate(c.nextDueDate) }}</div>
         </div>
       </div>
 
@@ -142,16 +141,28 @@ import { ModalDirective } from '../core/modal.directive';
           <table>
             <thead>
               <tr>
-                <th class="num">งวด</th><th>ช่วงเวลา</th><th>ครบกำหนด</th>
+                <th class="num">งวด</th><th>ช่วงเวลา</th><th>ครบกำหนด / ควรวางบิล</th>
                 <th class="num">มูลค่า</th><th>ใบแจ้งหนี้</th><th>การส่ง</th><th>การเงิน</th><th></th>
               </tr>
             </thead>
             <tbody>
-              @for (p of c.periods; track p.id) {
+              @for (p of periodPager.rows(); track p.id) {
                 <tr>
                   <td class="num"><b>{{ p.periodNo }}</b></td>
                   <td>{{ thaiDate(p.periodStart) }} – {{ thaiDate(p.periodEnd) }}</td>
-                  <td>{{ thaiDateShort(p.dueDate) }}</td>
+                  <td>
+                    @if (p.invoiceId) {
+                      @if (p.invoiceDueDate) { {{ thaiDateShort(p.invoiceDueDate) }} <div class="small muted">ครบกำหนดชำระ</div> }
+                      @else { <span class="muted">รอส่งถึง</span> }
+                    } @else {
+                      {{ thaiDateShort(p.dueDate) }}
+                      @if (auth.canEdit() && !isCancelled()) {
+                        <button type="button" class="btn-link small" style="margin-left:4px" (click)="openDueEdit(p)"
+                                [attr.aria-label]="'แก้วันควรวางบิล งวดที่ ' + p.periodNo">แก้</button>
+                      }
+                      <div class="small muted">ควรวางบิล</div>
+                    }
+                  </td>
                   <td class="num">
                     @if (p.expectedAmount !== null) { {{ baht(p.expectedAmount) }} }
                     @else { <span class="muted small">ตามการใช้จริง</span> }
@@ -161,7 +172,7 @@ import { ModalDirective } from '../core/modal.directive';
                       <a class="mono" [routerLink]="['/invoices', p.invoiceId]">{{ p.invoiceNo }}</a>
                       <div class="small muted">{{ baht(p.totalAmount) }}</div>
                     } @else if (p.isOverdueUninvoiced) {
-                      <span class="chip amber">ยังไม่ออก · เลยกำหนด</span>
+                      <span class="chip amber">เลยกำหนดวางบิล</span>
                     } @else {
                       <span class="chip">ยังไม่แจ้งหนี้</span>
                     }
@@ -173,8 +184,7 @@ import { ModalDirective } from '../core/modal.directive';
                   </td>
                   <td>
                     @if (p.paymentState) {
-                      <span class="chip" [class.green]="p.paymentState === 'PAID'" [class.amber]="p.paymentState === 'NOT_SENT'"
-                            [class.blue]="p.paymentState === 'SENT'" [class.violet]="p.paymentState === 'PARTIAL'">
+                      <span [class]="'chip ' + stateTone(p.paymentState)">
                         {{ stateLabel(p.paymentState) }}
                       </span>
                     } @else { <span class="muted small">—</span> }
@@ -183,7 +193,7 @@ import { ModalDirective } from '../core/modal.directive';
                     }
                   </td>
                   <td class="num">
-                    @if (!p.invoiceId && auth.canInvoice() && p.periodStart <= today) {
+                    @if (!p.invoiceId && auth.canInvoice() && !isCancelled() && p.periodStart <= today) {
                       <button class="btn sm primary" (click)="openIssue(p)">ออกใบแจ้งหนี้</button>
                     }
                     @if (p.invoiceId) {
@@ -195,6 +205,7 @@ import { ModalDirective } from '../core/modal.directive';
             </tbody>
           </table>
         </div>
+        <app-pager [pager]="periodPager" />
       </div>
     } @else {
       @if (loadError()) {
@@ -250,6 +261,31 @@ import { ModalDirective } from '../core/modal.directive';
       </div>
     }
 
+    <!-- แก้วันควรวางบิลของงวดเดียว -->
+    @if (dueEditPeriod(); as p) {
+      <div class="modal-backdrop" appModal (dismiss)="dueEditPeriod.set(null)">
+        <div class="modal" (click)="$event.stopPropagation()">
+          <div class="modal-head"><h2>แก้วันควรวางบิล งวดที่ {{ p.periodNo }}</h2></div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
+            <div class="alert info">
+              ช่วงงวด {{ thaiDate(p.periodStart) }} – {{ thaiDate(p.periodEnd) }} · เดิมควรวางบิล {{ thaiDate(p.dueDate) }}
+            </div>
+            <div class="field">
+              <label>วันควรวางบิลใหม่</label>
+              <app-date-input [(ngModel)]="dueEditDate" />
+            </div>
+            <div class="small muted">
+              ใช้เมื่อสัญญากำหนดวันส่งมอบงวดนี้ต่างจากวันสิ้นงวด ถ้าแก้วันที่หรือรอบการจ่ายของสัญญาภายหลัง ระบบจะสร้างงวดใหม่และวันที่แก้ไว้จะหายไป
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" (click)="dueEditPeriod.set(null)">ยกเลิก</button>
+            <button class="btn primary" (click)="saveDueDate()" [disabled]="saving() || !dueEditDate">บันทึก</button>
+          </div>
+        </div>
+      </div>
+    }
+
     <!-- renew dialog -->
     @if (renewOpen()) {
       <div class="modal-backdrop" appModal (dismiss)="renewOpen.set(false)">
@@ -271,8 +307,9 @@ import { ModalDirective } from '../core/modal.directive';
       </div>
     }
   `,
+
 })
-export class ContractDetailComponent implements OnInit {
+export class ContractDetailComponent {
   // ข้อความเมื่อโหลดข้อมูลหลักของหน้าไม่สำเร็จ
   readonly loadError = signal('');
   readonly id = input.required<string>();
@@ -284,6 +321,9 @@ export class ContractDetailComponent implements OnInit {
 
   readonly contract = signal<ContractDetail | null>(null);
   readonly issuePeriod = signal<Period | null>(null);
+  // งวดที่กำลังแก้วันควรวางบิล และวันที่ที่เลือกในหน้าต่างแก้
+  readonly dueEditPeriod = signal<Period | null>(null);
+  dueEditDate = '';
   readonly renewOpen = signal(false);
   readonly saving = signal(false);
 
@@ -303,6 +343,10 @@ export class ContractDetailComponent implements OnInit {
   readonly cycleLabel = (c: string) => BILLING_CYCLE_LABEL[c] ?? c;
   readonly statusLabel = (s: string) => CONTRACT_STATUS_LABEL[s] ?? { text: s, tone: '' };
   readonly stateLabel = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
+  readonly stateTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
+
+  // สัญญาที่ยกเลิกแล้ว ไม่ให้ต่อสัญญาหรือออกใบแจ้งหนี้เพิ่ม
+  readonly isCancelled = computed(() => this.contract()?.status === 'CANCELLED');
 
   readonly dueUninvoiced = computed(() =>
     (this.contract()?.periods ?? []).filter((p) => !p.invoiceId && p.periodStart <= this.today),
@@ -310,11 +354,10 @@ export class ContractDetailComponent implements OnInit {
   readonly dueUninvoicedValue = computed(() =>
     this.dueUninvoiced().reduce((sum, p) => sum + (p.expectedAmount ?? 0), 0),
   );
-  readonly bulkCandidates = computed(() =>
-    (this.contract()?.periods ?? []).filter(
-      (p) => !p.invoiceId && p.periodStart <= this.today && this.contract()?.pricingMode === 'FIXED',
-    ),
-  );
+
+  // ตารางงวดแบ่งหน้า หน้าละ 10 งวด
+  readonly periods = computed(() => this.contract()?.periods ?? []);
+  readonly periodPager = new Pager(this.periods, 10);
 
   readonly issueAmount = computed(() => {
     const c = this.contract();
@@ -325,20 +368,36 @@ export class ContractDetailComponent implements OnInit {
   });
   readonly issueVat = computed(() => Math.round(this.issueAmount() * ((this.contract()?.vatRate ?? 0) / 100) * 100) / 100);
 
-  ngOnInit() {
-    this.load();
+  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
+  constructor() {
+    effect(() => {
+      this.id();
+      untracked(() => {
+        this.contract.set(null);
+        this.loadError.set('');
+        this.issuePeriod.set(null);
+        this.renewOpen.set(false);
+        this.periodPager.reset();
+        this.load();
+      });
+    });
   }
 
   load() {
-    this.api.contract(this.id()).subscribe({
+    const id = this.id();
+    this.api.contract(id).subscribe({
+      // ข้ามผลที่มาช้าของสัญญาก่อนหน้า
       next: (c) => {
+        if (id !== this.id()) return;
         this.contract.set(c);
         this.renewForm = {
           contractNo: `${c.contractNo.replace(/\d{4}$/, (y) => String(Number(y) + 1))}`,
           ...renewalRange(c.endDate),
         };
       },
-      error: (e) => this.loadError.set(errorMessage(e)),
+      error: (e) => {
+        if (id === this.id()) this.loadError.set(errorMessage(e));
+      },
     });
   }
 
@@ -382,15 +441,20 @@ export class ContractDetailComponent implements OnInit {
     });
   }
 
-  bulkIssue() {
-    const candidates = this.bulkCandidates();
-    if (!candidates.length) return;
-    if (!confirm(`ออกใบแจ้งหนี้ให้ ${candidates.length} งวดที่ค้าง ณ วันที่ ${this.today} หรือไม่`)) return;
-    if (this.saving()) return;
+  openDueEdit(p: Period) {
+    this.dueEditDate = p.dueDate;
+    this.dueEditPeriod.set(p);
+  }
+
+  // บันทึกวันควรวางบิลใหม่ของงวดที่เลือก แล้วโหลดสัญญาใหม่ให้ตารางงวดอัปเดต
+  saveDueDate() {
+    const p = this.dueEditPeriod();
+    if (!p || !this.dueEditDate) return;
     this.saving.set(true);
-    this.api.bulkInvoice({ periodIds: candidates.map((p) => p.id), issueDate: this.today }).pipe(finalize(() => this.saving.set(false))).subscribe({
-      next: (res) => {
-        this.toast.success(`ออกใบแจ้งหนี้แล้ว ${res.createdCount} ใบ`);
+    this.api.updatePeriodDueDate(this.id(), p.id, this.dueEditDate).pipe(finalize(() => this.saving.set(false))).subscribe({
+      next: () => {
+        this.dueEditPeriod.set(null);
+        this.toast.success(`แก้วันควรวางบิลงวดที่ ${p.periodNo} แล้ว`);
         this.load();
       },
       error: (e) => this.toast.error(errorMessage(e)),

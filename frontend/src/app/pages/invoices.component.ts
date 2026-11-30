@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
+import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Hospital, Invoice, User } from '../core/models';
@@ -12,7 +13,7 @@ import { DateInputComponent } from '../core/date-input.component';
 @Component({
   selector: 'app-invoices',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent],
   template: `
     <div class="page-head">
       <div>
@@ -51,7 +52,8 @@ import { DateInputComponent } from '../core/date-input.component';
               <option value="NOT_SENT">ยังไม่ส่ง</option>
               <option value="SENT">ส่งแล้ว รอเช็ค</option>
               <option value="PARTIAL">รับเช็คบางส่วน</option>
-              <option value="PAID">รับเช็คครบ</option>
+              <option value="AWAITING_CLEARANCE">รอเงินเข้า</option>
+              <option value="PAID">ชำระครบ</option>
             </select>
           </div>
           <div class="field">
@@ -82,7 +84,7 @@ import { DateInputComponent } from '../core/date-input.component';
             @if (loading()) {
               <tr><td colspan="9" class="empty">กำลังโหลด…</td></tr>
             }
-            @for (i of invoices(); track i.id) {
+            @for (i of pager.rows(); track i.id) {
               <tr class="clickable" [routerLink]="['/invoices', i.id]">
                 <td style="min-width:200px">
                   <b class="mono">{{ i.invoiceNo }}</b>
@@ -105,8 +107,7 @@ import { DateInputComponent } from '../core/date-input.component';
                   }
                 </td>
                 <td>
-                  <span class="chip" [class.green]="i.paymentState === 'PAID'" [class.amber]="i.paymentState === 'NOT_SENT'"
-                        [class.blue]="i.paymentState === 'SENT'" [class.violet]="i.paymentState === 'PARTIAL'">
+                  <span [class]="'chip ' + stateTone(i.paymentState)">
                     {{ stateLabel(i.paymentState) }}
                   </span>
                   @if (i.attachmentCount) { <div class="small muted">📎 {{ i.attachmentCount }}</div> }
@@ -122,6 +123,7 @@ import { DateInputComponent } from '../core/date-input.component';
           </tbody>
         </table>
       </div>
+      <app-pager [pager]="pager" />
     </div>
   `,
 })
@@ -132,6 +134,8 @@ export class InvoicesComponent {
   readonly auth = inject(AuthService);
 
   readonly invoices = signal<Invoice[]>([]);
+  // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
+  readonly pager = new Pager(this.invoices, 10);
   readonly hospitals = signal<Hospital[]>([]);
   readonly reps = signal<User[]>([]);
   readonly loading = signal(true);
@@ -146,6 +150,7 @@ export class InvoicesComponent {
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
   readonly stateLabel = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
+  readonly stateTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
 
   private timer?: ReturnType<typeof setTimeout>;
 
@@ -161,6 +166,7 @@ export class InvoicesComponent {
   }
 
   load() {
+    this.pager.reset();
     this.loading.set(true);
     this.loadError.set('');
     this.api

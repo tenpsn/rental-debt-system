@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
+import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
@@ -14,7 +15,7 @@ import { ModalDirective } from '../core/modal.directive';
 @Component({
   selector: 'app-cheques',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent],
   template: `
     <div class="page-head">
       <div>
@@ -72,7 +73,7 @@ import { ModalDirective } from '../core/modal.directive';
           </thead>
           <tbody>
             @if (loading()) { <tr><td colspan="8" class="empty">กำลังโหลด…</td></tr> }
-            @for (c of cheques(); track c.id) {
+            @for (c of pager.rows(); track c.id) {
               <tr class="clickable" [routerLink]="['/cheques', c.id]">
                 <td class="mono"><b>{{ c.chequeNo }}</b><div class="small muted">{{ c.bankName }}</div></td>
                 <td style="min-width:190px">{{ c.hospitalName }}<div class="small muted">{{ c.repName || '—' }}</div></td>
@@ -106,6 +107,7 @@ import { ModalDirective } from '../core/modal.directive';
           </tbody>
         </table>
       </div>
+      <app-pager [pager]="pager" />
     </div>
 
     @if (createOpen()) {
@@ -170,10 +172,10 @@ import { ModalDirective } from '../core/modal.directive';
                       <td><input type="checkbox" [checked]="alloc()[u.id] !== undefined" (change)="toggleAlloc(u)" [attr.aria-label]="'ตัดชำระ ' + u.invoiceNo" /></td>
                       <td class="mono small">{{ u.invoiceNo }}</td>
                       <td class="small">{{ thaiDateShort(u.dueDate) }}</td>
-                      <td class="num small">{{ baht(u.outstandingAmount) }}</td>
+                      <td class="num small">{{ baht(u.unallocatedAmount) }}</td>
                       <td class="num">
                         @if (alloc()[u.id] !== undefined) {
-                          <input type="number" style="width:110px;text-align:right" step="0.01" min="0" [max]="u.outstandingAmount"
+                          <input type="number" style="width:110px;text-align:right" step="0.01" min="0" [max]="u.unallocatedAmount"
                                  [attr.aria-label]="'ยอดตัดชำระ ' + u.invoiceNo"
                                  [ngModel]="alloc()[u.id]" (ngModelChange)="setAlloc(u, $event)" />
                         } @else { <span class="muted">—</span> }
@@ -206,6 +208,8 @@ export class ChequesComponent {
   private toast = inject(ToastService);
 
   readonly cheques = signal<Cheque[]>([]);
+  // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
+  readonly pager = new Pager(this.cheques, 10);
   readonly hospitals = signal<Hospital[]>([]);
   readonly reps = signal<User[]>([]);
   readonly unpaid = signal<UnpaidInvoice[]>([]);
@@ -259,6 +263,7 @@ export class ChequesComponent {
   }
 
   load() {
+    this.pager.reset();
     this.loading.set(true);
     this.loadError.set('');
     this.api
@@ -288,7 +293,8 @@ export class ChequesComponent {
       this.unpaid.set([]);
       return;
     }
-    this.api.unpaidInvoices({ hospital_id: this.form.hospitalId, limit: 50 }).subscribe((rows) => this.unpaid.set(rows));
+    // ขอเฉพาะใบที่ยังรับเช็คเพิ่มได้ ใบที่ได้เช็คครบแล้วแต่รอเงินเข้าจะไม่แสดง
+    this.api.unpaidInvoices({ hospital_id: this.form.hospitalId, needs_cheque: true, limit: 50 }).subscribe((rows) => this.unpaid.set(rows));
   }
 
   // ติ๊กแล้วใส่ยอดให้เท่ากับยอดเช็คที่เหลือ แต่ไม่เกินยอดค้างของใบนั้น
@@ -300,14 +306,14 @@ export class ChequesComponent {
     } else {
       const chequeAmount = Number(this.form.amount) || 0;
       const remaining = Math.max(0, chequeAmount - this.allocatedTotal());
-      current[u.id] = chequeAmount > 0 ? Math.min(u.outstandingAmount, remaining) : u.outstandingAmount;
+      current[u.id] = chequeAmount > 0 ? Math.min(u.unallocatedAmount, remaining) : u.unallocatedAmount;
     }
     this.alloc.set(current);
   }
 
   // ยอดตัดชำระต้องไม่ติดลบ และไม่เกินยอดค้างของใบนั้น
   setAlloc(u: UnpaidInvoice, value: number) {
-    const amount = Math.min(Math.max(Number(value) || 0, 0), u.outstandingAmount);
+    const amount = Math.min(Math.max(Number(value) || 0, 0), u.unallocatedAmount);
     this.alloc.set({ ...this.alloc(), [u.id]: amount });
   }
 

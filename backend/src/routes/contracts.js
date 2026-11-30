@@ -7,6 +7,64 @@ import { audit } from '../lib/audit.js';
 import { regeneratePeriods, buildPeriods } from '../services/periods.js';
 
 
+// ชื่อช่องใน API กับคอลัมน์ในฐานข้อมูล
+const COLUMN_OF = {
+  contractNo: 'contract_no', hospitalId: 'hospital_id', contractType: 'contract_type', title: 'title',
+  startDate: 'start_date', endDate: 'end_date', billingCycle: 'billing_cycle', pricingMode: 'pricing_mode',
+  periodAmount: 'period_amount', unitPrice: 'unit_price', unitName: 'unit_name',
+  paymentTermDays: 'payment_term_days', vatRate: 'vat_rate', status: 'status', note: 'note',
+};
+
+// ช่องที่ถ้าเปลี่ยน บิลเดิมจะผิด ต้องยกเลิกแล้วออกใหม่
+const TERM_FIELDS = [
+  'hospitalId', 'startDate', 'endDate', 'billingCycle', 'pricingMode',
+  'periodAmount', 'unitPrice', 'paymentTermDays', 'vatRate',
+].map((key) => [key, COLUMN_OF[key]]);
+
+// เก็บเฉพาะช่องที่ส่งมาจริง ตัดค่าเริ่มต้นที่ระบบเติมให้ทิ้ง ไม่ให้ทับค่าเดิมของสัญญา
+function onlySent(parsed, body) {
+  const sent = body && typeof body === 'object' ? body : {};
+  return Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(sent, key)));
+}
+
+// ใส่วันควรวางบิลที่แก้เองลงในงวดของสัญญา เฉพาะงวดที่ยังไม่ออกใบแจ้งหนี้
+// วันที่ต้องไม่ก่อนวันเริ่มงวด ถ้าผิดเงื่อนไขจะไม่บันทึกทั้งสัญญา
+async function applyPeriodDueDates(client, contractId, list) {
+  if (!list?.length) return 0;
+  let changed = 0;
+  for (const item of list) {
+    const { rows } = await client.query(
+      `SELECT cp.id, cp.period_start, cp.due_date,
+              EXISTS (SELECT 1 FROM invoices i WHERE i.period_id = cp.id AND i.status <> 'CANCELLED') AS invoiced
+         FROM contract_periods cp WHERE cp.contract_id = $1 AND cp.period_no = $2`,
+      [contractId, item.periodNo],
+    );
+    const period = rows[0];
+    if (!period || period.invoiced || period.due_date === item.dueDate) continue;
+    if (item.dueDate < period.period_start) {
+      throw ApiError.badRequest(`วันควรวางบิลงวดที่ ${item.periodNo} ต้องไม่ก่อนวันเริ่มงวด`);
+    }
+    await client.query('UPDATE contract_periods SET due_date = $1 WHERE id = $2', [item.dueDate, period.id]);
+    changed++;
+  }
+  return changed;
+}
+
+// สรุปรายการเครื่องเป็นข้อความเดียว ไว้เก็บในบันทึกการใช้งาน
+function equipmentText(rows) {
+  if (!rows.length) return 'ไม่มี';
+  return rows
+    .map((e) => [e.name, e.model, e.serialNo ?? e.serial_no ? `(${e.serialNo ?? e.serial_no})` : '', `x${e.qty}`].filter(Boolean).join(' '))
+    .join(', ');
+}
+
+// เทียบค่าใหม่กับค่าเดิม ตัวเลขเทียบเป็นตัวเลข ค่าว่างถือว่าเท่ากัน
+function sameValue(next, prev) {
+  if ((next === null || next === '') && (prev === null || prev === undefined)) return true;
+  if (typeof next === 'number' || typeof prev === 'number') return Number(next) === Number(prev);
+  return String(next) === String(prev);
+}
+
 const contractSchema = z.object({
   contractNo: z.string().min(1, 'กรุณากรอกเลขที่สัญญา'),
   hospitalId: z.string().uuid('ต้องระบุโรงพยาบาล'),
@@ -24,6 +82,11 @@ const contractSchema = z.object({
   status: z.enum(['DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED']).default('ACTIVE'),
   renewalOfId: z.string().uuid().optional().nullable(),
   note: z.string().optional().nullable(),
+  // วันควรวางบิลที่แก้เองรายงวด ใช้แทนวันสิ้นงวดที่ระบบสร้างให้
+  periodDueDates: z
+    .array(z.object({ periodNo: z.number().int().positive(), dueDate: dateStr }))
+    .max(1000)
+    .optional(),
   equipment: z
     .array(
       z.object({
@@ -75,7 +138,8 @@ export default function contractRoutes(db) {
     '/',
     asyncHandler(async (req, res) => {
       const params = [];
-      const where = ["c.status <> 'CANCELLED'"];
+      // ปกติซ่อนสัญญาที่ยกเลิก แต่ถ้าเลือกดูสถานะไหนก็แสดงสถานะนั้น
+      const where = req.query.status ? [] : ["c.status <> 'CANCELLED'"];
       if (req.user.role === 'REP') {
         params.push(req.user.id);
         where.push(`h.rep_id = $${params.length}`);
@@ -181,6 +245,7 @@ export default function contractRoutes(db) {
         db.query(
           `SELECT cp.*, v.id AS invoice_id, v.invoice_no, v.total_amount, v.outstanding_amount,
                   v.payment_state, v.last_delivered_on, v.days_overdue, v.cheque_received_amount,
+                  v.due_date AS invoice_due_date,
                   (cp.due_date < CURRENT_DATE AND v.id IS NULL) AS is_overdue_uninvoiced
              FROM contract_periods cp
              LEFT JOIN v_invoice_receivable v ON v.period_id = cp.id AND v.status <> 'CANCELLED'
@@ -221,6 +286,7 @@ export default function contractRoutes(db) {
           periodStart: p.period_start,
           periodEnd: p.period_end,
           dueDate: p.due_date,
+          invoiceDueDate: p.invoice_due_date,
           expectedAmount: p.expected_amount,
           invoiceId: p.invoice_id,
           invoiceNo: p.invoice_no,
@@ -266,6 +332,7 @@ export default function contractRoutes(db) {
         );
         const contract = rows[0];
         const periodCount = await regeneratePeriods(client, contract);
+        await applyPeriodDueDates(client, contract.id, b.periodDueDates);
         for (const e of b.equipment || []) {
           await client.query(
             `INSERT INTO equipment (contract_id, name, model, serial_no, qty, note) VALUES ($1,$2,$3,$4,$5,$6)`,
@@ -279,7 +346,11 @@ export default function contractRoutes(db) {
         action: 'CREATE',
         entityType: 'CONTRACT',
         entityId: created.contract.id,
-        payload: { ...b, periods: created.periodCount },
+        payload: {
+          ...Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'periodDueDates')),
+          periods: created.periodCount,
+          ...(b.periodDueDates?.length ? { billingDatesChanged: b.periodDueDates.length } : {}),
+        },
       });
       res.status(201).json({ id: created.contract.id, periodCount: created.periodCount });
     }),
@@ -289,27 +360,25 @@ export default function contractRoutes(db) {
     '/:id',
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
-      const b = parse(contractSchema.partial(), req.body);
+      const b = onlySent(parse(contractSchema.partial(), req.body), req.body);
       const result = await db.tx(async (client) => {
         const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1 FOR UPDATE', [req.params.id]);
         const current = rows[0];
         if (!current) throw ApiError.notFound('ไม่พบสัญญา');
 
-        const map = {
-          contractNo: 'contract_no', hospitalId: 'hospital_id', contractType: 'contract_type', title: 'title',
-          startDate: 'start_date', endDate: 'end_date', billingCycle: 'billing_cycle', pricingMode: 'pricing_mode',
-          periodAmount: 'period_amount', unitPrice: 'unit_price', unitName: 'unit_name',
-          paymentTermDays: 'payment_term_days', vatRate: 'vat_rate', status: 'status', note: 'note',
-        };
         const sets = [];
         const params = [];
-        for (const [key, col] of Object.entries(map)) {
+        for (const [key, col] of Object.entries(COLUMN_OF)) {
           if (b[key] !== undefined) {
             params.push(b[key]);
             sets.push(`${col} = $${params.length}`);
           }
         }
-        if (!sets.length) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
+        if (!sets.length && b.equipment === undefined && b.periodDueDates === undefined) {
+          throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
+        }
+        // แก้แค่รายการเครื่อง ไม่มีช่องอื่นเปลี่ยน
+        if (!sets.length) sets.push('updated_at = now()');
         params.push(req.params.id);
         const updated = await client.query(
           `UPDATE contracts SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
@@ -317,35 +386,129 @@ export default function contractRoutes(db) {
         );
         const contract = updated.rows[0];
 
-        const datesChanged =
-          b.startDate !== undefined || b.endDate !== undefined || b.billingCycle !== undefined ||
-          b.paymentTermDays !== undefined || b.periodAmount !== undefined;
+        // เงื่อนไขที่กระทบยอดเงินหรืองวด ถ้าเปลี่ยนจริงต้องสร้างงวดใหม่และออกบิลใหม่
+        const termsChanged = TERM_FIELDS.some(([key, col]) => b[key] !== undefined && !sameValue(b[key], current[col]));
 
         let regenerated = false;
-        if (datesChanged) {
-          const { rows: used } = await client.query(
-            `SELECT COUNT(*)::int AS n FROM invoices WHERE contract_id = $1 AND status <> 'CANCELLED'`,
+        let cancelledInvoices = [];
+        if (termsChanged) {
+          const { rows: active } = await client.query(
+            `SELECT i.id, i.invoice_no, i.total_amount,
+                    (SELECT COUNT(*) FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
+                      WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED'))::int AS cheque_count
+               FROM invoices i WHERE i.contract_id = $1 AND i.status <> 'CANCELLED'
+              ORDER BY i.invoice_no FOR UPDATE OF i`,
             [contract.id],
           );
-          if (used[0].n > 0 && req.query.force !== 'true') {
+          // บิลที่รับเช็คแล้ว ยกเลิกเองไม่ได้ ต้องจัดการเช็คก่อน
+          const withCheque = active.filter((i) => i.cheque_count > 0).map((i) => i.invoice_no);
+          if (withCheque.length) {
             throw ApiError.conflict(
-              'สัญญานี้มีใบแจ้งหนี้แล้ว การเปลี่ยนเงื่อนไขจะต้องยืนยัน (force=true) และงวดที่ออกใบแจ้งหนี้แล้วจะหายไป',
-              { invoices: used[0].n },
+              `แก้เงื่อนไขไม่ได้ เพราะใบแจ้งหนี้ ${withCheque.join(', ')} รับเช็คแล้ว ต้องจัดการเช็คก่อน`,
             );
+          }
+          if (active.length && req.query.force !== 'true') {
+            throw ApiError.conflict(
+              `สัญญานี้ออกใบแจ้งหนี้แล้ว ${active.length} ใบ ต้องยืนยันให้ระบบยกเลิกใบเดิมก่อนแก้เงื่อนไข`,
+              { invoices: active.length, invoiceNos: active.map((i) => i.invoice_no) },
+            );
+          }
+          if (active.length) {
+            await client.query(
+              `UPDATE invoices SET status = 'CANCELLED', note = COALESCE(note || ' ', '') || '[ยกเลิกเพราะแก้สัญญา]'
+                WHERE id = ANY($1)`,
+              [active.map((i) => i.id)],
+            );
+            cancelledInvoices = active.map((i) => ({ invoiceNo: i.invoice_no, total: Number(i.total_amount) }));
           }
           await regeneratePeriods(client, contract);
           regenerated = true;
         }
-        return { contract, regenerated };
+        // วันควรวางบิลที่แก้เองในหน้าแก้ไขสัญญา ใส่หลังสร้างงวดใหม่ จะได้ไม่หาย
+        const dueDatesChanged = await applyPeriodDueDates(client, contract.id, b.periodDueDates);
+        // รายการเครื่อง ส่งมาเมื่อไรแทนที่ของเดิมทั้งหมด ไม่กระทบงวดและใบแจ้งหนี้
+        let equipmentChange = null;
+        if (b.equipment !== undefined) {
+          const { rows: oldEquipment } = await client.query(
+            'DELETE FROM equipment WHERE contract_id = $1 RETURNING name, model, serial_no, qty',
+            [contract.id],
+          );
+          for (const e of b.equipment) {
+            await client.query(
+              `INSERT INTO equipment (contract_id, name, model, serial_no, qty, note) VALUES ($1,$2,$3,$4,$5,$6)`,
+              [contract.id, e.name.trim(), e.model ?? null, e.serialNo ?? null, e.qty, e.note ?? null],
+            );
+          }
+          equipmentChange = { before: equipmentText(oldEquipment), after: equipmentText(b.equipment) };
+        }
+        return { contract, regenerated, cancelledInvoices, before: current, equipmentChange, dueDatesChanged };
       });
 
       await audit(db, req, {
         action: 'UPDATE',
         entityType: 'CONTRACT',
         entityId: req.params.id,
-        payload: { ...b, regenerated: result.regenerated },
+        payload: {
+          contractNo: result.contract.contract_no,
+          before: {
+            ...Object.fromEntries(Object.keys(b).filter((k) => COLUMN_OF[k]).map((k) => [k, result.before[COLUMN_OF[k]]])),
+            ...(result.equipmentChange ? { equipmentList: result.equipmentChange.before } : {}),
+          },
+          after: {
+            ...Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'equipment' && k !== 'periodDueDates')),
+            ...(result.equipmentChange ? { equipmentList: result.equipmentChange.after } : {}),
+          },
+          regenerated: result.regenerated,
+          ...(result.dueDatesChanged ? { billingDatesChanged: result.dueDatesChanged } : {}),
+          ...(result.cancelledInvoices.length ? { invoices: result.cancelledInvoices } : {}),
+        },
       });
-      res.json({ ok: true, regenerated: result.regenerated });
+      res.json({ ok: true, regenerated: result.regenerated, cancelledInvoices: result.cancelledInvoices });
+    }),
+  );
+
+  /**
+   * แก้วันควรวางบิลของงวดเดียว เช่น สัญญากำหนดให้งวดแรกส่งมอบช้ากว่าวันสิ้นงวด
+   * แก้ได้เฉพาะงวดที่ยังไม่ได้ออกใบแจ้งหนี้ ถ้าแก้วันที่หรือรอบของสัญญาภายหลัง งวดจะถูกสร้างใหม่และค่านี้จะหายไป
+   */
+  router.patch(
+    '/:id/periods/:periodId',
+    authorize('ADMIN', 'MANAGER'),
+    asyncHandler(async (req, res) => {
+      const b = parse(z.object({ dueDate: dateStr }), req.body);
+
+      const result = await db.tx(async (client) => {
+        const { rows } = await client.query(
+          `SELECT cp.id, cp.period_no, cp.period_start, cp.due_date, c.contract_no, c.status,
+                  EXISTS (SELECT 1 FROM invoices i WHERE i.period_id = cp.id AND i.status <> 'CANCELLED') AS invoiced
+             FROM contract_periods cp JOIN contracts c ON c.id = cp.contract_id
+            WHERE cp.id = $1 AND cp.contract_id = $2
+            FOR UPDATE OF cp`,
+          [req.params.periodId, req.params.id],
+        );
+        const period = rows[0];
+        if (!period) throw ApiError.notFound('ไม่พบงวดนี้ในสัญญา');
+        if (period.status === 'CANCELLED') throw ApiError.conflict('สัญญานี้ถูกยกเลิกแล้ว แก้งวดไม่ได้');
+        if (period.invoiced) throw ApiError.conflict('งวดนี้ออกใบแจ้งหนี้แล้ว แก้วันควรวางบิลไม่ได้');
+        if (b.dueDate < period.period_start) {
+          throw ApiError.badRequest('วันควรวางบิลต้องไม่ก่อนวันเริ่มงวด');
+        }
+        await client.query('UPDATE contract_periods SET due_date = $1 WHERE id = $2', [b.dueDate, period.id]);
+        return period;
+      });
+
+      await audit(db, req, {
+        action: 'UPDATE',
+        entityType: 'CONTRACT',
+        entityId: req.params.id,
+        payload: {
+          contractNo: result.contract_no,
+          periodNo: result.period_no,
+          before: { billingDate: result.due_date },
+          after: { billingDate: b.dueDate },
+        },
+      });
+      res.json({ ok: true, dueDate: b.dueDate });
     }),
   );
 
@@ -354,16 +517,17 @@ export default function contractRoutes(db) {
     '/:id/renew',
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
-      const b = parse(contractSchema.partial({ contractNo: true, hospitalId: true }).extend({
+      const b = onlySent(parse(contractSchema.partial({ contractNo: true, hospitalId: true }).extend({
         contractNo: z.string().min(1),
         startDate: dateStr,
         endDate: dateStr,
-      }), req.body);
+      }), req.body), req.body);
 
       const created = await db.tx(async (client) => {
         const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1', [req.params.id]);
         const prev = rows[0];
         if (!prev) throw ApiError.notFound('ไม่พบสัญญาเดิม');
+        if (prev.status === 'CANCELLED') throw ApiError.conflict('สัญญานี้ถูกยกเลิกแล้ว ต่อสัญญาไม่ได้');
         // สัญญาต่อเนื่องต้องเริ่มหลังวันสิ้นสุดสัญญาเดิม ไม่อย่างนั้นจะมีงวดซ้อนกันและเก็บเงินซ้ำ
         if (b.startDate <= prev.end_date) {
           throw ApiError.badRequest('สัญญาต่อเนื่องต้องเริ่มหลังวันสิ้นสุดสัญญาเดิม');
@@ -407,7 +571,7 @@ export default function contractRoutes(db) {
 
   router.delete(
     '/:id',
-    authorize('ADMIN'),
+    authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
       // ยกเลิกสัญญาไม่ได้ ถ้ายังมีใบแจ้งหนี้ค้างชำระ เพราะหนี้นั้นยังต้องเก็บ
       // ต้องรับชำระหรือยกเลิกใบแจ้งหนี้ให้หมดก่อน สัญญาที่ยกเลิกจะได้ไม่มีหนี้ค้างซ่อนอยู่

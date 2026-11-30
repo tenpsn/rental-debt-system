@@ -5,9 +5,7 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { parse } from '../lib/validate.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { config } from '../config.js';
-
-const regionSchema = z.object({ code: z.string().min(1), name: z.string().min(1) });
+import { INVITE_DAYS, newInviteToken, hashInviteToken, unusablePassword } from '../lib/invite.js';
 
 const hospitalSchema = z.object({
   code: z.string().min(1, 'กรุณากรอกรหัสโรงพยาบาล'),
@@ -33,6 +31,11 @@ const userSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+// ผู้แทนพื้นที่ต้องมีภาคเสมอ บทบาทอื่นไม่ต้องมี
+function assertRepRegion(role, regionId) {
+  if (role === 'REP' && !regionId) throw ApiError.badRequest('กรุณาเลือกภาคของผู้แทนพื้นที่');
+}
+
 export default function masterRoutes(db) {
   const router = Router();
 
@@ -46,17 +49,6 @@ export default function masterRoutes(db) {
            FROM regions r ORDER BY r.id`,
       );
       res.json(rows.map((r) => ({ id: r.id, code: r.code, name: r.name, hospitalCount: r.hospital_count })));
-    }),
-  );
-
-  router.post(
-    '/regions',
-    authorize('ADMIN'),
-    asyncHandler(async (req, res) => {
-      const b = parse(regionSchema, req.body);
-      const { rows } = await db.query('INSERT INTO regions (code, name) VALUES ($1,$2) RETURNING *', [b.code, b.name]);
-      await audit(db, req, { action: 'CREATE', entityType: 'REGION', entityId: rows[0].id, payload: b });
-      res.status(201).json(rows[0]);
     }),
   );
 
@@ -167,7 +159,7 @@ export default function masterRoutes(db) {
         return res.json(rows.map((u) => ({ id: u.id, fullName: u.full_name, role: u.role, regionId: u.region_id })));
       }
       const { rows } = await db.query(
-        `SELECT u.id, u.email, u.full_name, u.role, u.region_id, u.phone, u.is_active, u.last_login_at,
+        `SELECT u.id, u.email, u.full_name, u.role, u.region_id, u.phone, u.is_active, u.last_login_at, u.password_set,
                 r.name AS region_name,
                 (SELECT count(*) FROM hospitals h WHERE h.rep_id = u.id)::int AS hospital_count
            FROM users u LEFT JOIN regions r ON r.id = u.region_id
@@ -184,6 +176,7 @@ export default function masterRoutes(db) {
           phone: u.phone,
           isActive: u.is_active,
           lastLoginAt: u.last_login_at,
+          hasPassword: u.password_set,
           hospitalCount: u.hospital_count,
         })),
       );
@@ -195,11 +188,13 @@ export default function masterRoutes(db) {
     authorize('ADMIN'),
     asyncHandler(async (req, res) => {
       const b = parse(userSchema, req.body);
-      const hash = await bcrypt.hash(b.password || config.defaultPassword, 10);
+      assertRepRegion(b.role, b.regionId);
+      // ไม่ใส่รหัสผ่าน ผู้ใช้จะเข้าระบบไม่ได้จนกว่าจะตั้งรหัสเองผ่านลิงก์
+      const hash = await bcrypt.hash(b.password || unusablePassword(), 10);
       const { rows } = await db.query(
-        `INSERT INTO users (email, password_hash, full_name, role, region_id, phone)
-         VALUES (lower($1),$2,$3,$4,$5,$6) RETURNING id`,
-        [b.email, hash, b.fullName, b.role, b.regionId, b.phone],
+        `INSERT INTO users (email, password_hash, full_name, role, region_id, phone, password_set)
+         VALUES (lower($1),$2,$3,$4,$5,$6,$7) RETURNING id`,
+        [b.email, hash, b.fullName, b.role, b.regionId, b.phone, !!b.password],
       );
       await audit(db, req, { action: 'CREATE', entityType: 'USER', entityId: rows[0].id, payload: { ...b, password: undefined } });
       res.status(201).json({ id: rows[0].id });
@@ -211,7 +206,14 @@ export default function masterRoutes(db) {
     authorize('ADMIN'),
     asyncHandler(async (req, res) => {
       const b = parse(userSchema.partial(), req.body);
+      const { rows: current } = await db.query('SELECT role, region_id FROM users WHERE id = $1', [req.params.id]);
+      if (!current.length) throw ApiError.notFound('ไม่พบผู้ใช้');
+      assertRepRegion(b.role ?? current[0].role, b.regionId !== undefined ? b.regionId : current[0].region_id);
       const sets = [];
+      // เปลี่ยนบทบาทแล้วให้ทุกเครื่องที่เข้าระบบอยู่ต้องเข้าใหม่ เมนูและสิทธิ์จะได้ตรงกับบทบาทใหม่
+      if (b.role !== undefined && b.role !== current[0].role) {
+        sets.push(`sessions_revoked_at = date_trunc('second', now())`);
+      }
       const params = [];
       const map = { email: 'email', fullName: 'full_name', role: 'role', regionId: 'region_id', phone: 'phone', isActive: 'is_active' };
       for (const [key, col] of Object.entries(map)) {
@@ -225,6 +227,7 @@ export default function masterRoutes(db) {
         sets.push(`password_hash = $${params.length}`);
         // ผู้ดูแลตั้งรหัสใหม่ให้ token เดิมของผู้ใช้นั้นใช้ไม่ได้ทันที
         sets.push(`password_changed_at = date_trunc('second', now())`);
+        sets.push('password_set = TRUE', 'invite_token_hash = NULL', 'invite_expires_at = NULL');
       }
       if (!sets.length) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
       params.push(req.params.id);
@@ -232,6 +235,32 @@ export default function masterRoutes(db) {
       if (!rowCount) throw ApiError.notFound('ไม่พบผู้ใช้');
       await audit(db, req, { action: 'UPDATE', entityType: 'USER', entityId: req.params.id, payload: { ...b, password: undefined } });
       res.json({ ok: true });
+    }),
+  );
+
+  // สร้างลิงก์ตั้งรหัสผ่านให้ผู้ใช้ที่ยังไม่มีรหัส ลิงก์เก่าของคนนี้จะใช้ไม่ได้ทันที
+  router.post(
+    '/users/:id/invite-link',
+    authorize('ADMIN'),
+    asyncHandler(async (req, res) => {
+      const token = newInviteToken();
+      const { rows } = await db.query(
+        `UPDATE users SET invite_token_hash = $1, invite_expires_at = now() + make_interval(days => $2)
+          WHERE id = $3 AND NOT password_set RETURNING email, invite_expires_at`,
+        [hashInviteToken(token), INVITE_DAYS, req.params.id],
+      );
+      if (!rows.length) {
+        const { rowCount } = await db.query('SELECT 1 FROM users WHERE id = $1', [req.params.id]);
+        if (!rowCount) throw ApiError.notFound('ไม่พบผู้ใช้');
+        throw ApiError.badRequest('ผู้ใช้นี้ตั้งรหัสผ่านแล้ว');
+      }
+      await audit(db, req, {
+        action: 'INVITE_LINK',
+        entityType: 'USER',
+        entityId: req.params.id,
+        payload: { email: rows[0].email, expiresAt: rows[0].invite_expires_at },
+      });
+      res.json({ token, expiresAt: rows[0].invite_expires_at });
     }),
   );
 

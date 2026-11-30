@@ -47,7 +47,15 @@ export default function reportRoutes(db) {
   }));
 
   router.get('/unpaid-invoices', asyncHandler(async (req, res) => {
-    res.json(await reports.unpaidInvoices({ ...filtersFrom(req), limit: req.query.limit }));
+    res.json(await reports.unpaidInvoices({
+      ...filtersFrom(req),
+      limit: req.query.limit,
+      needsCheque: req.query.needs_cheque === 'true',
+    }));
+  }));
+
+  router.get('/payment-timeliness', asyncHandler(async (req, res) => {
+    res.json(await reports.paymentTimeliness(filtersFrom(req)));
   }));
 
   router.get('/delivery-coverage', asyncHandler(async (req, res) => {
@@ -56,7 +64,7 @@ export default function reportRoutes(db) {
 
   router.get(
     '/audit-logs',
-    authorize('ADMIN', 'MANAGER'),
+    authorize('ADMIN'),
     asyncHandler(async (req, res) => {
       const params = [];
       const where = ['TRUE'];

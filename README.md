@@ -29,7 +29,7 @@
 cd backend
 npm install
 cp .env.example .env     # แก้ DB_PASSWORD และใส่ JWT_SECRET แบบสุ่ม (ดูวิธีสร้างในไฟล์)
-npm run migrate          # สร้างตาราง
+psql -U postgres -d rental_debt -f db/schema.sql   # สร้างตาราง
 npm run dev              # start API ที่ :3000
 ```
 
@@ -39,7 +39,7 @@ npm install
 npm start                # http://localhost:4200 (proxy /api → localhost:3000)
 ```
 
-ระบบไม่มีบัญชีเริ่มต้น ต้องเพิ่มบัญชี admin คนแรกในตาราง `users` เอง ดูหัวข้อ 7 ในคู่มือการติดตั้ง
+หลังรัน `db/schema.sql` จะมีบัญชี admin@medrental.co.th รหัสผ่าน P@ssw0rd ดูหัวข้อ 7 ในคู่มือการติดตั้ง
 
 > รายละเอียดการติดตั้งแบบ production (PostgreSQL จริง, Nginx, systemd) อยู่ใน `docs/01-คู่มือการติดตั้ง.md`
 > รายละเอียดการใช้งานทุกหน้าจออยู่ใน `docs/02-คู่มือการใช้งาน.md`
@@ -51,7 +51,6 @@ rental-debt-system/
 ├── backend/
 │   ├── db/schema.sql        # schema ทั้งหมด (idempotent — รันซ้ำได้)
 │   ├── src/                 # API (config, routes, services, middleware)
-│   ├── scripts/             # migrate สร้างตาราง
 │   └── logs/, uploads/      # เกิดตอนรัน (ไม่ commit)
 └── frontend/src/app/
     ├── core/                # models, api service, auth, interceptor, format

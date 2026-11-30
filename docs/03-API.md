@@ -11,10 +11,12 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 | Method | Path | สิทธิ์ | คำอธิบาย |
 | --- | --- | --- | --- |
 | POST | `/auth/login` | สาธารณะ | body `{email, password}` → `{token, user}` |
-| GET | `/auth/me` | ทุกคน | ข้อมูลผู้ใช้ปัจจุบัน |
+| GET | `/auth/me` | ทุกคน | ข้อมูลผู้ใช้ปัจจุบัน หน้าเว็บเรียกทุก 1 นาทีและเมื่อกลับมาที่แท็บ เพื่อตรวจว่าบัญชียังใช้ได้ ตอบ 401 ถ้าบัญชีถูกปิด เปลี่ยนรหัส หรือเปลี่ยนบทบาท |
 | POST | `/auth/change-password` | ทุกคน | `{current_password, new_password}` → `{ok, token}` (token ใหม่ ใช้แทนอันเดิม) |
+| GET | `/auth/invite/:token` | ไม่ต้องล็อกอิน | ตรวจลิงก์ตั้งรหัสผ่าน → `{email, fullName, expiresAt}` ลิงก์ผิดหรือหมดอายุตอบ 400 |
+| POST | `/auth/invite/:token` | ไม่ต้องล็อกอิน | `{password}` (≥ 8 ตัวอักษร) ตั้งรหัสผ่าน ลิงก์ใช้ได้ครั้งเดียว → `{ok, email}` |
 
-การล็อกเมื่อล็อกอินผิด: ผิด 5 ครั้งต่ออีเมล หรือ 20 ครั้งต่อ IP ภายใน 15 นาที จะถูกล็อก 15 นาที ตอบ `429 TOO_MANY_ATTEMPTS`
+การล็อกเมื่อล็อกอินผิด: ผิด 5 ครั้งต่ออีเมล หรือ 20 ครั้งต่อ IP ภายใน 15 นาที จะถูกล็อก 5 นาที ตอบ `429 TOO_MANY_ATTEMPTS`
 (เก็บในหน่วยความจำ รีสตาร์ทเซิร์ฟเวอร์แล้วล้าง)
 
 ## master
@@ -22,12 +24,12 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 | Method | Path | สิทธิ์ | คำอธิบาย |
 | --- | --- | --- | --- |
 | GET | `/master/regions` | ทุกคน | ภาค + จำนวนโรงพยาบาล |
-| POST | `/master/regions` | ADMIN | เพิ่มภาค `{code, name}` |
 | GET | `/master/hospitals?search&region_id&rep_id` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการโรงพยาบาล |
 | POST | `/master/hospitals` | ADMIN, MANAGER | สร้างโรงพยาบาล |
 | PATCH | `/master/hospitals/:id` | ADMIN, MANAGER | แก้ไข |
 | GET | `/master/users` | ทุกคน | ADMIN ได้ข้อมูลเต็ม ตำแหน่งอื่นได้แค่ `{id, fullName, role, regionId}` ของผู้ใช้ที่เปิดใช้งาน |
-| POST | `/master/users` | ADMIN | สร้างผู้ใช้ |
+| POST | `/master/users` | ADMIN | สร้างผู้ใช้ (ไม่ส่ง password ได้ ผู้ใช้จะเข้าระบบไม่ได้จนกว่าจะตั้งรหัสจากลิงก์) |
+| POST | `/master/users/:id/invite-link` | ADMIN | สร้างลิงก์ตั้งรหัสผ่าน → `{token, expiresAt}` ลิงก์คือ `/set-password/<token>` อายุ 7 วัน ลิงก์เก่าใช้ไม่ได้ทันที ผู้ใช้ที่ตั้งรหัสแล้วตอบ 400 |
 | PATCH | `/master/users/:id` | ADMIN | แก้ไขผู้ใช้ / ตั้งรหัสผ่านใหม่ |
 
 ## contracts
@@ -40,16 +42,22 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 | POST | `/contracts` | ADMIN, MANAGER | สร้างสัญญา (สร้างงวดอัตโนมัติ) |
 | PATCH | `/contracts/:id?force=true` | ADMIN, MANAGER | แก้ไขสัญญา (ดูหมายเหตุด้านล่าง) |
 | POST | `/contracts/:id/renew` | ADMIN, MANAGER | ต่อสัญญาใหม่จากสัญญาเดิม |
-| DELETE | `/contracts/:id` | ADMIN | ยกเลิกสัญญา (เปลี่ยนสถานะเป็น CANCELLED ไม่ลบข้อมูล) |
+| DELETE | `/contracts/:id` | ADMIN, MANAGER | ยกเลิกสัญญา (เปลี่ยนสถานะเป็น CANCELLED ไม่ลบข้อมูล) |
 
 เงื่อนไข
 
 - วันสิ้นสุดต้องไม่ก่อนวันเริ่ม และสัญญายาวได้ไม่เกิน 10 ปี
 - วันที่ต้องเป็นวันที่มีอยู่จริง รูปแบบ `YYYY-MM-DD` ระหว่างปี 2000–2100
 - จำนวนเงินมีทศนิยมได้ไม่เกิน 2 ตำแหน่ง
-- PATCH ที่เปลี่ยนวันเริ่ม วันสิ้นสุด รอบการจ่าย เครดิตเทอม หรือค่าเช่าต่องวด จะสร้างงวดใหม่ทั้งหมด
-  ถ้าสัญญามีใบแจ้งหนี้แล้วจะตอบ 409 ต้องส่ง `?force=true` เพื่อยืนยัน
-- renew: วันเริ่มของสัญญาใหม่ต้องอยู่หลังวันสิ้นสุดสัญญาเดิม ไม่อย่างนั้นตอบ 400
+- PATCH ที่เปลี่ยนค่าจริงของ `hospitalId`, `startDate`, `endDate`, `billingCycle`, `pricingMode`, `periodAmount`, `unitPrice`, `paymentTermDays` หรือ `vatRate` จะสร้างงวดใหม่ทั้งหมด
+  - ถ้ามีใบแจ้งหนี้ที่รับเช็คแล้ว (เช็คที่ไม่เด้งหรือไม่ถูกคืน) ตอบ 409 แก้ไม่ได้
+  - ถ้ามีใบแจ้งหนี้อยู่ ตอบ 409 พร้อม `details: {invoices, invoiceNos}` ต้องส่ง `?force=true` เพื่อยืนยัน
+  - ส่ง `force=true` แล้ว ระบบยกเลิกใบแจ้งหนี้เดิมทั้งหมดของสัญญา ตอบ `{ok, regenerated, cancelledInvoices: [{invoiceNo, total}]}`
+- PATCH ที่ส่ง `equipment` จะแทนที่รายการเครื่องทั้งหมดของสัญญา ไม่กระทบงวดและใบแจ้งหนี้
+- `dueDate` ของงวด (`periods[].dueDate`) คือวันควรวางบิล = วันสิ้นงวด ส่วนงวดที่ออกบิลแล้วมี `invoiceDueDate` เป็นวันครบกำหนดชำระของใบแจ้งหนี้
+- งวดทุก 10 วันตัดที่วันที่ 10, 20, สิ้นเดือน ทุก 15 วันตัดที่วันที่ 15, สิ้นเดือน งวดที่ไม่เต็มรอบเก็บเต็มงวด
+- renew: วันเริ่มของสัญญาใหม่ต้องอยู่หลังวันสิ้นสุดสัญญาเดิม ไม่อย่างนั้นตอบ 400 และต่อสัญญาที่ยกเลิกแล้วไม่ได้ (409)
+- GET รายการ: ถ้าไม่ส่ง `status` จะไม่แสดงสัญญาที่ยกเลิก ส่ง `status=CANCELLED` เพื่อดูสัญญาที่ยกเลิก
 - DELETE: ตอบ 409 ถ้ายังมีใบแจ้งหนี้ค้างชำระ หรือสัญญาถูกยกเลิกไปแล้ว
 
 ตัวอย่าง body สร้างสัญญา
@@ -81,13 +89,15 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 | GET | `/invoices?search&hospital_id&contract_id&region_id&rep_id&state&date_from&date_to` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการใบแจ้งหนี้ + สถานะ |
 | GET | `/invoices/:id` | ทุกคน (REP เฉพาะพื้นที่) | รายละเอียด + ประวัติส่ง + เช็ค + ไฟล์แนบ |
 | POST | `/invoices` | ADMIN, MANAGER, ACCOUNTING | ออกใบแจ้งหนี้ (ดู body ด้านล่าง) |
-| POST | `/invoices/bulk` | ADMIN, MANAGER, ACCOUNTING | `{periodIds: [], issueDate, dueDate?}` → `{createdCount, invoices: [{periodId, id, invoiceNo}]}` |
-| PATCH | `/invoices/:id` | ADMIN, MANAGER, ACCOUNTING | แก้ `{dueDate?, note?, usageQty?}` |
-| POST | `/invoices/:id/cancel` | ADMIN, ACCOUNTING | ยกเลิกใบแจ้งหนี้ |
+| PATCH | `/invoices/:id` | ADMIN, MANAGER, ACCOUNTING | แก้ `{note?, usageQty?}` |
+| POST | `/invoices/:id/cancel` | ADMIN, MANAGER, ACCOUNTING | ยกเลิกใบแจ้งหนี้ |
 | POST | `/invoices/:id/deliveries` | ทุกคน (REP เฉพาะพื้นที่) | บันทึกการจัดส่ง |
 | DELETE | `/invoices/:invoiceId/deliveries/:deliveryId` | ADMIN, MANAGER | ลบประวัติการจัดส่งที่ไม่ถูกต้อง |
 
-ค่า `state`: `NOT_SENT` (ยังไม่ส่ง), `SENT` (ส่งแล้ว), `PARTIAL` (ชำระบางส่วน), `PAID` (ชำระครบ), `CANCELLED`
+ค่า `state`: `NOT_SENT` (ยังไม่ส่ง), `SENT` (ส่งแล้ว), `PARTIAL` (รับเช็คบางส่วน), `AWAITING_CLEARANCE` (ได้เช็คครบแต่เงินยังไม่เข้า), `PAID` (เงินเข้าครบ), `CANCELLED`
+
+- `outstandingAmount` ยอดค้างจริง = ยอดใบ − เช็คที่สถานะ `CLEARED` เท่านั้น
+- `unallocatedAmount` ยอดที่ยังรับเช็คมาตัดได้ = ยอดใบ − เช็คที่รับแล้วทุกใบที่ไม่เด้งหรือถูกคืน
 
 body ออกใบแจ้งหนี้
 
@@ -96,15 +106,15 @@ body ออกใบแจ้งหนี้
   "contractId": "uuid",
   "periodId": "uuid",
   "issueDate": "2026-11-01",
-  "dueDate": "2026-12-01",
   "usageQty": 120,
   "note": ""
 }
 ```
 
-- `dueDate` ไม่ส่งก็ได้ ค่าเริ่มต้นคือวันที่ออก + เครดิตเทอมของสัญญา และต้องไม่ก่อนวันที่ออก
+- `dueDate` ระบบคำนวณเอง กรอกเองไม่ได้ = วันที่ส่งถึงครั้งแรก (การจัดส่งสถานะ `DELIVERED` หรือ `ACKNOWLEDGED`) + เครดิตเทอมของสัญญา
+  ยังส่งไม่ถึงจะเป็น `null` และ `daysOverdue` เป็น 0 ระบบคำนวณใหม่ทุกครั้งที่เพิ่มหรือลบประวัติการจัดส่ง
 - `usageQty` ใช้กับสัญญาจ่ายตามใช้ ระบบคิด `amount = usageQty × unitPrice`
-- bulk ออกให้เฉพาะสัญญาแบบเหมารายงวด ข้ามงวดที่มีใบแจ้งหนี้อยู่แล้ว
+- ออกใบแจ้งหนี้ให้สัญญาที่ยกเลิกแล้วไม่ได้ (409)
 - PATCH แก้ `usageQty` ได้เฉพาะสัญญาจ่ายตามใช้และยังไม่มีการตัดชำระ ระบบคำนวณยอดและ VAT ใหม่ให้
 - ยกเลิกใบที่ยกเลิกไปแล้วตอบ 409
 
@@ -134,7 +144,7 @@ body บันทึกการจัดส่ง
 | GET | `/cheques?search&status&hospital_id&rep_id&date_from&date_to&not_at_company=true` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการเช็ค |
 | GET | `/cheques/:id` | ทุกคน (REP เฉพาะพื้นที่ หรือเช็คที่ตัวเองรับ) | รายละเอียด + รายการตัดชำระ + ไฟล์แนบ |
 | POST | `/cheques` | ADMIN, MANAGER, ACCOUNTING, REP | บันทึกเช็ค + ตัดชำระ (REP บันทึกเป็นผู้รับเช็คเองเสมอ) |
-| PATCH | `/cheques/:id` | ADMIN, MANAGER, ACCOUNTING | แก้สถานะ / วันที่ถึงบริษัท / หมายเหตุ |
+| PATCH | `/cheques/:id` | ADMIN, MANAGER, ACCOUNTING | แก้สถานะ / วันที่ถึงบริษัท / วันที่นำฝาก (`depositedDate`) / วันที่เงินเข้า (`clearedDate`) / หมายเหตุ |
 
 body บันทึกเช็ค
 
@@ -156,7 +166,13 @@ body บันทึกเช็ค
 ค่า `deliveryMethod`: `REP_PICKUP`, `SENT_TO_COMPANY`, `REP_TO_COMPANY`, `HAND_DELIVERED`
 ค่า `status` (PATCH): `RECEIVED`, `DEPOSITED`, `CLEARED`, `BOUNCED`, `RETURNED`
 
-การตรวจสอบ: ยอดตัดชำระรวมต้อง ≤ ยอดเช็ค, แต่ละใบต้องเป็นของโรงพยาบาลเดียวกัน และ ≤ ยอดคงค้างของใบนั้น, จำนวนเงินทศนิยมไม่เกิน 2 ตำแหน่ง
+ลำดับสถานะ (ยกเว้น ADMIN ที่เปลี่ยนได้ทุกแบบ): `RECEIVED` → `DEPOSITED` หรือ `RETURNED`, `DEPOSITED` → `CLEARED` หรือ `BOUNCED` เปลี่ยนผิดลำดับตอบ 409
+ถ้ามีคนเปลี่ยนสถานะไปก่อนระหว่างนั้น ตอบ 409 ให้โหลดหน้าใหม่
+เปลี่ยนเป็น `DEPOSITED` ต้องส่ง `depositedDate` (ไม่ส่งตอบ 400 ยกเว้นเช็คเคยมีวันที่นำฝากอยู่แล้ว) วันที่นำฝากต้องไม่ก่อน `receivedDate` และถูกล้างเมื่อกลับไป `RECEIVED` หรือ `RETURNED`
+เปลี่ยนเป็น `CLEARED` ต้องส่ง `clearedDate` (ไม่ส่งตอบ 400) วันที่เงินเข้าต้องไม่ก่อนวันที่นำฝาก (หรือวันที่รับเช็คถ้าไม่มี) และถูกล้างเมื่อเปลี่ยนเป็นสถานะอื่น
+รายงานที่ส่ง `as_of` นับเช็คว่าเงินเข้าเมื่อ `clearedDate` ≤ `as_of`
+
+การตรวจสอบ: ยอดตัดชำระรวมต้อง ≤ ยอดเช็ค, แต่ละใบต้องเป็นของโรงพยาบาลเดียวกัน และ ≤ `unallocatedAmount` ของใบนั้น (เช็คที่รอขึ้นเงินก็นับแล้ว กันตัดชำระซ้ำ), จำนวนเงินทศนิยมไม่เกิน 2 ตำแหน่ง
 
 ## attachments
 
@@ -179,9 +195,12 @@ body บันทึกเช็ค
 | GET | `/reports/by-rep` | สรุปตามผู้แทน |
 | GET | `/reports/by-hospital` | สรุปตามโรงพยาบาล |
 | GET | `/reports/uninvoiced-periods?limit` | งวดที่ถึงรอบแล้วยังไม่แจ้งหนี้ |
-| GET | `/reports/unpaid-invoices?limit` | ใบแจ้งหนี้ที่ยังไม่ได้รับเช็ค |
+| GET | `/reports/unpaid-invoices?limit&needs_cheque=true` | ใบแจ้งหนี้ที่เงินยังไม่เข้า (`needs_cheque=true` เอาเฉพาะใบที่ยังรับเช็คเพิ่มได้) |
+| — | `POST /contracts`, `PATCH /contracts/:id` | รับ `periodDueDates: [{ periodNo, dueDate }]` เพิ่มได้ ใช้แก้วันควรวางบิลรายงวดพร้อมกับบันทึกสัญญา ใส่หลังสร้างงวดใหม่ จึงไม่หายเมื่อแก้เงื่อนไขสัญญา |
+| PATCH | `/contracts/:id/periods/:periodId` | แก้วันควรวางบิลของงวดเดียว body `{ dueDate }` (ADMIN, MANAGER) เฉพาะงวดที่ยังไม่ออกใบแจ้งหนี้ และต้องไม่ก่อนวันเริ่มงวด |
 | GET | `/reports/delivery-coverage` | ความครบถ้วนของการบันทึกการส่ง |
-| GET | `/reports/audit-logs?action&entity_type&search&limit` | บันทึกการใช้งาน (ADMIN, MANAGER) |
+| GET | `/reports/payment-timeliness?as_of&region_id&rep_id` | ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่รับเช็คครบยอด ใบที่ยังไม่ได้เช็คนับถึงเดือนของ `as_of` ไม่นับใบแจ้งหนี้และสัญญาที่ยกเลิก คืน `hospitals` (สรุปต่อ รพ. มี `avgMonths`) และ `invoices` (รายใบ มี `months`, `paid`) |
+| GET | `/reports/audit-logs?action&entity_type&search&limit` | บันทึกการใช้งาน (ADMIN) |
 
 - ทุก endpoint ของ reports รับตัวกรอง `region_id`, `rep_id`, `hospital_id`, `contract_id`, `date_from`, `date_to`
 - `as_of` (YYYY-MM-DD) คำนวณย้อนหลัง ณ วันนั้น นับเฉพาะใบแจ้งหนี้ที่ออก เช็คที่รับ และการส่งที่เกิดขึ้นภายในวันนั้น ไม่ส่งจะใช้วันนี้ตามเวลาประเทศไทย

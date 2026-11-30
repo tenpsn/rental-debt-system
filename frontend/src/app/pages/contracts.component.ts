@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
+import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Contract, Region, User } from '../core/models';
@@ -11,7 +12,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
 @Component({
   selector: 'app-contracts',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, PagerComponent],
   template: `
     <div class="page-head">
       <div>
@@ -54,6 +55,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
               <option value="">ทั้งหมด</option>
               <option value="ACTIVE">ใช้งาน</option>
               <option value="COMPLETED">สิ้นสุด</option>
+              <option value="CANCELLED">ยกเลิก</option>
             </select>
           </div>
         </div>
@@ -79,7 +81,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
             @if (loading()) {
               <tr><td colspan="8" class="empty">กำลังโหลด…</td></tr>
             }
-            @for (c of contracts(); track c.id) {
+            @for (c of pager.rows(); track c.id) {
               <tr class="clickable" [routerLink]="['/contracts', c.id]">
                 <td>
                   <b class="mono">{{ c.contractNo }}</b>
@@ -124,6 +126,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
           </tbody>
         </table>
       </div>
+      <app-pager [pager]="pager" />
     </div>
   `,
 })
@@ -134,6 +137,8 @@ export class ContractsComponent {
   readonly auth = inject(AuthService);
 
   readonly contracts = signal<Contract[]>([]);
+  // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
+  readonly pager = new Pager(this.contracts, 10);
   readonly regions = signal<Region[]>([]);
   readonly reps = signal<User[]>([]);
   readonly loading = signal(true);
@@ -168,6 +173,7 @@ export class ContractsComponent {
   }
 
   load() {
+    this.pager.reset();
     this.loading.set(true);
     this.loadError.set('');
     this.api

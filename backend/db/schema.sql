@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS regions (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- ภาคเริ่มต้นห้าภาค ถ้ามีรหัสภาคนั้นอยู่แล้วจะไม่แก้อะไร
+INSERT INTO regions (code, name) VALUES
+  ('NE', 'ภาคตะวันออกเฉียงเหนือ'),
+  ('N', 'ภาคเหนือ'),
+  ('C', 'ภาคกลาง'),
+  ('S', 'ภาคใต้'),
+  ('E', 'ภาคตะวันออก')
+ON CONFLICT (code) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS users (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email          TEXT NOT NULL UNIQUE,
@@ -92,6 +101,21 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- เวลาที่เปลี่ยนรหัสผ่านล่าสุด token ที่ออกก่อนเวลานี้จะใช้ไม่ได้
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
+
+-- ลิงก์ตั้งรหัสผ่านที่ผู้ดูแลส่งให้ผู้ใช้ เก็บแค่ค่าแฮชของลิงก์ ใช้ได้ครั้งเดียวและมีวันหมดอายุ
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_token_hash TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_expires_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_invite_token ON users(invite_token_hash) WHERE invite_token_hash IS NOT NULL;
+-- ผู้ใช้ตั้งรหัสผ่านแล้วหรือยัง บัญชีที่สร้างโดยไม่ใส่รหัสจะเป็น FALSE จนกว่าจะตั้งรหัสจากลิงก์
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set BOOLEAN NOT NULL DEFAULT TRUE;
+-- เวลาที่ผู้ดูแลเปลี่ยนบทบาท token ที่ออกก่อนเวลานี้ใช้ไม่ได้ ทุกเครื่องต้องเข้าระบบใหม่
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sessions_revoked_at TIMESTAMPTZ;
+
+-- บัญชีผู้ดูแลระบบคนแรก รหัสผ่านเริ่มต้นคือ P@ssw0rd
+-- ถ้ามีบัญชีนี้อยู่แล้วจะไม่แก้อะไร รหัสผ่านเดิมไม่ถูกรีเซ็ต
+INSERT INTO users (email, password_hash, full_name, role)
+VALUES ('admin@medrental.co.th', '$2a$10$Feh7DsVXiTMwSNaiJZNPTOt9ue.uM2j3MwAqgtimqGsi5R7rcXxqK', 'ผู้ดูแลระบบ', 'ADMIN')
+ON CONFLICT (email) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS hospitals (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -239,6 +263,13 @@ CREATE TABLE IF NOT EXISTS cheques (
   CONSTRAINT chk_cheque_amount CHECK (amount > 0),
   CONSTRAINT uq_cheque_no_bank UNIQUE (bank_name, cheque_no)
 );
+-- วันที่นำเช็คเข้าฝากธนาคาร บันทึกตอนเปลี่ยนสถานะเป็นนำฝากแล้ว
+ALTER TABLE cheques ADD COLUMN IF NOT EXISTS deposited_date DATE;
+-- วันที่เงินเข้าบัญชี บันทึกตอนเปลี่ยนสถานะเป็นเงินเข้าแล้ว รายงานย้อนหลังใช้วันนี้
+ALTER TABLE cheques ADD COLUMN IF NOT EXISTS cleared_date DATE;
+-- เช็คที่เงินเข้าก่อนมีช่องนี้ ใช้วันที่แก้ไขล่าสุดแทน
+UPDATE cheques SET cleared_date = GREATEST(received_date, (updated_at AT TIME ZONE 'Asia/Bangkok')::date)
+ WHERE status = 'CLEARED' AND cleared_date IS NULL;
 CREATE INDEX IF NOT EXISTS idx_cheques_hospital ON cheques(hospital_id);
 CREATE INDEX IF NOT EXISTS idx_cheques_received ON cheques(received_date);
 
@@ -312,6 +343,21 @@ COMMIT;
 -- ---------------------------------------------------------------------------
 -- Views คำนวณสถานะ (ใช้ร่วมกันทั้ง API และรายงาน)
 -- ---------------------------------------------------------------------------
+-- due_date ของงวด คือวันควรวางบิล เท่ากับวันสิ้นงวด รันซ้ำได้
+UPDATE contract_periods SET due_date = period_end WHERE due_date IS DISTINCT FROM period_end;
+
+-- วันครบกำหนดนับจากวันที่โรงพยาบาลได้รับใบแจ้งหนี้ครั้งแรก บวกเครดิตเทอม
+-- ถ้ายังส่งไม่ถึงจะยังไม่มีวันครบกำหนด คำสั่งนี้รันซ้ำได้ ค่าจะคำนวณใหม่ให้ตรงเสมอ
+ALTER TABLE invoices ALTER COLUMN due_date DROP NOT NULL;
+UPDATE invoices i SET due_date = r.due
+  FROM (
+    SELECT i2.id,
+           (SELECT MIN(d.delivered_on) FROM invoice_deliveries d
+             WHERE d.invoice_id = i2.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED')) + c.payment_term_days AS due
+      FROM invoices i2 JOIN contracts c ON c.id = i2.contract_id
+  ) r
+ WHERE r.id = i.id AND i.due_date IS DISTINCT FROM r.due;
+
 CREATE OR REPLACE VIEW v_invoice_receivable AS
 SELECT
   i.id, i.invoice_no, i.hospital_id, i.contract_id, i.period_id,
@@ -324,19 +370,23 @@ SELECT
   COALESCE(paid.allocated, 0)::numeric(14,2)  AS allocated_amount,
   COALESCE(paid.cleared, 0)::numeric(14,2)    AS cleared_amount,
   COALESCE(paid.cheque_amount, 0)::numeric(14,2) AS cheque_received_amount,
-  (i.total_amount - COALESCE(paid.allocated, 0))::numeric(14,2) AS outstanding_amount,
+  -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้วเท่านั้น
+  (i.total_amount - COALESCE(paid.cleared, 0))::numeric(14,2) AS outstanding_amount,
   deliv.last_delivered_on,
   COALESCE(deliv.delivery_count, 0) AS delivery_count,
   COALESCE(att.attachment_count, 0) AS attachment_count,
   CASE
     WHEN i.status = 'CANCELLED' THEN 'CANCELLED'
-    WHEN COALESCE(paid.allocated, 0) >= i.total_amount THEN 'PAID'
+    WHEN COALESCE(paid.cleared, 0) >= i.total_amount THEN 'PAID'
+    WHEN COALESCE(paid.allocated, 0) >= i.total_amount THEN 'AWAITING_CLEARANCE'
     WHEN COALESCE(paid.allocated, 0) > 0 THEN 'PARTIAL'
     WHEN deliv.last_delivered_on IS NOT NULL THEN 'SENT'
     ELSE 'NOT_SENT'
   END AS payment_state,
-  GREATEST(CURRENT_DATE - i.due_date, 0) AS days_overdue,
-  u.full_name AS rep_name
+  COALESCE(GREATEST(CURRENT_DATE - i.due_date, 0), 0) AS days_overdue,
+  u.full_name AS rep_name,
+  -- ยอดที่ยังรับเช็คมาตัดได้ นับเช็คที่รับแล้วทุกใบที่ยังไม่เด้ง กันตัดชำระซ้ำ
+  (i.total_amount - COALESCE(paid.allocated, 0))::numeric(14,2) AS unallocated_amount
 FROM invoices i
 JOIN hospitals h ON h.id = i.hospital_id
 LEFT JOIN users u ON u.id = h.rep_id

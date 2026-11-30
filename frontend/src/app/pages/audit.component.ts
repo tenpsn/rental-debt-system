@@ -2,6 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
+import { Pager, PagerComponent } from '../core/pager.component';
 import { AuditLog } from '../core/models';
 import { ACTION_LABEL, ACTION_TONE, thaiDateTime } from '../core/format';
 import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
@@ -9,7 +10,7 @@ import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
 @Component({
   selector: 'app-audit',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, PagerComponent],
   template: `
     <div class="page-head">
       <div>
@@ -44,7 +45,7 @@ import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
         <table>
           <thead><tr><th>เวลา</th><th>ผู้ใช้</th><th>การกระทำ</th><th>ข้อมูล</th><th>IP</th><th>รายละเอียด</th></tr></thead>
           <tbody>
-            @for (log of logs(); track log.id) {
+            @for (log of pager.rows(); track log.id) {
               <tr>
                 <td class="small" style="white-space:nowrap">{{ thaiDateTime(log.createdAt) }}</td>
                 <td class="small">{{ log.actorEmail || '—' }}</td>
@@ -71,6 +72,7 @@ import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
           </tbody>
         </table>
       </div>
+      <app-pager [pager]="pager" />
     </div>
   `,
 })
@@ -78,6 +80,8 @@ export class AuditComponent {
   private api = inject(ApiService);
 
   readonly logs = signal<AuditLog[]>([]);
+  // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
+  readonly pager = new Pager(this.logs, 10);
   action = '';
   entityType = '';
 
@@ -93,6 +97,7 @@ export class AuditComponent {
   }
 
   load() {
+    this.pager.reset();
     this.api.auditLogs({ action: this.action, entity_type: this.entityType, limit: 200 }).subscribe((rows) => this.logs.set(rows));
   }
 

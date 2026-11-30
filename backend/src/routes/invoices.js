@@ -12,7 +12,6 @@ const createSchema = z.object({
   periodId: z.string().uuid().optional().nullable(),
   invoiceNo: z.string().optional().nullable(),
   issueDate: dateStr,
-  dueDate: dateStr.optional().nullable(),
   amount: nonNegativeMoney.optional().nullable(),
   usageQty: z.number().nonnegative().max(10_000_000).optional().nullable(),
   note: z.string().optional().nullable(),
@@ -51,6 +50,7 @@ const mapInvoice = (v) => ({
   status: v.status,
   paymentState: v.payment_state,
   outstandingAmount: v.outstanding_amount,
+  unallocatedAmount: v.unallocated_amount,
   chequeReceivedAmount: v.cheque_received_amount,
   daysOverdue: Number(v.days_overdue || 0),
   lastDeliveredOn: v.last_delivered_on,
@@ -67,11 +67,18 @@ async function nextInvoiceNo(client, issueDate) {
   return `INV-${ym}-${String(rows[0].n).padStart(4, '0')}`;
 }
 
-// วันครบกำหนดที่กรอกเอง ต้องไม่อยู่ก่อนวันออกใบแจ้งหนี้
-function assertDueAfterIssue(b) {
-  if (b.dueDate && b.dueDate < b.issueDate) {
-    throw ApiError.badRequest('วันครบกำหนดต้องไม่อยู่ก่อนวันออกใบแจ้งหนี้');
-  }
+// คำนวณวันครบกำหนดใหม่ จากวันที่โรงพยาบาลได้รับใบแจ้งหนี้ครั้งแรก บวกเครดิตเทอม
+// เรียกทุกครั้งที่เพิ่มหรือลบประวัติการจัดส่ง ถ้ายังส่งไม่ถึงจะเป็นค่าว่าง
+async function syncDueDate(client, invoiceId) {
+  await client.query(
+    `UPDATE invoices i SET due_date = (
+        SELECT MIN(d.delivered_on) FROM invoice_deliveries d
+         WHERE d.invoice_id = i.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED')
+      ) + c.payment_term_days
+       FROM contracts c
+      WHERE c.id = i.contract_id AND i.id = $1`,
+    [invoiceId],
+  );
 }
 
 export default function invoiceRoutes(db) {
@@ -204,7 +211,6 @@ export default function invoiceRoutes(db) {
     authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const b = parse(createSchema, req.body);
-      assertDueAfterIssue(b);
 
       const created = await db.tx(async (client) => {
         const { rows } = await client.query(
@@ -213,6 +219,7 @@ export default function invoiceRoutes(db) {
         );
         const contract = rows[0];
         if (!contract) throw ApiError.notFound('ไม่พบสัญญา');
+        if (contract.status === 'CANCELLED') throw ApiError.conflict('สัญญานี้ถูกยกเลิกแล้ว ออกใบแจ้งหนี้ไม่ได้');
 
         let period = null;
         if (b.periodId) {
@@ -242,11 +249,8 @@ export default function invoiceRoutes(db) {
 
         const vat = round2((amount * Number(contract.vat_rate)) / 100);
         const total = round2(amount + vat);
-        const dueDate =
-          b.dueDate ||
-          new Date(new Date(b.issueDate).getTime() + Number(contract.payment_term_days) * 86400000)
-            .toISOString()
-            .slice(0, 10);
+        // ยังไม่มีวันครบกำหนดจนกว่าโรงพยาบาลจะได้รับใบแจ้งหนี้
+        const dueDate = null;
         const invoiceNo = b.invoiceNo || (await nextInvoiceNo(client, b.issueDate));
 
         const ins = await client.query(
@@ -269,92 +273,18 @@ export default function invoiceRoutes(db) {
     }),
   );
 
-  /** ออกใบแจ้งหนี้ให้ทุกงวดที่ค้าง (ไม่ระบุจำนวนเงิน เฉพาะสัญญา FIXED) */
-  router.post(
-    '/bulk',
-    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
-    asyncHandler(async (req, res) => {
-      const b = parse(
-        z.object({ periodIds: z.array(z.string().uuid()).min(1), issueDate: dateStr, dueDate: dateStr.optional().nullable() }),
-        req.body,
-      );
-      assertDueAfterIssue(b);
-
-      const created = await db.tx(async (client) => {
-        const out = [];
-        for (const periodId of b.periodIds) {
-          const pr = await client.query(
-            `SELECT cp.*, c.*, c.id AS cid
-               FROM contract_periods cp JOIN contracts c ON c.id = cp.contract_id
-              WHERE cp.id = $1`,
-            [periodId],
-          );
-          const row = pr.rows[0];
-          if (!row) continue;
-          if (row.pricing_mode !== 'FIXED') continue;
-          const exist = await client.query(
-            `SELECT 1 FROM invoices WHERE period_id = $1 AND status <> 'CANCELLED'`,
-            [periodId],
-          );
-          if (exist.rowCount) continue;
-
-          const amount = round2(row.expected_amount ?? row.period_amount);
-          const vat = round2((amount * Number(row.vat_rate)) / 100);
-          const total = round2(amount + vat);
-          const invoiceNo = await nextInvoiceNo(client, b.issueDate);
-          const dueDate =
-            b.dueDate ||
-            new Date(new Date(b.issueDate).getTime() + Number(row.payment_term_days) * 86400000)
-              .toISOString()
-              .slice(0, 10);
-
-          const ins = await client.query(
-            `INSERT INTO invoices (invoice_no, hospital_id, contract_id, period_id, issue_date, due_date,
-                                   amount, vat_amount, total_amount, status, created_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'ISSUED',$10) RETURNING id, invoice_no`,
-            [invoiceNo, row.hospital_id, row.cid, periodId, b.issueDate, dueDate, amount, vat, total, req.user.id],
-          );
-          out.push({
-            periodId, id: ins.rows[0].id, invoiceNo: ins.rows[0].invoice_no,
-            contractNo: row.contract_no, periodNo: row.period_no, amount, vat, total, dueDate,
-          });
-        }
-        return out;
-      });
-
-      // บันทึกให้รู้ว่าออกใบไหนบ้าง ของสัญญาและงวดไหน ยอดเท่าไร
-      await audit(db, req, {
-        action: 'BULK_CREATE',
-        entityType: 'INVOICE',
-        payload: {
-          count: created.length,
-          issueDate: b.issueDate,
-          totalAmount: round2(created.reduce((sum, inv) => sum + inv.total, 0)),
-          invoices: created.map(({ invoiceNo, contractNo, periodNo, amount, vat, total, dueDate }) => ({
-            invoiceNo, contractNo, periodNo, amount, vat, total, dueDate,
-          })),
-        },
-      });
-      res.status(201).json({
-        createdCount: created.length,
-        invoices: created.map(({ periodId, id, invoiceNo }) => ({ periodId, id, invoiceNo })),
-      });
-    }),
-  );
-
   router.patch(
     '/:id',
     authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const b = parse(
         z.object({
-          dueDate: dateStr.optional(),
           note: z.string().optional().nullable(),
           usageQty: z.number().nonnegative().max(10_000_000).optional(),
         }),
         req.body,
       );
-      if (b.dueDate === undefined && b.note === undefined && b.usageQty === undefined) {
+      if (b.note === undefined && b.usageQty === undefined) {
         throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
       }
 
@@ -370,13 +300,8 @@ export default function invoiceRoutes(db) {
         const inv = rows[0];
         if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
         if (inv.status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกแล้ว แก้ไขไม่ได้');
-        if (b.dueDate && b.dueDate < inv.issue_date) {
-          throw ApiError.badRequest('วันครบกำหนดต้องไม่อยู่ก่อนวันออกใบแจ้งหนี้');
-        }
-
         const sets = [];
         const params = [];
-        if (b.dueDate) { params.push(b.dueDate); sets.push(`due_date = $${params.length}`); }
         if (b.note !== undefined) { params.push(b.note); sets.push(`note = $${params.length}`); }
 
         // แก้จำนวนที่ใช้ ต้องคำนวณยอดเงิน VAT และยอดรวมใหม่ให้ตรงกันเสมอ
@@ -401,7 +326,7 @@ export default function invoiceRoutes(db) {
         await client.query(`UPDATE invoices SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
         return {
           before: {
-            dueDate: inv.due_date, note: inv.note, usageQty: inv.usage_qty,
+            note: inv.note, usageQty: inv.usage_qty,
             amount: Number(inv.amount), vat: Number(inv.vat_amount), total: Number(inv.total_amount),
           },
           after: { ...b, ...(money ?? {}) },
@@ -416,7 +341,7 @@ export default function invoiceRoutes(db) {
 
   router.post(
     '/:id/cancel',
-    authorize('ADMIN', 'ACCOUNTING'),
+    authorize('ADMIN', 'MANAGER', 'ACCOUNTING'),
     asyncHandler(async (req, res) => {
       const { rows } = await db.query(
         `SELECT COALESCE(SUM(amount),0) AS paid FROM cheque_allocations WHERE invoice_id = $1`,
@@ -461,6 +386,7 @@ export default function invoiceRoutes(db) {
         [req.params.id, b.deliveredOn, b.method, b.status, b.recipientType, b.recipientName ?? null,
          b.courierName ?? null, b.trackingNo ?? null, b.note ?? null, req.user.id],
       );
+      await syncDueDate(db, req.params.id);
       await audit(db, req, {
         action: 'CREATE',
         entityType: 'INVOICE_DELIVERY',
@@ -481,6 +407,7 @@ export default function invoiceRoutes(db) {
         [req.params.deliveryId, req.params.invoiceId],
       );
       if (!rows.length) throw ApiError.notFound('ไม่พบประวัติการจัดส่ง');
+      await syncDueDate(db, req.params.invoiceId);
       await audit(db, req, {
         action: 'DELETE',
         entityType: 'INVOICE_DELIVERY',

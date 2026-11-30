@@ -5,6 +5,7 @@ import {
   AuditLog, Cheque, ChequeDetail, Contract, ContractDetail, DeliveryCoverageRow,
   GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, UninvoicedPeriod,
   UnpaidInvoice, User,
+  PaymentTimeliness,
 } from './models';
 
 type Params = Record<string, string | number | boolean | null | undefined>;
@@ -46,6 +47,15 @@ export class ApiService {
   updateUser(id: string, body: unknown) {
     return this.http.patch(`/api/master/users/${id}`, body);
   }
+  createInviteLink(id: string) {
+    return this.http.post<{ token: string; expiresAt: string }>(`/api/master/users/${id}/invite-link`, {});
+  }
+  inviteInfo(token: string) {
+    return this.http.get<{ email: string; fullName: string; expiresAt: string }>(`/api/auth/invite/${encodeURIComponent(token)}`);
+  }
+  setPasswordFromInvite(token: string, password: string) {
+    return this.http.post<{ ok: boolean; email: string }>(`/api/auth/invite/${encodeURIComponent(token)}`, { password });
+  }
   changePassword(body: { current_password: string; new_password: string }) {
     return this.http.post<{ ok: boolean; token: string }>('/api/auth/change-password', body);
   }
@@ -66,8 +76,18 @@ export class ApiService {
       { params: toParams(params) },
     );
   }
+  updateContract(id: string, body: unknown, force = false) {
+    return this.http.patch<{ ok: boolean; regenerated: boolean; cancelledInvoices: { invoiceNo: string; total: number }[] }>(
+      `/api/contracts/${id}`,
+      body,
+      { params: force ? { force: 'true' } : {} },
+    );
+  }
   renewContract(id: string, body: unknown) {
     return this.http.post<{ id: string; periodCount: number }>(`/api/contracts/${id}/renew`, body);
+  }
+  updatePeriodDueDate(contractId: string, periodId: string, dueDate: string) {
+    return this.http.patch<{ ok: boolean; dueDate: string }>(`/api/contracts/${contractId}/periods/${periodId}`, { dueDate });
   }
   cancelContract(id: string) {
     return this.http.delete(`/api/contracts/${id}`);
@@ -82,9 +102,6 @@ export class ApiService {
   }
   createInvoice(body: unknown) {
     return this.http.post<{ id: string; invoiceNo: string; totalAmount: number }>('/api/invoices', body);
-  }
-  bulkInvoice(body: { periodIds: string[]; issueDate: string }) {
-    return this.http.post<{ createdCount: number }>('/api/invoices/bulk', body);
   }
   cancelInvoice(id: string) {
     return this.http.post(`/api/invoices/${id}/cancel`, {});
@@ -162,6 +179,9 @@ export class ApiService {
   }
   deliveryCoverage(params?: Params) {
     return this.http.get<DeliveryCoverageRow[]>('/api/reports/delivery-coverage', { params: toParams(params) });
+  }
+  paymentTimeliness(params?: Params) {
+    return this.http.get<PaymentTimeliness>('/api/reports/payment-timeliness', { params: toParams(params) });
   }
   auditLogs(params?: Params) {
     return this.http.get<AuditLog[]>('/api/reports/audit-logs', { params: toParams(params) });

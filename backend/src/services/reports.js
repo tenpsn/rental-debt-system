@@ -2,12 +2,12 @@
  * บริการคำนวณรายงาน/สรุปภาพรวม
  *
  * หลักการคิด (ตรงตามข้อกำหนดธุรกิจ)
- * - งวดที่ถึงกำหนดแล้วยังไม่แจ้งหนี้ = งวดที่ due_date <= วันปัจจุบัน และยังไม่มีใบแจ้งหนี้ที่ใช้งานอยู่
+ * - งวดที่เลยกำหนดวางบิล = งวดที่ due_date (วันสิ้นงวด) ผ่านไปแล้ว และยังไม่มีใบแจ้งหนี้ที่ใช้งานอยู่
  * - มูลค่าคงเหลือในสัญญา = ผลรวมของงวดที่ยังไม่แจ้งหนี้ × มูลค่างวด
  *     FIXED        → period_amount
  *     PAY_PER_USE  → ค่าเฉลี่ยยอดใบแจ้งหนี้ต่องวดของสัญญานั้น (ถ้ายังไม่มีประวัติ = 0)
  * - รับเช็คแล้ว = มีเช็คที่ยังไม่ถูกคืน/เด้ง ผูกกับใบแจ้งหนี้
- * - อายุหนี้ (aging) นับจาก due_date ของใบแจ้งหนี้ ถึงวันปัจจุบัน
+ * - อายุหนี้ (aging) นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ ถึงเดือนปัจจุบัน แบ่งเป็น 0-2, 3-5, 6-8 และ 9 เดือนขึ้นไป
  */
 
 import { todayIso } from '../lib/dates.js';
@@ -66,20 +66,23 @@ const periodsCte = (asOfRef) => `
 
 // ใบแจ้งหนี้ ณ วันที่เลือก ใช้แทน v_invoice_receivable ในรายงาน ตัวเลขทุกตัวจะได้อิงวันเดียวกัน
 // นับเฉพาะใบที่ออกภายในวันนั้น เช็คที่รับภายในวันนั้น การส่งภายในวันนั้น และอายุหนี้นับถึงวันนั้น
-// สถานะเงินเข้าใช้สถานะปัจจุบันของเช็ค เพราะระบบไม่ได้เก็บประวัติวันที่เปลี่ยนสถานะ
+// เช็คนับว่าเงินเข้า เมื่อวันที่เงินเข้าอยู่ภายในวันที่เลือก
 function invoicesAsOfCte(asOfRef) {
   return `inv AS (
     SELECT i.id, i.invoice_no, i.hospital_id, i.contract_id, i.period_id,
-           i.issue_date, i.due_date, i.amount, i.total_amount, i.status,
+           i.issue_date, rcv.due_date, i.amount, i.total_amount, i.status,
            COALESCE(paid.allocated, 0)::numeric(14,2) AS cheque_received_amount,
            COALESCE(paid.cleared, 0)::numeric(14,2) AS cleared_amount,
-           (i.total_amount - COALESCE(paid.allocated, 0))::numeric(14,2) AS outstanding_amount,
+           -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้วเท่านั้น
+           (i.total_amount - COALESCE(paid.cleared, 0))::numeric(14,2) AS outstanding_amount,
+           (i.total_amount - COALESCE(paid.allocated, 0))::numeric(14,2) AS unallocated_amount,
            deliv.last_delivered_on,
            COALESCE(att.n, 0) AS attachment_count,
-           GREATEST(${asOfRef}::date - i.due_date, 0) AS days_overdue,
+           COALESCE(GREATEST(${asOfRef}::date - rcv.due_date, 0), 0) AS days_overdue,
            CASE
              WHEN i.status = 'CANCELLED' THEN 'CANCELLED'
-             WHEN COALESCE(paid.allocated, 0) >= i.total_amount THEN 'PAID'
+             WHEN COALESCE(paid.cleared, 0) >= i.total_amount THEN 'PAID'
+             WHEN COALESCE(paid.allocated, 0) >= i.total_amount THEN 'AWAITING_CLEARANCE'
              WHEN COALESCE(paid.allocated, 0) > 0 THEN 'PARTIAL'
              WHEN deliv.last_delivered_on IS NOT NULL THEN 'SENT'
              ELSE 'NOT_SENT'
@@ -87,7 +90,8 @@ function invoicesAsOfCte(asOfRef) {
       FROM invoices i
       LEFT JOIN LATERAL (
         SELECT SUM(a.amount) AS allocated,
-               SUM(CASE WHEN ch.status = 'CLEARED' THEN a.amount ELSE 0 END) AS cleared
+               SUM(CASE WHEN ch.status = 'CLEARED' AND COALESCE(ch.cleared_date, ch.received_date) <= ${asOfRef}::date
+                        THEN a.amount ELSE 0 END) AS cleared
           FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
          WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED')
            AND ch.received_date <= ${asOfRef}::date
@@ -99,6 +103,13 @@ function invoicesAsOfCte(asOfRef) {
       LEFT JOIN LATERAL (
         SELECT COUNT(*) AS n FROM attachments at WHERE at.entity_type = 'INVOICE' AND at.entity_id = i.id
       ) att ON TRUE
+      -- วันครบกำหนด ณ วันที่เลือก นับจากวันที่โรงพยาบาลได้รับใบแจ้งหนี้ครั้งแรกภายในวันนั้น
+      LEFT JOIN LATERAL (
+        SELECT MIN(d.delivered_on) + ct.payment_term_days AS due_date
+          FROM invoice_deliveries d JOIN contracts ct ON ct.id = i.contract_id
+         WHERE d.invoice_id = i.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED') AND d.delivered_on <= ${asOfRef}::date
+         GROUP BY ct.payment_term_days
+      ) rcv ON TRUE
      WHERE i.issue_date <= ${asOfRef}::date
   )`;
 }
@@ -189,30 +200,34 @@ export function createReportsService(db) {
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
+      -- นับเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนของวันที่ดูรายงาน แบบเดียวกับหน้ากราฟการจ่ายเงิน
       SELECT
         CASE
-          WHEN v.days_overdue <= 0 THEN 'NOT_DUE'
-          WHEN v.days_overdue <= 30 THEN 'D1_30'
-          WHEN v.days_overdue <= 60 THEN 'D31_60'
-          WHEN v.days_overdue <= 90 THEN 'D61_90'
-          ELSE 'D90_PLUS'
+          WHEN months <= 2 THEN 'M0_2'
+          WHEN months <= 5 THEN 'M3_5'
+          WHEN months <= 8 THEN 'M6_8'
+          ELSE 'M9'
         END AS bucket,
         COUNT(*)::int AS count,
         COALESCE(SUM(v.outstanding_amount), 0) AS amount
-      FROM inv v
+      FROM (
+        SELECT v.*,
+               (EXTRACT(YEAR FROM ${asOf}::date) * 12 + EXTRACT(MONTH FROM ${asOf}::date))
+             - (EXTRACT(YEAR FROM v.issue_date) * 12 + EXTRACT(MONTH FROM v.issue_date)) AS months
+          FROM inv v
+      ) v
       JOIN hospitals h ON h.id = v.hospital_id
       JOIN contracts c ON c.id = v.contract_id
       WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0 ${filter} ${dates}
       GROUP BY 1`;
     const { rows } = await db.query(sql, p.values);
     const labels = {
-      NOT_DUE: 'ยังไม่ครบกำหนด',
-      D1_30: 'เกินกำหนด 1-30 วัน',
-      D31_60: 'เกินกำหนด 31-60 วัน',
-      D61_90: 'เกินกำหนด 61-90 วัน',
-      D90_PLUS: 'เกินกำหนดมากกว่า 90 วัน',
+      M0_2: '0-2 เดือน',
+      M3_5: '3-5 เดือน',
+      M6_8: '6-8 เดือน',
+      M9: '9 เดือนขึ้นไป',
     };
-    const order = ['NOT_DUE', 'D1_30', 'D31_60', 'D61_90', 'D90_PLUS'];
+    const order = ['M0_2', 'M3_5', 'M6_8', 'M9'];
     const map = new Map(rows.map((r) => [r.bucket, r]));
     return order.map((key) => {
       const hit = map.get(key);
@@ -433,7 +448,7 @@ export function createReportsService(db) {
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
-      SELECT v.id, v.invoice_no, v.issue_date, v.due_date, v.total_amount, v.outstanding_amount,
+      SELECT v.id, v.invoice_no, v.issue_date, v.due_date, v.total_amount, v.outstanding_amount, v.unallocated_amount,
              v.days_overdue, v.payment_state, v.last_delivered_on,
              h.id AS hospital_id, h.name AS hospital_name,
              COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name,
@@ -443,6 +458,7 @@ export function createReportsService(db) {
         JOIN contracts c ON c.id = v.contract_id
         LEFT JOIN users u ON u.id = h.rep_id
        WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0 ${filter}
+         ${filters.needsCheque ? 'AND v.unallocated_amount > 0' : ''}
        ORDER BY v.due_date ASC
        LIMIT ${p.add(clampLimit(filters.limit, 200))}`;
     const { rows } = await db.query(sql, p.values);
@@ -453,6 +469,7 @@ export function createReportsService(db) {
       dueDate: r.due_date,
       totalAmount: round2(r.total_amount),
       outstandingAmount: round2(r.outstanding_amount),
+      unallocatedAmount: round2(r.unallocated_amount),
       daysOverdue: num(r.days_overdue),
       paymentState: r.payment_state,
       lastDeliveredOn: r.last_delivered_on,
@@ -481,6 +498,8 @@ export function createReportsService(db) {
         LEFT JOIN inv v ON v.contract_id = c.id AND v.status <> 'CANCELLED'
        WHERE c.status <> 'CANCELLED' ${filter}
        GROUP BY 1,2,3,4
+      -- แสดงเฉพาะสัญญาที่ยังมีใบแจ้งหนี้ที่ยังไม่ได้บันทึกการส่ง
+      HAVING COUNT(v.id) - COUNT(v.last_delivered_on) > 0
        ORDER BY undelivered_count DESC, invoice_count DESC`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
@@ -494,5 +513,83 @@ export function createReportsService(db) {
     }));
   }
 
-  return { overview, periodMetrics, invoiceMetrics, aging, contractSummary, grouped, uninvoicedPeriods, unpaidInvoices, deliveryCoverage };
+  /**
+   * ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่ได้รับเช็คครบ
+   * เช่น ออกเดือนมกราคม ได้เช็คเดือนพฤศจิกายน นับเป็น 10 เดือน ไม่ว่าจะเป็นวันที่เท่าไร
+   * ใบที่ยังไม่ได้เช็คครบ นับถึงเดือนของวันที่ดูรายงาน
+   * วันจ่ายคือวันที่รับเช็คใบที่ทำให้ยอดรับครบเต็มใบแจ้งหนี้ ไม่นับเช็คเด้งหรือเช็คที่ถูกคืน
+   */
+  async function paymentTimeliness(filters = {}) {
+    const p = new Params();
+    const filter = scopeClause(p, filters);
+    const asOfDate = filters.asOf || todayIso();
+    const asOf = p.add(asOfDate);
+    const sql = `
+      WITH paid AS (
+        SELECT a.invoice_id, ch.received_date,
+               SUM(a.amount) OVER (PARTITION BY a.invoice_id ORDER BY ch.received_date, ch.id) AS running_total
+          FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
+         WHERE ch.status NOT IN ('BOUNCED', 'RETURNED') AND ch.received_date <= ${asOf}::date
+      )
+      SELECT i.id, i.invoice_no, i.total_amount, i.hospital_id, i.issue_date,
+             c.contract_no, cp.period_no,
+             h.name AS hospital_name, COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name,
+             (SELECT MIN(pd.received_date) FROM paid pd
+               WHERE pd.invoice_id = i.id AND pd.running_total >= i.total_amount) AS paid_date
+        FROM invoices i
+        JOIN contracts c ON c.id = i.contract_id
+        JOIN hospitals h ON h.id = i.hospital_id
+        LEFT JOIN users u ON u.id = h.rep_id
+        LEFT JOIN contract_periods cp ON cp.id = i.period_id
+       -- ไม่นับใบแจ้งหนี้ที่ยกเลิก และไม่นับสัญญาที่ถูกยกเลิก
+       WHERE i.status <> 'CANCELLED' AND c.status <> 'CANCELLED'
+         AND i.issue_date <= ${asOf}::date ${filter}
+       ORDER BY h.name, i.issue_date, c.contract_no, cp.period_no`;
+    const { rows } = await db.query(sql, p.values);
+
+    // จำนวนเดือนตามปฏิทินระหว่างสองวัน ดูแค่ปีกับเดือน ไม่สนวันที่
+    const monthIndex = (iso) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
+
+    const invoices = rows.map((r) => ({
+      id: r.id,
+      invoiceNo: r.invoice_no,
+      contractNo: r.contract_no,
+      periodNo: r.period_no,
+      hospitalId: r.hospital_id,
+      hospitalName: r.hospital_name,
+      repName: r.rep_name,
+      totalAmount: round2(r.total_amount),
+      issueDate: r.issue_date,
+      paidDate: r.paid_date,
+      paid: !!r.paid_date,
+      months: Math.max(0, monthIndex(r.paid_date || asOfDate) - monthIndex(r.issue_date)),
+    }));
+
+    const byHospital = new Map();
+    for (const inv of invoices) {
+      let h = byHospital.get(inv.hospitalId);
+      if (!h) {
+        h = { hospitalId: inv.hospitalId, hospitalName: inv.hospitalName, repName: inv.repName,
+              total: 0, paidCount: 0, unpaidCount: 0, paidMonthsTotal: 0 };
+        byHospital.set(inv.hospitalId, h);
+      }
+      h.total++;
+      if (inv.paid) {
+        h.paidCount++;
+        h.paidMonthsTotal += inv.months;
+      } else {
+        h.unpaidCount++;
+      }
+    }
+    const hospitals = [...byHospital.values()].map(({ paidMonthsTotal, ...h }) => ({
+      ...h,
+      // ค่าเฉลี่ยเดือนจากใบที่ได้เช็คครบแล้ว
+      avgMonths: h.paidCount ? round2(paidMonthsTotal / h.paidCount) : null,
+    }));
+    hospitals.sort((a, b) => (b.avgMonths ?? -1) - (a.avgMonths ?? -1) || b.unpaidCount - a.unpaidCount);
+
+    return { hospitals, invoices };
+  }
+
+  return { overview, periodMetrics, invoiceMetrics, aging, contractSummary, grouped, uninvoicedPeriods, unpaidInvoices, deliveryCoverage, paymentTimeliness };
 }

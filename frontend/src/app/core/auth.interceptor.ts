@@ -1,4 +1,5 @@
 import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
+import { SILENT_REQUEST } from './http-context';
 import { inject } from '@angular/core';
 import { Router } from '@angular/router';
 import { catchError, throwError } from 'rxjs';
@@ -18,9 +19,9 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   return next(request).pipe(
     catchError((error: HttpErrorResponse) => {
       if (error.status === 401 && !req.url.includes('/auth/login')) {
-        // เข้าสู่ระบบหมดเวลา พากลับหน้าเข้าสู่ระบบพร้อมบอกเหตุผล
-        auth.expireSession(router.url);
-      } else if (req.method === 'GET') {
+        // เข้าสู่ระบบหมดเวลาหรือบัญชีถูกเปลี่ยน พากลับหน้าเข้าสู่ระบบพร้อมบอกเหตุผล
+        auth.expireSession(router.url, error.error?.error?.message);
+      } else if (req.method === 'GET' && !req.context.get(SILENT_REQUEST)) {
         // โหลดข้อมูลไม่สำเร็จ บอกผู้ใช้ทุกครั้ง หน้าจอจะได้ไม่ดูเหมือนแค่ไม่มีข้อมูล
         toast.error(`โหลดข้อมูลไม่สำเร็จ: ${errorMessage(error)}`);
       }
