@@ -199,7 +199,7 @@ body บันทึกเช็ค
 | — | `POST /contracts`, `PATCH /contracts/:id` | รับ `periodDueDates: [{ periodNo, dueDate }]` เพิ่มได้ ใช้แก้วันควรวางบิลรายงวดพร้อมกับบันทึกสัญญา ใส่หลังสร้างงวดใหม่ จึงไม่หายเมื่อแก้เงื่อนไขสัญญา |
 | PATCH | `/contracts/:id/periods/:periodId` | แก้วันควรวางบิลของงวดเดียว body `{ dueDate }` (ADMIN, MANAGER) เฉพาะงวดที่ยังไม่ออกใบแจ้งหนี้ และต้องไม่ก่อนวันเริ่มงวด |
 | GET | `/reports/delivery-coverage` | ความครบถ้วนของการบันทึกการส่ง |
-| GET | `/reports/payment-timeliness?as_of&region_id&rep_id` | ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่รับเช็คครบยอด ใบที่ยังไม่ได้เช็คนับถึงเดือนของ `as_of` ไม่นับใบแจ้งหนี้และสัญญาที่ยกเลิก คืน `hospitals` (สรุปต่อ รพ. มี `avgMonths`) และ `invoices` (รายใบ มี `months`, `paid`) |
+| GET | `/reports/payment-timeliness?as_of&region_id&rep_id` | ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่รับเช็คครบยอด ใบที่ยังไม่ได้เช็คนับถึงเดือนของ `as_of` ไม่นับใบแจ้งหนี้และสัญญาที่ยกเลิก คืน `hospitals` (สรุปต่อ รพ. มี `avgMonths` คิดจากใบที่ชำระครบรวมกับใบที่ค้างเลยกำหนด) และ `invoices` (รายใบ มี `months`, `paid`, `overdue`, `dueDate`) |
 | GET | `/reports/audit-logs?action&entity_type&search&limit` | บันทึกการใช้งาน (ADMIN) |
 
 - ทุก endpoint ของ reports รับตัวกรอง `region_id`, `rep_id`, `hospital_id`, `contract_id`, `date_from`, `date_to`

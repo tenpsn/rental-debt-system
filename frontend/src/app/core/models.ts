@@ -61,6 +61,7 @@ export interface Contract {
   vatRate: number;
   status: string;
   note: string | null;
+  categoryCode: string | null;
   totalPeriods: number;
   invoicedPeriods: number;
   invoicedAmount: number;
@@ -99,8 +100,8 @@ export interface Invoice {
   hospitalId: string;
   hospitalName: string;
   hospitalCode: string;
-  contractId: string;
-  contractNo: string;
+  contractId: string | null;
+  contractNo: string | null;
   periodId: string | null;
   periodNo: number | null;
   periodStart: string | null;
@@ -115,13 +116,97 @@ export interface Invoice {
   status: string;
   paymentState: 'NOT_SENT' | 'SENT' | 'PARTIAL' | 'AWAITING_CLEARANCE' | 'PAID' | 'CANCELLED';
   outstandingAmount: number;
+  unallocatedAmount: number;
   chequeReceivedAmount: number;
+  clearedAmount: number;
   daysOverdue: number;
   lastDeliveredOn: string | null;
   deliveryCount: number;
   attachmentCount: number;
   repId: string | null;
   repName: string | null;
+  note: string | null;
+  description: string | null;
+  categoryCode: string | null;
+  categoryName: string | null;
+  periodLabel: string | null;
+  sellerId: string | null;
+  sellerName: string | null;
+  vatRate: number | null;
+  whtRate: number;
+  whtAmount: number;
+  otherPaidAmount: number;
+  lastPaidOn: string | null;
+  contractTitle: string | null;
+  paymentTermDays: number | null;
+  // ข้อมูลที่มาจาก Access เก็บตามที่พิมพ์
+  whtFlag: boolean;
+  contractNameText: string | null;
+  statusText: string | null;
+}
+
+export interface InvoicePayment {
+  id: string;
+  paidOn: string | null;
+  method: 'TRANSFER' | 'CASH' | 'OTHER' | null;
+  amount: number;
+  reference: string | null;
+  note: string | null;
+  recordedByName: string | null;
+  createdAt: string;
+  // สลิปโอนเงินที่แนบไว้
+  files: Attachment[];
+}
+
+// รายการรับชำระแบบโอนหรือเงินสด ใช้ในหน้ารวมการรับชำระ
+export interface PaymentListRow {
+  id: string;
+  invoiceId: string;
+  invoiceNo: string;
+  hospitalId: string;
+  hospitalName: string;
+  repName: string | null;
+  paidOn: string | null;
+  method: 'TRANSFER' | 'CASH' | 'OTHER' | null;
+  amount: number;
+  reference: string | null;
+  note: string | null;
+  recordedByName: string | null;
+  slipCount: number;
+  createdAt: string;
+}
+
+// หมวดหมู่สินค้า เหมือนตารางหมวดหมู่สินค้าใน Access
+export interface Category {
+  code: string;
+  name: string;
+  sortOrder: number;
+  isActive: boolean;
+  invoiceCount: number;
+}
+
+// หนึ่งแถวของรายงานใบแจ้งหนี้แบบ Access
+export interface LedgerRow {
+  id: string;
+  invoiceNo: string;
+  issueDate: string | null;
+  hospitalId: string;
+  hospitalName: string;
+  description: string | null;
+  categoryCode: string | null;
+  categoryName: string | null;
+  contractNo: string | null;
+  contractTitle: string | null;
+  periodLabel: string | null;
+  sellerName: string | null;
+  amount: number;
+  vatAmount: number;
+  totalAmount: number;
+  whtAmount: number;
+  receivedAmount: number;
+  outstandingAmount: number;
+  paymentState: string;
+  lastPaidOn: string | null;
   note: string | null;
 }
 
@@ -152,6 +237,7 @@ export interface InvoiceDetail extends Invoice {
   deliveries: Delivery[];
   cheques: { id: string; chequeNo: string; bankName: string; amount: number; allocatedAmount: number; receivedDate: string; status: string; receivedByName: string | null }[];
   attachments: Attachment[];
+  payments: InvoicePayment[];
 }
 
 export interface Cheque {
@@ -238,10 +324,27 @@ export interface Overview {
     activeCount: number;
     expiredCount: number;
     expiringSoonCount: number;
+    pendingChequeAmount: number;
+    pendingChequeCount: number;
   };
   aging: AgingRow[];
   byRep: GroupRow[];
   byHospital: GroupRow[];
+  byCategory: CategoryRow[];
+}
+
+// สรุปตามหมวดหมู่สินค้า ใช้ในหน้าภาพรวม
+export interface CategoryRow {
+  code: string | null;
+  name: string;
+  invoiceCount: number;
+  invoiceAmount: number;
+  receivedAmount: number;
+  outstandingAmount: number;
+  outstandingCount: number;
+  overdueAmount: number;
+  pendingChequeAmount: number;
+  collectionRate: number;
 }
 
 export interface UninvoicedPeriod {
@@ -326,6 +429,8 @@ export interface TimelinessInvoice {
   issueDate: string;
   paidDate: string | null;
   paid: boolean;
+  overdue: boolean;
+  dueDate: string;
   months: number;
 }
 

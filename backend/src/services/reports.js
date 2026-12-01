@@ -26,8 +26,20 @@ class Params {
   }
 }
 
-function scopeClause(p, { repId, regionId, hospitalId, contractId } = {}, prefix = 'h') {
+// ตัวกรองหมวดหมู่ รับ 3 แบบ คือ รหัสหมวด, NOT:รหัสหมวด คือทุกหมวดยกเว้นหมวดนั้น และ NONE คือยังไม่ระบุหมวด
+function categoryPart(p, category, column) {
+  if (!category || !column) return null;
+  if (category === 'NONE') return `${column} IS NULL`;
+  if (category.startsWith('NOT:')) return `(${column} IS NULL OR ${column} <> ${p.add(category.slice(4))})`;
+  return `${column} = ${p.add(category)}`;
+}
+
+// ขอบเขตข้อมูลตามภาค ผู้แทน โรงพยาบาล สัญญา และหมวดหมู่
+// หมวดหมู่ใช้คอลัมน์ที่ส่งมา รายงานตามใบแจ้งหนี้ใช้หมวดของใบ รายงานตามงวดใช้หมวดของสัญญา
+function scopeClause(p, { repId, regionId, hospitalId, contractId, category } = {}, prefix = 'h', categoryColumn = null) {
   const parts = [];
+  const cat = categoryPart(p, category, categoryColumn);
+  if (cat) parts.push(cat);
   if (repId) parts.push(`${prefix}.rep_id = ${p.add(repId)}`);
   if (regionId) parts.push(`${prefix}.region_id = ${p.add(regionId)}`);
   if (hospitalId) parts.push(`${prefix}.id = ${p.add(hospitalId)}`);
@@ -71,19 +83,23 @@ function invoicesAsOfCte(asOfRef) {
   return `inv AS (
     SELECT i.id, i.invoice_no, i.hospital_id, i.contract_id, i.period_id,
            i.issue_date, rcv.due_date, i.amount, i.total_amount, i.status,
-           COALESCE(paid.allocated, 0)::numeric(14,2) AS cheque_received_amount,
-           COALESCE(paid.cleared, 0)::numeric(14,2) AS cleared_amount,
-           -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้วเท่านั้น
-           (i.total_amount - COALESCE(paid.cleared, 0))::numeric(14,2) AS outstanding_amount,
-           (i.total_amount - COALESCE(paid.allocated, 0))::numeric(14,2) AS unallocated_amount,
+           i.category_code, i.wht_amount,
+           -- เช็คที่รับแล้วแต่เงินยังไม่เข้า
+           (COALESCE(paid.allocated, 0) - COALESCE(paid.cleared, 0))::numeric(14,2) AS pending_cheque_amount,
+           (COALESCE(paid.allocated, 0) + COALESCE(oth.paid, 0))::numeric(14,2) AS cheque_received_amount,
+           (COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount)::numeric(14,2) AS cleared_amount,
+           -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้ว เงินโอน และยอดหัก ณ ที่จ่าย
+           (i.total_amount - COALESCE(paid.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
+           (i.total_amount - COALESCE(paid.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
            deliv.last_delivered_on,
            COALESCE(att.n, 0) AS attachment_count,
            COALESCE(GREATEST(${asOfRef}::date - rcv.due_date, 0), 0) AS days_overdue,
            CASE
              WHEN i.status = 'CANCELLED' THEN 'CANCELLED'
-             WHEN COALESCE(paid.cleared, 0) >= i.total_amount THEN 'PAID'
-             WHEN COALESCE(paid.allocated, 0) >= i.total_amount THEN 'AWAITING_CLEARANCE'
-             WHEN COALESCE(paid.allocated, 0) > 0 THEN 'PARTIAL'
+             WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'PAID'
+             WHEN COALESCE(paid.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'AWAITING_CLEARANCE'
+             WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) > 0 THEN 'PARTIAL'
+             WHEN COALESCE(paid.allocated, 0) > 0 THEN 'AWAITING_CLEARANCE'
              WHEN deliv.last_delivered_on IS NOT NULL THEN 'SENT'
              ELSE 'NOT_SENT'
            END AS payment_state
@@ -97,6 +113,10 @@ function invoicesAsOfCte(asOfRef) {
            AND ch.received_date <= ${asOfRef}::date
       ) paid ON TRUE
       LEFT JOIN LATERAL (
+        SELECT SUM(ip.amount) AS paid FROM invoice_payments ip
+         WHERE ip.invoice_id = i.id AND (ip.paid_on IS NULL OR ip.paid_on <= ${asOfRef}::date)
+      ) oth ON TRUE
+      LEFT JOIN LATERAL (
         SELECT MAX(d.delivered_on) AS last_delivered_on FROM invoice_deliveries d
          WHERE d.invoice_id = i.id AND d.status <> 'RETURNED' AND d.delivered_on <= ${asOfRef}::date
       ) deliv ON TRUE
@@ -105,23 +125,26 @@ function invoicesAsOfCte(asOfRef) {
       ) att ON TRUE
       -- วันครบกำหนด ณ วันที่เลือก นับจากวันที่โรงพยาบาลได้รับใบแจ้งหนี้ครั้งแรกภายในวันนั้น
       LEFT JOIN LATERAL (
-        SELECT MIN(d.delivered_on) + ct.payment_term_days AS due_date
-          FROM invoice_deliveries d JOIN contracts ct ON ct.id = i.contract_id
+        SELECT MIN(d.delivered_on)
+               + COALESCE((SELECT ct.payment_term_days FROM contracts ct WHERE ct.id = i.contract_id), i.payment_term_days, 30) AS due_date
+          FROM invoice_deliveries d
          WHERE d.invoice_id = i.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED') AND d.delivered_on <= ${asOfRef}::date
-         GROUP BY ct.payment_term_days
+        HAVING MIN(d.delivered_on) IS NOT NULL
       ) rcv ON TRUE
-     WHERE i.issue_date <= ${asOfRef}::date
+     WHERE (i.issue_date IS NULL OR i.issue_date <= ${asOfRef}::date)
   )`;
 }
 
 export function createReportsService(db) {
   async function periodMetrics(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'c.category_code');
+    // เลือกช่วงเดือนแล้ว นับเฉพาะงวดที่เริ่มในช่วงนั้น
+    const dates = dateClause(p, 'cp.period_start', filters);
     const asOf = p.add(filters.asOf || todayIso());
 
     const sql = `
-      WITH ${periodsCte(asOf)} ${filter}
+      WITH ${periodsCte(asOf)} ${filter} ${dates}
       )
       SELECT
         COUNT(*)::int                                                              AS total_periods,
@@ -148,7 +171,7 @@ export function createReportsService(db) {
 
   async function invoiceMetrics(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'v.category_code');
     const dates = dateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
 
@@ -161,17 +184,19 @@ export function createReportsService(db) {
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NOT NULL), 0) AS delivered_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NULL)::int AS undelivered_count,
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NULL), 0) AS undelivered_amount,
-        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.cheque_received_amount > 0)::int AS cheque_count,
-        COALESCE(SUM(v.cheque_received_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
+        -- รับชำระแล้ว นับเฉพาะเงินที่เข้าแล้ว เช็คที่ยังไม่เข้าไม่นับ
+        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.cleared_amount > 0)::int AS cheque_count,
+        COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
         COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cleared_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0)::int AS awaiting_count,
         COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS awaiting_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0 AND v.outstanding_amount > 0)::int AS overdue_count,
         COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0), 0) AS overdue_amount,
-        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.attachment_count = 0)::int AS invoices_without_file
+        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.attachment_count = 0)::int AS invoices_without_file,
+        COALESCE(SUM(v.pending_cheque_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS pending_cheque_amount
       FROM inv v
       JOIN hospitals h ON h.id = v.hospital_id
-      JOIN contracts c ON c.id = v.contract_id
+      LEFT JOIN contracts c ON c.id = v.contract_id
       WHERE TRUE ${filter} ${dates}`;
     const { rows } = await db.query(sql, p.values);
     const r = rows[0] || {};
@@ -190,12 +215,13 @@ export function createReportsService(db) {
       overdueCount: num(r.overdue_count),
       overdueAmount: round2(r.overdue_amount),
       invoicesWithoutFile: num(r.invoices_without_file),
+      pendingChequeAmount: round2(r.pending_cheque_amount),
     };
   }
 
   async function aging(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'v.category_code');
     const dates = dateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
@@ -203,6 +229,7 @@ export function createReportsService(db) {
       -- นับเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนของวันที่ดูรายงาน แบบเดียวกับหน้ากราฟการจ่ายเงิน
       SELECT
         CASE
+          WHEN months IS NULL THEN 'NONE'
           WHEN months <= 2 THEN 'M0_2'
           WHEN months <= 5 THEN 'M3_5'
           WHEN months <= 8 THEN 'M6_8'
@@ -217,7 +244,7 @@ export function createReportsService(db) {
           FROM inv v
       ) v
       JOIN hospitals h ON h.id = v.hospital_id
-      JOIN contracts c ON c.id = v.contract_id
+      LEFT JOIN contracts c ON c.id = v.contract_id
       WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0 ${filter} ${dates}
       GROUP BY 1`;
     const { rows } = await db.query(sql, p.values);
@@ -226,9 +253,11 @@ export function createReportsService(db) {
       M3_5: '3-5 เดือน',
       M6_8: '6-8 เดือน',
       M9: '9 เดือนขึ้นไป',
+      NONE: 'ไม่มีวันที่ออก',
     };
-    const order = ['M0_2', 'M3_5', 'M6_8', 'M9'];
     const map = new Map(rows.map((r) => [r.bucket, r]));
+    // กลุ่มไม่มีวันที่ออก แสดงเฉพาะเมื่อมีใบ
+    const order = ['M0_2', 'M3_5', 'M6_8', 'M9', ...(map.has('NONE') ? ['NONE'] : [])];
     return order.map((key) => {
       const hit = map.get(key);
       return {
@@ -242,7 +271,7 @@ export function createReportsService(db) {
 
   async function contractSummary(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'c.category_code');
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       SELECT
@@ -269,7 +298,7 @@ export function createReportsService(db) {
 
     // --- 1) ตัวชี้วัดจากใบแจ้งหนี้ ---
     const p1 = new Params();
-    const filter1 = scopeClause(p1, filters);
+    const filter1 = scopeClause(p1, filters, 'h', 'v.category_code');
     const dates1 = dateClause(p1, 'v.issue_date', filters);
     const asOf1 = p1.add(asOf);
     const invSql = `
@@ -281,20 +310,20 @@ export function createReportsService(db) {
         COUNT(DISTINCT h.id)::int AS hospital_count,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED')::int AS invoice_count,
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS invoice_amount,
-        COALESCE(SUM(v.cheque_received_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
+        COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
         COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS awaiting_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0 AND v.outstanding_amount > 0)::int AS overdue_count,
         COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0), 0) AS overdue_amount
       FROM inv v
       JOIN hospitals h ON h.id = v.hospital_id
-      JOIN contracts c ON c.id = v.contract_id
+      LEFT JOIN contracts c ON c.id = v.contract_id
       ${isRep ? 'LEFT JOIN users u ON u.id = h.rep_id LEFT JOIN regions r ON r.id = u.region_id' : 'LEFT JOIN users u ON u.id = h.rep_id'}
       WHERE TRUE ${filter1} ${dates1}
       GROUP BY 1,2,3`;
 
     // --- 2) ตัวชี้วัดจากงวดสัญญา ---
     const p2 = new Params();
-    const filter2 = scopeClause(p2, filters);
+    const filter2 = scopeClause(p2, filters, 'h', 'c.category_code');
     const asOfRef = p2.add(asOf);
     const perSql = `
       WITH ${periodsCte(asOfRef)} ${filter2}
@@ -371,14 +400,77 @@ export function createReportsService(db) {
     return rows;
   }
 
+  /** จำนวนเช็คที่รับแล้วแต่เงินยังไม่เข้า ณ วันที่เลือก นับเฉพาะเช็คที่ตัดชำระใบแจ้งหนี้ในขอบเขตที่เลือก */
+  async function pendingCheques(filters = {}) {
+    const p = new Params();
+    const filter = scopeClause(p, filters, 'h', 'i.category_code');
+    const dates = dateClause(p, 'i.issue_date', filters);
+    const asOf = p.add(filters.asOf || todayIso());
+    const { rows } = await db.query(
+      `SELECT COUNT(DISTINCT ch.id)::int AS cheque_count
+         FROM cheque_allocations a
+         JOIN cheques ch ON ch.id = a.cheque_id
+         JOIN invoices i ON i.id = a.invoice_id
+         JOIN hospitals h ON h.id = i.hospital_id
+         LEFT JOIN contracts c ON c.id = i.contract_id
+        WHERE i.status <> 'CANCELLED' AND ch.received_date <= ${asOf}::date
+          AND (ch.status IN ('RECEIVED', 'DEPOSITED')
+               OR (ch.status = 'CLEARED' AND COALESCE(ch.cleared_date, ch.received_date) > ${asOf}::date))
+          ${filter} ${dates}`,
+      p.values,
+    );
+    return num(rows[0]?.cheque_count);
+  }
+
+  /** สรุปตามหมวดหมู่สินค้า ใบที่ยังไม่ระบุหมวดรวมไว้แถวเดียว */
+  async function byCategory(filters = {}) {
+    const p = new Params();
+    const filter = scopeClause(p, filters, 'h', 'v.category_code');
+    const dates = dateClause(p, 'v.issue_date', filters);
+    const asOf = p.add(filters.asOf || todayIso());
+    const { rows } = await db.query(
+      `WITH ${invoicesAsOfCte(asOf)}
+       SELECT v.category_code, pc.name AS category_name, MIN(pc.sort_order) AS sort_order,
+              COUNT(*)::int AS invoice_count,
+              COALESCE(SUM(v.total_amount), 0) AS invoice_amount,
+              COALESCE(SUM(v.cleared_amount), 0) AS received_amount,
+              COALESCE(SUM(v.outstanding_amount), 0) AS outstanding_amount,
+              COUNT(*) FILTER (WHERE v.outstanding_amount > 0)::int AS outstanding_count,
+              COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.days_overdue > 0), 0) AS overdue_amount,
+              COALESCE(SUM(v.pending_cheque_amount), 0) AS pending_cheque_amount
+         FROM inv v
+         JOIN hospitals h ON h.id = v.hospital_id
+         LEFT JOIN contracts c ON c.id = v.contract_id
+         LEFT JOIN product_categories pc ON pc.code = v.category_code
+        WHERE v.status <> 'CANCELLED' ${filter} ${dates}
+        GROUP BY v.category_code, pc.name
+        ORDER BY (v.category_code IS NULL), MIN(pc.sort_order), v.category_code`,
+      p.values,
+    );
+    return rows.map((r) => ({
+      code: r.category_code,
+      name: r.category_name ?? 'ยังไม่ระบุหมวด',
+      invoiceCount: num(r.invoice_count),
+      invoiceAmount: round2(r.invoice_amount),
+      receivedAmount: round2(r.received_amount),
+      outstandingAmount: round2(r.outstanding_amount),
+      outstandingCount: num(r.outstanding_count),
+      overdueAmount: round2(r.overdue_amount),
+      pendingChequeAmount: round2(r.pending_cheque_amount),
+      collectionRate: num(r.invoice_amount) > 0 ? round2((num(r.received_amount) / num(r.invoice_amount)) * 100) : 0,
+    }));
+  }
+
   async function overview(filters = {}) {
-    const [periods, invoices, age, contracts, byRep, byHospital] = await Promise.all([
+    const [periods, invoices, age, contracts, byRep, byHospital, categories, pendingChequeCount] = await Promise.all([
       periodMetrics(filters),
       invoiceMetrics(filters),
       aging(filters),
       contractSummary(filters),
       grouped(filters, 'rep'),
       grouped(filters, 'hospital'),
+      byCategory(filters),
+      pendingCheques(filters),
     ]);
 
     const collectionRate =
@@ -389,7 +481,8 @@ export function createReportsService(db) {
     return {
       asOf: filters.asOf || todayIso(),
       filters,
-      kpi: { ...periods, ...invoices, collectionRate, deliveryRate, ...contracts },
+      kpi: { ...periods, ...invoices, collectionRate, deliveryRate, ...contracts, pendingChequeCount },
+      byCategory: categories,
       aging: age,
       byRep: byRep.sort((a, b) => b.awaitingAmount - a.awaitingAmount),
       byHospital: byHospital.sort((a, b) => b.awaitingAmount - a.awaitingAmount),
@@ -399,10 +492,11 @@ export function createReportsService(db) {
   /** รายการงวดที่ถึงกำหนดแล้วแต่ยังไม่แจ้งหนี้ (ใช้ติดตามงาน) */
   async function uninvoicedPeriods(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'c.category_code');
+    const dates = dateClause(p, 'cp.period_start', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
-      WITH ${periodsCte(asOf)} ${filter}
+      WITH ${periodsCte(asOf)} ${filter} ${dates}
       )
       SELECT b.id, b.contract_id, b.period_no, b.period_start, b.period_end, b.due_date,
              b.estimated_amount, b.pricing_mode,
@@ -444,7 +538,8 @@ export function createReportsService(db) {
   /** ใบแจ้งหนี้ที่ยังไม่ได้รับเช็ค เรียงตามอายุหนี้ */
   async function unpaidInvoices(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'v.category_code');
+    const dates = dateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
@@ -455,9 +550,9 @@ export function createReportsService(db) {
              c.contract_no
         FROM inv v
         JOIN hospitals h ON h.id = v.hospital_id
-        JOIN contracts c ON c.id = v.contract_id
+        LEFT JOIN contracts c ON c.id = v.contract_id
         LEFT JOIN users u ON u.id = h.rep_id
-       WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0 ${filter}
+       WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0 ${filter} ${dates}
          ${filters.needsCheque ? 'AND v.unallocated_amount > 0' : ''}
        ORDER BY v.due_date ASC
        LIMIT ${p.add(clampLimit(filters.limit, 200))}`;
@@ -483,7 +578,7 @@ export function createReportsService(db) {
   /** ความครบถ้วนของการส่งใบแจ้งหนี้ แยกตามสัญญา */
   async function deliveryCoverage(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'c.category_code');
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
@@ -514,36 +609,48 @@ export function createReportsService(db) {
   }
 
   /**
-   * ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่ได้รับเช็คครบ
-   * เช่น ออกเดือนมกราคม ได้เช็คเดือนพฤศจิกายน นับเป็น 10 เดือน ไม่ว่าจะเป็นวันที่เท่าไร
-   * ใบที่ยังไม่ได้เช็คครบ นับถึงเดือนของวันที่ดูรายงาน
-   * วันจ่ายคือวันที่รับเช็คใบที่ทำให้ยอดรับครบเต็มใบแจ้งหนี้ ไม่นับเช็คเด้งหรือเช็คที่ถูกคืน
+   * ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่เงินเข้าครบ
+   * เช่น ออกเดือนมกราคม เงินเข้าเดือนพฤศจิกายน นับเป็น 10 เดือน ไม่ว่าจะเป็นวันที่เท่าไร
+   * ใบที่เงินยังเข้าไม่ครบ นับถึงเดือนของวันที่ดูรายงาน
+   * วันจ่ายคือวันที่เงินเข้าก้อนที่ทำให้ยอดครบ เช็คนับวันที่เงินเข้า เงินโอนนับวันที่ได้รับ
    */
   async function paymentTimeliness(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'i.category_code');
     const asOfDate = filters.asOf || todayIso();
     const asOf = p.add(asOfDate);
     const sql = `
-      WITH paid AS (
-        SELECT a.invoice_id, ch.received_date,
-               SUM(a.amount) OVER (PARTITION BY a.invoice_id ORDER BY ch.received_date, ch.id) AS running_total
+      WITH receipts AS (
+        -- เช็คนับวันที่เงินเข้า เงินโอนและเงินสดนับวันที่ได้รับ
+        SELECT a.invoice_id, ch.cleared_date AS received_date, ch.id::text AS ref, a.amount
           FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
-         WHERE ch.status NOT IN ('BOUNCED', 'RETURNED') AND ch.received_date <= ${asOf}::date
+         WHERE ch.status = 'CLEARED' AND ch.cleared_date IS NOT NULL AND ch.cleared_date <= ${asOf}::date
+        UNION ALL
+        SELECT ip.invoice_id, ip.paid_on, ip.id::text, ip.amount
+          FROM invoice_payments ip
+         WHERE ip.paid_on <= ${asOf}::date
+      ),
+      paid AS (
+        SELECT r.invoice_id, r.received_date,
+               SUM(r.amount) OVER (PARTITION BY r.invoice_id ORDER BY r.received_date, r.ref) AS running_total
+          FROM receipts r
       )
       SELECT i.id, i.invoice_no, i.total_amount, i.hospital_id, i.issue_date,
+             -- วันครบกำหนด ถ้ายังไม่มีให้นับเครดิตจากวันออกใบ
+             COALESCE(i.due_date, i.issue_date + COALESCE(c.payment_term_days, i.payment_term_days, 30))::text AS due_date,
              c.contract_no, cp.period_no,
              h.name AS hospital_name, COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name,
              (SELECT MIN(pd.received_date) FROM paid pd
-               WHERE pd.invoice_id = i.id AND pd.running_total >= i.total_amount) AS paid_date
+               WHERE pd.invoice_id = i.id AND pd.running_total + i.wht_amount >= i.total_amount) AS paid_date
         FROM invoices i
-        JOIN contracts c ON c.id = i.contract_id
+        LEFT JOIN contracts c ON c.id = i.contract_id
         JOIN hospitals h ON h.id = i.hospital_id
         LEFT JOIN users u ON u.id = h.rep_id
         LEFT JOIN contract_periods cp ON cp.id = i.period_id
        -- ไม่นับใบแจ้งหนี้ที่ยกเลิก และไม่นับสัญญาที่ถูกยกเลิก
-       WHERE i.status <> 'CANCELLED' AND c.status <> 'CANCELLED'
-         AND i.issue_date <= ${asOf}::date ${filter}
+       WHERE i.status <> 'CANCELLED' AND (c.id IS NULL OR c.status <> 'CANCELLED')
+         AND i.issue_date IS NOT NULL AND i.issue_date <= ${asOf}::date ${filter}
+         AND NOT EXISTS (SELECT 1 FROM invoice_payments ipx WHERE ipx.invoice_id = i.id AND ipx.paid_on IS NULL)
        ORDER BY h.name, i.issue_date, c.contract_no, cp.period_no`;
     const { rows } = await db.query(sql, p.values);
 
@@ -562,6 +669,9 @@ export function createReportsService(db) {
       issueDate: r.issue_date,
       paidDate: r.paid_date,
       paid: !!r.paid_date,
+      // ยังไม่ชำระครบและเลยวันครบกำหนดแล้ว นับรวมในค่าเฉลี่ยด้วย
+      overdue: !r.paid_date && r.due_date < asOfDate,
+      dueDate: r.due_date,
       months: Math.max(0, monthIndex(r.paid_date || asOfDate) - monthIndex(r.issue_date)),
     }));
 
@@ -570,26 +680,84 @@ export function createReportsService(db) {
       let h = byHospital.get(inv.hospitalId);
       if (!h) {
         h = { hospitalId: inv.hospitalId, hospitalName: inv.hospitalName, repName: inv.repName,
-              total: 0, paidCount: 0, unpaidCount: 0, paidMonthsTotal: 0 };
+              total: 0, paidCount: 0, unpaidCount: 0, countedTotal: 0, countedMonths: 0 };
         byHospital.set(inv.hospitalId, h);
       }
       h.total++;
-      if (inv.paid) {
-        h.paidCount++;
-        h.paidMonthsTotal += inv.months;
-      } else {
-        h.unpaidCount++;
+      if (inv.paid) h.paidCount++;
+      else h.unpaidCount++;
+      if (inv.paid || inv.overdue) {
+        h.countedTotal++;
+        h.countedMonths += inv.months;
       }
     }
-    const hospitals = [...byHospital.values()].map(({ paidMonthsTotal, ...h }) => ({
+    const hospitals = [...byHospital.values()].map(({ countedTotal, countedMonths, ...h }) => ({
       ...h,
-      // ค่าเฉลี่ยเดือนจากใบที่ได้เช็คครบแล้ว
-      avgMonths: h.paidCount ? round2(paidMonthsTotal / h.paidCount) : null,
+      // ค่าเฉลี่ยเดือนจากใบที่ชำระครบ รวมกับใบที่ค้างเลยกำหนด ซึ่งนับถึงเดือนนี้
+      avgMonths: countedTotal ? round2(countedMonths / countedTotal) : null,
     }));
     hospitals.sort((a, b) => (b.avgMonths ?? -1) - (a.avgMonths ?? -1) || b.unpaidCount - a.unpaidCount);
 
     return { hospitals, invoices };
   }
 
-  return { overview, periodMetrics, invoiceMetrics, aging, contractSummary, grouped, uninvoicedPeriods, unpaidInvoices, deliveryCoverage, paymentTimeliness };
+  /**
+   * รายงานใบแจ้งหนี้แบบเดียวกับรายงานใน Access
+   * หมวดหมู่ส่งมาได้ 3 แบบ คือ รหัสหมวด, NOT:รหัสหมวด คือทุกหมวดยกเว้นหมวดนั้น และ NONE คือยังไม่ระบุหมวด
+   */
+  async function invoiceLedger(filters = {}) {
+    const p = new Params();
+    const filter = scopeClause(p, filters);
+    const dates = dateClause(p, 'v.issue_date', filters);
+    const parts = [];
+    const category = filters.category || '';
+    if (category === 'NONE') parts.push('v.category_code IS NULL');
+    else if (category.startsWith('NOT:')) {
+      parts.push(`(v.category_code IS NULL OR v.category_code <> ${p.add(category.slice(4))})`);
+    } else if (category) parts.push(`v.category_code = ${p.add(category)}`);
+    if (filters.paid === 'unpaid') parts.push('v.outstanding_amount > 0');
+    if (filters.paid === 'paid') parts.push('v.outstanding_amount <= 0');
+    if (filters.sellerId) parts.push(`COALESCE(v.seller_id, v.rep_id) = ${p.add(filters.sellerId)}`);
+    if (filters.search) {
+      const ref = p.add(`%${filters.search}%`);
+      parts.push(`(v.invoice_no ILIKE ${ref} OR h.name ILIKE ${ref} OR v.description ILIKE ${ref} OR c.contract_no ILIKE ${ref})`);
+    }
+    const extra = parts.length ? ` AND ${parts.join(' AND ')}` : '';
+    const sql = `
+      SELECT v.*, c.title AS contract_title_full
+        FROM v_invoice_receivable v
+        JOIN hospitals h ON h.id = v.hospital_id
+        LEFT JOIN contracts c ON c.id = v.contract_id
+       WHERE v.status <> 'CANCELLED' ${filter} ${dates} ${extra}
+       ORDER BY v.issue_date, v.invoice_no
+       LIMIT ${p.add(clampLimit(filters.limit, 5000, 20000))}`;
+    const { rows } = await db.query(sql, p.values);
+    return rows.map((r) => ({
+      id: r.id,
+      invoiceNo: r.invoice_no,
+      issueDate: r.issue_date,
+      hospitalId: r.hospital_id,
+      hospitalName: r.hospital_name,
+      description: r.description,
+      categoryCode: r.category_code,
+      categoryName: r.category_name,
+      contractNo: r.contract_no,
+      // ชื่อสัญญา ใช้ของสัญญาในระบบก่อน ถ้าไม่มีใช้ชื่อที่พิมพ์มาจาก Access
+      contractTitle: r.contract_title ?? r.contract_name_text,
+      periodLabel: r.period_label ?? (r.period_no ? String(r.period_no) : null),
+      sellerName: r.seller_name,
+      // ยอดก่อน VAT และ VAT ส่งทศนิยม 4 ตำแหน่งตามที่เก็บ ไม่ปัด
+      amount: num(r.amount),
+      vatAmount: num(r.vat_amount),
+      totalAmount: round2(r.total_amount),
+      whtAmount: round2(r.wht_amount),
+      receivedAmount: round2(num(r.cleared_amount) - num(r.wht_amount)),
+      outstandingAmount: round2(r.outstanding_amount),
+      paymentState: r.payment_state,
+      lastPaidOn: r.last_paid_on,
+      note: r.note,
+    }));
+  }
+
+  return { overview, byCategory, pendingCheques, periodMetrics, invoiceMetrics, aging, contractSummary, grouped, uninvoicedPeriods, unpaidInvoices, deliveryCoverage, paymentTimeliness, invoiceLedger };
 }

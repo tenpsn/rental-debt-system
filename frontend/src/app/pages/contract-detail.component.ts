@@ -30,7 +30,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
           </div>
           <h1>{{ c.contractNo }}</h1>
           <p>
-            <a [routerLink]="['/hospitals']">{{ c.hospitalName }}</a> · {{ c.regionName }} · ผู้แทน {{ c.repName || 'ยังไม่กำหนด' }}
+            @if (c.hospitalName) { <a [routerLink]="['/hospitals']">{{ c.hospitalName }}</a> } @else { ไม่ระบุลูกค้า } · {{ c.regionName }} · ผู้แทน {{ c.repName || 'ยังไม่กำหนด' }}
           </p>
         </div>
         <div class="row wrap">
@@ -48,7 +48,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
         <div class="kpi violet">
           <div class="bar"></div>
           <div class="label">งวดที่ยังไม่แจ้งหนี้</div>
-          <div class="value">{{ c.totalPeriods - c.invoicedPeriods }}<small> / {{ c.totalPeriods }} งวด</small></div>
+          <div class="value">{{ c.totalPeriods - c.invoicedPeriods }}<small> / {{ c.totalPeriods | number }} งวด</small></div>
           <div class="meta">{{ c.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้ (ประมาณการจากค่าเฉลี่ย)' }}</div>
         </div>
         <div class="kpi">
@@ -59,7 +59,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
         </div>
         <div class="kpi green">
           <div class="bar"></div>
-          <div class="label">รับเช็คแล้ว</div>
+          <div class="label">รับชำระแล้ว (เงินเข้าแล้ว)</div>
           <div class="value">{{ compactBaht(c.collectedAmount) }}</div>
           <div class="meta">จากใบแจ้งหนี้ {{ baht(c.invoicedAmount) }}</div>
         </div>
@@ -115,7 +115,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
           <div class="card-head"><h2>ความคืบหน้าการเรียกเก็บ</h2></div>
           <div class="card-body">
             <div class="row between small" style="margin-bottom:5px">
-              <span>แจ้งหนี้แล้ว</span><b>{{ c.invoicedPeriods }} / {{ c.totalPeriods }} งวด</b>
+              <span>แจ้งหนี้แล้ว</span><b>{{ c.invoicedPeriods | number }} / {{ c.totalPeriods | number }} งวด</b>
             </div>
             <div class="progress"><span [style.width.%]="c.totalPeriods ? (c.invoicedPeriods / c.totalPeriods) * 100 : 0"></span></div>
             <div class="divider"></div>
@@ -125,7 +125,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
             <div class="progress green"><span [style.width.%]="c.invoicedAmount ? (c.collectedAmount / c.invoicedAmount) * 100 : 0"></span></div>
             <div class="divider"></div>
             <div class="small muted">
-              งวดที่เริ่มแล้วแต่ยังไม่แจ้งหนี้ {{ dueUninvoiced().length }} งวด ·
+              งวดที่เริ่มแล้วแต่ยังไม่แจ้งหนี้ {{ dueUninvoiced().length | number }} งวด ·
               มูลค่ารวม {{ baht(dueUninvoicedValue()) }}
             </div>
           </div>

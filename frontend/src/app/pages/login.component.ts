@@ -57,14 +57,6 @@ import { errorMessage } from '../core/auth.interceptor';
           <button class="btn primary" style="width:100%;margin-top:12px;padding:10px" [disabled]="loading()">
             {{ loading() ? 'กำลังเข้าสู่ระบบ…' : 'เข้าสู่ระบบ' }}
           </button>
-
-          <div class="demo-box">
-            <b>บัญชีตัวอย่าง</b>
-            <div>ผู้ดูแลระบบ: admin&#64;medrental.co.th / Admin123!</div>
-            <div>ผู้จัดการ: manager&#64;medrental.co.th / ChangeMe123!</div>
-            <div>ฝ่ายบัญชี: accounting&#64;medrental.co.th / ChangeMe123!</div>
-            <div>ผู้แทนพื้นที่: somchai&#64;medrental.co.th / ChangeMe123!</div>
-          </div>
         </form>
       </section>
     </div>
@@ -81,11 +73,6 @@ import { errorMessage } from '../core/auth.interceptor';
       .hero-inner ul { margin: 22px 0 0; padding-left: 18px; color: #9fb8d1; font-size: 13px; line-height: 2; }
       .login-form-wrap { display: grid; place-items: center; padding: 32px; background: #f6f8fb; }
       .login-card { width: 100%; max-width: 380px; }
-      .demo-box {
-        margin-top: 22px; padding: 12px 14px; border: 1px dashed #cdd8e6; border-radius: 10px;
-        font-size: 12px; color: var(--muted); background: #fbfcfe; line-height: 1.9;
-      }
-      .demo-box b { color: #34495f; display: block; margin-bottom: 2px; }
       @media (max-width: 900px) {
         .login-wrap { grid-template-columns: 1fr; }
         .login-hero { display: none; }

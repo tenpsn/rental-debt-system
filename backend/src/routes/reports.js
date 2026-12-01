@@ -13,6 +13,7 @@ function filtersFrom(req) {
     dateFrom: req.query.date_from || null,
     dateTo: req.query.date_to || null,
     asOf: req.query.as_of || null,
+    category: req.query.category || '',
   };
   // ผู้แทนเห็นเฉพาะพื้นที่ของตัวเอง
   if (req.user.role === 'REP') {
@@ -56,6 +57,17 @@ export default function reportRoutes(db) {
 
   router.get('/payment-timeliness', asyncHandler(async (req, res) => {
     res.json(await reports.paymentTimeliness(filtersFrom(req)));
+  }));
+
+  router.get('/invoice-ledger', asyncHandler(async (req, res) => {
+    res.json(await reports.invoiceLedger({
+      ...filtersFrom(req),
+      category: req.query.category || '',
+      paid: req.query.paid || '',
+      sellerId: req.query.seller_id || null,
+      search: req.query.search || '',
+      limit: req.query.limit,
+    }));
   }));
 
   router.get('/delivery-coverage', asyncHandler(async (req, res) => {

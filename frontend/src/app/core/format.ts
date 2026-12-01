@@ -39,16 +39,23 @@ export function thaiDateTime(value?: string | null): string {
   return `${thaiDateShort(d.toISOString())} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function money(value?: number | null, decimals = 0): string {
-  if (value === null || value === undefined) return '0';
+// แสดงเงินเป็นทศนิยม 2 ตำแหน่งเสมอ ตรงกับที่เก็บในฐานข้อมูล ไม่ปัดเป็นบาทเต็ม
+export function money(value?: number | null, decimals = 2): string {
+  if (value === null || value === undefined) value = 0;
   return new Intl.NumberFormat('th-TH', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(value);
 }
 
-export function baht(value?: number | null, decimals = 0): string {
+export function baht(value?: number | null, decimals = 2): string {
   return `฿${money(value, decimals)}`;
+}
+
+// ยอดก่อน VAT และ VAT เก็บทศนิยมได้ถึง 4 ตำแหน่งเหมือน Access แสดงอย่างน้อย 2 ตำแหน่ง ไม่ปัด
+export function baht4(value?: number | null): string {
+  const v = value ?? 0;
+  return `฿${new Intl.NumberFormat('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(v)}`;
 }
 
 export function percent(value?: number | null, decimals = 1): string {
@@ -58,19 +65,26 @@ export function percent(value?: number | null, decimals = 1): string {
 
 export function compactBaht(value?: number | null): string {
   const v = value ?? 0;
-  if (Math.abs(v) >= 1_000_000) return `฿${(v / 1_000_000).toFixed(2)} ล้าน`;
+  if (Math.abs(v) >= 1_000_000) return `฿${money(v / 1_000_000, 2)} ล้าน`;
   if (Math.abs(v) >= 1_000) return `฿${money(v)}`;
   return `฿${money(v)}`;
 }
 
 export const PAYMENT_STATE_LABEL: Record<string, { text: string; tone: string }> = {
   NOT_SENT: { text: 'ยังไม่ส่ง', tone: 'amber' },
-  SENT: { text: 'ส่งแล้ว รอเช็ค', tone: 'blue' },
-  PARTIAL: { text: 'รับเช็คบางส่วน', tone: 'violet' },
+  SENT: { text: 'ส่งแล้ว รอชำระ', tone: 'blue' },
+  PARTIAL: { text: 'ชำระบางส่วน', tone: 'violet' },
   // ได้เช็คครบยอดแล้ว แต่เงินยังไม่เข้าบัญชี ยังนับเป็นหนี้ค้าง
-  AWAITING_CLEARANCE: { text: 'รอเงินเข้า', tone: 'violet' },
+  AWAITING_CLEARANCE: { text: 'รับเช็คแล้ว รอเงินเข้า', tone: 'violet' },
   PAID: { text: 'ชำระครบ', tone: 'green' },
   CANCELLED: { text: 'ยกเลิก', tone: '' },
+};
+
+// วิธีรับชำระที่ไม่ใช่เช็ค
+export const PAYMENT_METHOD_LABEL: Record<string, string> = {
+  TRANSFER: 'โอนเงิน',
+  CASH: 'เงินสด',
+  OTHER: 'อื่น ๆ',
 };
 
 export const CONTRACT_STATUS_LABEL: Record<string, { text: string; tone: string }> = {

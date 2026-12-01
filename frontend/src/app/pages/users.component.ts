@@ -159,15 +159,6 @@ import { ModalDirective } from '../core/modal.directive';
     .icon-btn { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
     .link-row { display: flex; gap: 8px; }
     .link-row input { flex: 1; min-width: 0; font-size: 13px; }
-    .account-status { display: flex; align-items: center; justify-content: space-between; gap: 12px;
-                      padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
-    .switch { position: relative; flex: none; width: 46px; height: 26px; border-radius: 999px; border: none;
-              background: #c9d3df; cursor: pointer; transition: background .15s; padding: 0; }
-    .switch.on { background: var(--green); }
-    .switch:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(29,111,214,.25); }
-    .knob { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff;
-            box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform .15s; }
-    .switch.on .knob { transform: translateX(20px); }
   `,
 })
 export class UsersComponent {

@@ -1,0 +1,69 @@
+# ระบบติดตามหนี้ค่าเช่า รันด้วย Docker แยกเป็น 3 ส่วน คือ ฐานข้อมูล หลังบ้าน และหน้าเว็บ
+# ก่อนเปิดครั้งแรก คัดลอก .env.example เป็น .env แล้วตั้งรหัสผ่านฐานข้อมูล
+# ข้อมูลทั้งหมดเก็บในโฟลเดอร์ DATA_DIR บนเครื่องจริง นอก Docker
+# ลบ container หรือ image หรือลง Docker ใหม่ ข้อมูลก็ไม่หาย
+# เปิดใช้งาน: docker compose up -d --build แล้วเข้า http://<ที่อยู่เครื่อง>:4200
+
+name: rental-debt
+
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: rental-debt-db
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?ตั้ง DB_PASSWORD ในไฟล์ .env ก่อน}
+      POSTGRES_DB: ${DB_NAME:-rental_debt}
+      TZ: Asia/Bangkok
+    volumes:
+      # ไฟล์ฐานข้อมูลเก็บในโฟลเดอร์บนเครื่องจริง
+      - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql
+      # สร้างตารางให้เองตอนเปิดครั้งแรกที่ฐานข้อมูลยังว่าง ครั้งต่อไปจะไม่รันซ้ำ
+      - ./backend/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    # ไม่เปิดพอร์ตออกนอกเครื่อง ให้เฉพาะหลังบ้านใน Docker เข้าได้
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    container_name: rental-debt-backend
+    image: rental-debt-backend
+    # ใช้ค่าจาก backend/.env เช่น JWT_SECRET
+    env_file: ./backend/.env
+    # ค่าด้านล่างใช้แทนค่าใน backend/.env เฉพาะตอนรันใน Docker
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:?ตั้ง DB_PASSWORD ในไฟล์ .env ก่อน}
+      DB_NAME: ${DB_NAME:-rental_debt}
+      UPLOAD_DIR: /app/uploads
+      LOG_DIR: /app/logs
+      # เชื่อ IP ที่ nginx ส่งต่อมา ระบบกันเดารหัสผ่านจะได้แยกผู้ใช้ตาม IP จริง
+      TRUST_PROXY: "1"
+    ports:
+      - "${API_PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      # ไฟล์แนบและ log เก็บไว้บนเครื่องจริง ลบ container แล้วไม่หาย
+      - ${DATA_DIR:-./data}/uploads:/app/uploads
+      - ${DATA_DIR:-./data}/logs:/app/logs
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    container_name: rental-debt-frontend
+    image: rental-debt-frontend
+    ports:
+      - "${WEB_PORT:-4200}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

@@ -5,20 +5,29 @@ import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { Overview, Region, UninvoicedPeriod, UnpaidInvoice, User } from '../core/models';
-import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate, thaiDateShort } from '../core/format';
+import { Category, Overview, Region, UninvoicedPeriod, UnpaidInvoice, User } from '../core/models';
+import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { MonthInputComponent } from '../core/month-input.component';
 
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent],
   template: `
     <div class="page-head">
       <div>
         <h1>ภาพรวมการติดตามหนี้</h1>
-        <p>สรุปสถานะการแจ้งหนี้ การรับเช็ค และอายุหนี้ ข้อมูล ณ วันที่ {{ thaiDate(overview()?.asOf) }}</p>
+        <p>สรุปสถานะการแจ้งหนี้ การรับชำระ และอายุหนี้ ข้อมูล ณ วันที่ {{ thaiDate(overview()?.asOf) }}</p>
       </div>
       <div class="filters">
+        <div class="field" style="flex:0 0 170px">
+          <label>ตั้งแต่เดือน</label>
+          <app-month-input ariaLabel="ตั้งแต่เดือน" placeholder="เริ่มต้น" [(ngModel)]="monthFrom" (ngModelChange)="load()" />
+        </div>
+        <div class="field" style="flex:0 0 170px">
+          <label>ถึงเดือน</label>
+          <app-month-input ariaLabel="ถึงเดือน" placeholder="ปัจจุบัน" [(ngModel)]="monthTo" (ngModelChange)="load()" />
+        </div>
         @if (!auth.isRep()) {
         <div class="field">
           <label>ภาค</label>
@@ -37,6 +46,16 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
           </select>
         </div>
         }
+        <div class="field">
+          <label>หมวดหมู่</label>
+          <select [(ngModel)]="category" (ngModelChange)="load()">
+            <option value="">ทุกหมวด</option>
+            @for (c of categories(); track c.code) {
+              <option [value]="c.code">{{ c.code }} · {{ c.name }}</option>
+            }
+            <option value="NONE">ยังไม่ระบุหมวด</option>
+          </select>
+        </div>
         <button class="btn" (click)="load()">↻ รีเฟรช</button>
       </div>
     </div>
@@ -45,12 +64,12 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
       <div class="card"><div class="empty">กำลังโหลดข้อมูล…</div></div>
     } @else if (overview(); as ov) {
       <!-- KPI -->
-      <div class="grid grid-kpi kpi-5" style="margin-bottom:14px">
+      <div class="grid grid-kpi kpi-6" style="margin-bottom:14px">
         <div class="kpi violet">
           <div class="bar"></div>
           <div class="label">ถึงรอบแล้วยังไม่แจ้งหนี้</div>
-          <div class="value">{{ ov.kpi.dueNotInvoicedPeriods }}<small> งวด</small></div>
-          <div class="meta">{{ baht(ov.kpi.dueNotInvoicedAmount) }} · ยังไม่แจ้งทั้งหมด {{ ov.kpi.notInvoicedPeriods }} จาก {{ ov.kpi.totalPeriods }} งวด</div>
+          <div class="value">{{ ov.kpi.dueNotInvoicedPeriods | number }}<small> งวด</small></div>
+          <div class="meta">{{ baht(ov.kpi.dueNotInvoicedAmount) }} · ยังไม่แจ้งทั้งหมด {{ ov.kpi.notInvoicedPeriods | number }} จาก {{ ov.kpi.totalPeriods | number }} งวด</div>
         </div>
         <div class="kpi">
           <div class="bar"></div>
@@ -61,20 +80,73 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
         <div class="kpi">
           <div class="bar"></div>
           <div class="label">ใบแจ้งหนี้ที่ออกแล้ว</div>
-          <div class="value">{{ ov.kpi.invoiceCount }}<small> ใบ</small></div>
+          <div class="value">{{ ov.kpi.invoiceCount | number }}<small> ใบ</small></div>
           <div class="meta">{{ baht(ov.kpi.invoiceAmount) }}</div>
         </div>
         <div class="kpi green">
           <div class="bar"></div>
-          <div class="label">รับเช็คแล้ว</div>
+          <div class="label">รับชำระแล้ว (เงินเข้าแล้ว)</div>
           <div class="value">{{ compactBaht(ov.kpi.chequeAmount) }}</div>
           <div class="meta">คิดเป็น {{ percent(ov.kpi.collectionRate) }} ของยอดที่ออกใบแจ้งหนี้</div>
         </div>
         <div class="kpi amber">
           <div class="bar"></div>
           <div class="label">ค้างรับเงิน</div>
-          <div class="value">{{ ov.kpi.awaitingCount }}<small> ใบ</small></div>
+          <div class="value">{{ ov.kpi.awaitingCount | number }}<small> ใบ</small></div>
           <div class="meta">{{ baht(ov.kpi.awaitingAmount) }}</div>
+        </div>
+        <a class="kpi violet kpi-link" routerLink="/cheques" title="ดูเช็คที่รอเงินเข้า">
+          <div class="bar"></div>
+          <div class="label">เช็ครอเงินเข้า</div>
+          <div class="value">{{ ov.kpi.pendingChequeCount | number }}<small> ใบ</small></div>
+          <div class="meta">{{ baht(ov.kpi.pendingChequeAmount) }} · ยังไม่นับเป็นรับชำระ</div>
+        </a>
+      </div>
+
+      <div style="margin-bottom:14px">
+        <!-- สรุปตามหมวดหมู่ -->
+        <div class="card">
+          <div class="card-head">
+            <h2>สรุปตามหมวดหมู่สินค้า</h2>
+            <a routerLink="/invoice-report" class="small">ดูรายงานใบแจ้งหนี้ →</a>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>หมวดหมู่</th><th class="num">ใบแจ้งหนี้</th><th class="num">ออกใบแจ้งหนี้</th>
+                  <th class="num">รับชำระแล้ว</th><th class="num">ค้างรับ</th><th class="num">เกินกำหนด</th>
+                  <th style="width:120px">อัตราจัดเก็บ</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (c of ov.byCategory; track c.code) {
+                  <tr>
+                    <td>
+                      @if (c.code) { <span class="chip blue">{{ c.code }}</span> }
+                      <span class="small" [class.muted]="!c.code"> {{ c.name }}</span>
+                    </td>
+                    <td class="num">{{ c.invoiceCount | number }}</td>
+                    <td class="num">{{ baht(c.invoiceAmount) }}</td>
+                    <td class="num" style="color:var(--green)">{{ baht(c.receivedAmount) }}</td>
+                    <td class="num" style="color:var(--amber)">
+                      {{ baht(c.outstandingAmount) }}
+                      <div class="small muted">{{ c.outstandingCount | number }} ใบ</div>
+                    </td>
+                    <td class="num" style="color:var(--red)">{{ baht(c.overdueAmount) }}</td>
+                    <td>
+                      <div class="row" style="gap:6px">
+                        <div class="progress" style="flex:1"><span [style.width.%]="c.collectionRate"></span></div>
+                        <span class="small">{{ percent(c.collectionRate, 0) }}</span>
+                      </div>
+                    </td>
+                  </tr>
+                } @empty {
+                  <tr><td colspan="7" class="empty">ยังไม่มีใบแจ้งหนี้</td></tr>
+                }
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -89,7 +161,7 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
                   <div class="val">{{ compactBaht(a.amount) }}</div>
                   <div class="bar" [style.height.%]="barHeight(a.amount)"
                        [style.background]="bucketColor(a.bucket)"></div>
-                  <div class="cap">{{ a.label }}<br /><b>{{ a.count }} ใบ</b></div>
+                  <div class="cap">{{ a.label }}<br /><b>{{ a.count | number }} ใบ</b></div>
                 </div>
               }
             </div>
@@ -101,16 +173,16 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
           <div class="card-head"><h2>การส่งใบแจ้งหนี้</h2></div>
           <div class="card-body">
             <div class="row between" style="margin-bottom:6px">
-              <span class="muted small">ส่งแล้ว {{ ov.kpi.deliveredCount }} จาก {{ ov.kpi.invoiceCount }} ใบ</span>
+              <span class="muted small">ส่งแล้ว {{ ov.kpi.deliveredCount | number }} จาก {{ ov.kpi.invoiceCount | number }} ใบ</span>
               <b>{{ percent(ov.kpi.deliveryRate) }}</b>
             </div>
             <div class="progress green"><span [style.width.%]="ov.kpi.deliveryRate"></span></div>
             <div class="divider"></div>
-            <div class="row between"><span class="muted small">ยังไม่ส่ง / ไม่มีหลักฐานส่ง</span><b style="color:var(--amber)">{{ ov.kpi.undeliveredCount }} ใบ</b></div>
+            <div class="row between"><span class="muted small">ยังไม่ส่ง / ไม่มีหลักฐานส่ง</span><b style="color:var(--amber)">{{ ov.kpi.undeliveredCount | number }} ใบ</b></div>
             <div class="row between" style="margin-top:8px"><span class="muted small">มูลค่ายังไม่ส่ง</span><b>{{ baht(ov.kpi.undeliveredAmount) }}</b></div>
             <div class="divider"></div>
-            <div class="row between"><span class="muted small">ใบแจ้งหนี้ที่ยังไม่แนบไฟล์</span><b>{{ ov.kpi.invoicesWithoutFile }} ใบ</b></div>
-            <div class="row between" style="margin-top:8px"><span class="muted small">สัญญาใกล้หมดอายุ (90 วัน)</span><b>{{ ov.kpi.expiringSoonCount }} สัญญา</b></div>
+            <div class="row between"><span class="muted small">ใบแจ้งหนี้ที่ยังไม่แนบไฟล์</span><b>{{ ov.kpi.invoicesWithoutFile | number }} ใบ</b></div>
+            <div class="row between" style="margin-top:8px"><span class="muted small">สัญญาใกล้หมดอายุ (90 วัน)</span><b>{{ ov.kpi.expiringSoonCount | number }} สัญญา</b></div>
           </div>
         </div>
       </div>
@@ -127,7 +199,7 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
               <tr>
                 <th>ผู้แทน</th><th class="num">โรงพยาบาล</th>
                 <th class="num">งวดยังไม่แจ้ง</th><th class="num">มูลค่าคงเหลือ</th>
-                <th class="num">ออกใบแจ้งหนี้</th><th class="num">รับเช็คแล้ว</th>
+                <th class="num">ออกใบแจ้งหนี้</th><th class="num">รับชำระแล้ว</th>
                 <th class="num">ค้างรับ</th><th class="num">เกินกำหนด</th><th style="width:120px">อัตราจัดเก็บ</th>
               </tr>
             </thead>
@@ -135,8 +207,8 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
               @for (r of ov.byRep; track r.id) {
                 <tr>
                   <td><b>{{ r.name }}</b><div class="small muted">{{ r.subLabel }}</div></td>
-                  <td class="num">{{ r.hospitalCount }}</td>
-                  <td class="num">{{ r.dueNotInvoicedPeriods }} <span class="small muted">/ {{ r.totalPeriods }}</span></td>
+                  <td class="num">{{ r.hospitalCount | number }}</td>
+                  <td class="num">{{ r.dueNotInvoicedPeriods | number }} <span class="small muted">/ {{ r.totalPeriods | number }}</span></td>
                   <td class="num">{{ compactBaht(r.remainingValue) }}</td>
                   <td class="num">{{ baht(r.invoiceAmount) }}</td>
                   <td class="num" style="color:var(--green)">{{ baht(r.chequeAmount) }}</td>
@@ -162,7 +234,7 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
         <div class="card">
           <div class="card-head">
             <h2>งวดที่ถึงรอบแล้วแต่ยังไม่แจ้งหนี้</h2>
-            <span class="chip amber">{{ uninvoiced().length }} รายการ</span>
+            <span class="chip amber">{{ uninvoiced().length | number }} รายการ</span>
           </div>
           <div class="table-wrap">
             <table>
@@ -221,11 +293,13 @@ import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate
     }
   `,
   styles: `
-    /* กล่องสรุปเหลือ 5 กล่อง ให้เต็มแถวพอดี จอแคบค่อยตัดขึ้นบรรทัดใหม่ */
-    .grid-kpi.kpi-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    @media (max-width: 1379px) { .grid-kpi.kpi-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-    @media (max-width: 639px) { .grid-kpi.kpi-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    @media (max-width: 479px) { .grid-kpi.kpi-5 { grid-template-columns: minmax(0, 1fr); } }
+    /* กล่องสรุป 6 กล่อง ให้เต็มแถวพอดี จอแคบค่อยตัดขึ้นบรรทัดใหม่ */
+    .grid-kpi.kpi-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    @media (max-width: 1379px) { .grid-kpi.kpi-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 639px) { .grid-kpi.kpi-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 479px) { .grid-kpi.kpi-6 { grid-template-columns: minmax(0, 1fr); } }
+    .kpi-link { display: block; color: inherit; text-decoration: none; }
+    .kpi-link:hover { border-color: var(--violet); text-decoration: none; }
   `,
 
 })
@@ -236,12 +310,17 @@ export class DashboardComponent {
   readonly overview = signal<Overview | null>(null);
   readonly regions = signal<Region[]>([]);
   readonly reps = signal<User[]>([]);
+  readonly categories = signal<Category[]>([]);
   readonly uninvoiced = signal<UninvoicedPeriod[]>([]);
   readonly unpaid = signal<UnpaidInvoice[]>([]);
   readonly loading = signal(true);
 
   regionId: number | null = null;
   repId: string | null = null;
+  category = '';
+  // ค่าเริ่มต้นคือเดือนมกราคมของปีนี้ถึงเดือนนี้ เหมือนหน้ารายงานใบแจ้งหนี้
+  monthFrom = todayIso().slice(0, 4) + '-01';
+  monthTo = todayIso().slice(0, 7);
 
   readonly baht = baht;
   readonly compactBaht = compactBaht;
@@ -258,9 +337,10 @@ export class DashboardComponent {
   readonly maxAging = computed(() => Math.max(1, ...(this.overview()?.aging.map((a) => a.amount) ?? [1])));
 
   constructor() {
-    forkJoin({ regions: this.api.regions(), users: this.api.users() }).subscribe({
-      next: ({ regions, users }) => {
+    forkJoin({ regions: this.api.regions(), users: this.api.users(), categories: this.api.categories() }).subscribe({
+      next: ({ regions, users, categories }) => {
         this.regions.set(regions);
+        this.categories.set(categories);
         this.reps.set(users.filter((u) => u.role === 'REP'));
         this.load();
       },
@@ -272,9 +352,20 @@ export class DashboardComponent {
     return Math.max(3, Math.round((amount / this.maxAging()) * 100));
   }
 
+  // แปลงเดือนที่เลือกเป็นช่วงวันที่ ตั้งแต่วันแรกถึงวันสุดท้ายของเดือน
+  private monthRange() {
+    let dateTo = '';
+    if (this.monthTo) {
+      const [year, month] = this.monthTo.split('-').map(Number);
+      const lastDay = new Date(year, month, 0).getDate();
+      dateTo = `${this.monthTo}-${String(lastDay).padStart(2, '0')}`;
+    }
+    return { date_from: this.monthFrom ? `${this.monthFrom}-01` : '', date_to: dateTo };
+  }
+
   load() {
     this.loading.set(true);
-    const params = { region_id: this.regionId, rep_id: this.repId };
+    const params = { region_id: this.regionId, rep_id: this.repId, category: this.category, ...this.monthRange() };
     forkJoin({
       overview: this.api.overview(params),
       uninvoiced: this.api.uninvoicedPeriods({ ...params, limit: 50 }),

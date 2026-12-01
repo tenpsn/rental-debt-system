@@ -25,6 +25,7 @@ const DUPLICATE_MESSAGES = {
   uq_allocation: 'ตัดชำระใบแจ้งหนี้ใบเดียวกันซ้ำในเช็คเดียวกันไม่ได้',
   uq_invoice_active_period: 'งวดนี้ออกใบแจ้งหนี้ไปแล้ว',
   uq_contract_period: 'งวดนี้มีอยู่ในสัญญาแล้ว',
+  product_categories_pkey: 'รหัสหมวดหมู่นี้มีอยู่แล้ว',
 };
 const duplicateMessage = (constraint) => DUPLICATE_MESSAGES[constraint] ?? 'ข้อมูลซ้ำกับที่มีอยู่แล้ว';
 

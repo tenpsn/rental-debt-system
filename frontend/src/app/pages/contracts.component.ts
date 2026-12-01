@@ -88,7 +88,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
                   @if (c.status !== 'ACTIVE') {
                     <span [class]="'chip ' + statusLabel(c.status).tone" style="margin-left:6px">{{ statusLabel(c.status).text }}</span>
                   }
-                  <div class="small muted">{{ c.hospitalName }}</div>
+                  <div class="small muted">{{ c.hospitalName || 'ไม่ระบุลูกค้า' }}</div>
                 </td>
                 <td>
                   <span [class]="'chip ' + contractTypeTone(c.contractType)">{{ contractType(c.contractType) }}</span>
@@ -107,7 +107,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
                 </td>
                 <td>
                   <div class="row between small" style="margin-bottom:4px">
-                    <span>{{ c.invoicedPeriods }}/{{ c.totalPeriods }} งวด</span>
+                    <span>{{ c.invoicedPeriods | number }}/{{ c.totalPeriods | number }} งวด</span>
                     <span class="muted">{{ percent(c.totalPeriods ? (c.invoicedPeriods / c.totalPeriods) * 100 : 0, 0) }}</span>
                   </div>
                   <div class="progress"><span [style.width.%]="c.totalPeriods ? (c.invoicedPeriods / c.totalPeriods) * 100 : 0"></span></div>

@@ -63,7 +63,7 @@ import { ModalDirective } from '../core/modal.directive';
           <tbody>
             @for (h of pager.rows(); track h.id) {
               <tr>
-                <td class="mono small">{{ h.code }}</td>
+                <td class="mono small">{{ h.code || '—' }}</td>
                 <td><b>{{ h.name }}</b><div class="small muted">{{ h.hospitalType || '—' }}</div></td>
                 <td class="small">{{ h.province || '—' }}</td>
                 <td class="small">{{ h.regionName || '—' }}<div class="muted">{{ h.repName || 'ยังไม่กำหนดผู้แทน' }}</div></td>
@@ -93,7 +93,7 @@ import { ModalDirective } from '../core/modal.directive';
           <div class="modal-head"><h2>{{ editingId() ? 'แก้ไขโรงพยาบาล' : 'เพิ่มโรงพยาบาล' }}</h2></div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <div class="grid grid-2">
-              <div class="field"><label>รหัส *</label><input [(ngModel)]="form.code" placeholder="H-001" /></div>
+              <div class="field"><label>รหัส</label><input [(ngModel)]="form.code" placeholder="ไม่บังคับ เช่น H-001" /></div>
               <div class="field"><label>ชื่อโรงพยาบาล *</label><input [(ngModel)]="form.name" /></div>
             </div>
             <div class="grid grid-3">

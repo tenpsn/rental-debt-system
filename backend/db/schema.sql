@@ -82,7 +82,8 @@ INSERT INTO regions (code, name) VALUES
   ('N', 'ภาคเหนือ'),
   ('C', 'ภาคกลาง'),
   ('S', 'ภาคใต้'),
-  ('E', 'ภาคตะวันออก')
+  ('E', 'ภาคตะวันออก'),
+  ('W', 'ภาคตะวันตก')
 ON CONFLICT (code) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -289,7 +290,7 @@ CREATE INDEX IF NOT EXISTS idx_alloc_invoice ON cheque_allocations(invoice_id);
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS attachments (
   id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  entity_type  TEXT NOT NULL CHECK (entity_type IN ('INVOICE', 'CHEQUE', 'CONTRACT', 'HOSPITAL')),
+  entity_type  TEXT NOT NULL CHECK (entity_type IN ('INVOICE', 'CHEQUE', 'CONTRACT', 'HOSPITAL', 'PAYMENT')),
   entity_id    UUID NOT NULL,
   file_name    TEXT NOT NULL,        -- ชื่อไฟล์เดิม
   stored_name  TEXT NOT NULL,        -- ชื่อไฟล์บนดิสก์ (uuid)
@@ -341,6 +342,109 @@ END $$;
 COMMIT;
 
 -- ---------------------------------------------------------------------------
+-- ส่วนที่เพิ่มให้ใช้งานได้เหมือนโปรแกรม Access เดิม รันซ้ำได้
+-- ---------------------------------------------------------------------------
+-- หมวดหมู่สินค้า เหมือนตารางหมวดหมู่สินค้าใน Access
+CREATE TABLE IF NOT EXISTS product_categories (
+  code        TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO product_categories (code, name, sort_order) VALUES
+  ('CR', 'XRAY CR + PACS', 1),
+  ('DENTAL', 'XRAY ฟัน', 2),
+  ('NMA', 'โคราช', 3),
+  ('ETC', 'อื่นๆ', 9)
+ON CONFLICT (code) DO NOTHING;
+
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS category_code TEXT
+  REFERENCES product_categories(code) ON UPDATE CASCADE;
+
+-- ใบแจ้งหนี้ออกได้โดยไม่ต้องมีสัญญา เช่น ใบขายเครื่อง
+ALTER TABLE invoices ALTER COLUMN contract_id DROP NOT NULL;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS description TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS category_code TEXT
+  REFERENCES product_categories(code) ON UPDATE CASCADE;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS period_label TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS seller_id UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS vat_rate NUMERIC(5,2);
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS wht_rate NUMERIC(5,2) NOT NULL DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS wht_amount NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_term_days INTEGER;
+CREATE INDEX IF NOT EXISTS idx_invoices_category ON invoices(category_code);
+CREATE INDEX IF NOT EXISTS idx_invoices_issue_date ON invoices(issue_date);
+
+-- รับชำระแบบไม่ใช่เช็ค เช่น โอนเงิน หรือเงินสด
+DO $$ BEGIN
+  CREATE TYPE payment_method AS ENUM ('TRANSFER', 'CASH', 'OTHER');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS invoice_payments (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  invoice_id   UUID NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  paid_on      DATE NOT NULL,
+  method       payment_method NOT NULL DEFAULT 'TRANSFER',
+  amount       NUMERIC(14,2) NOT NULL,
+  reference    TEXT,
+  note         TEXT,
+  recorded_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT chk_payment_amount CHECK (amount > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_invoice_payments_invoice ON invoice_payments(invoice_id);
+
+-- แนบไฟล์สลิปโอนเงินกับรายการรับชำระได้
+ALTER TABLE attachments DROP CONSTRAINT IF EXISTS attachments_entity_type_check;
+ALTER TABLE attachments ADD CONSTRAINT attachments_entity_type_check
+  CHECK (entity_type IN ('INVOICE', 'CHEQUE', 'CONTRACT', 'HOSPITAL', 'PAYMENT'));
+
+-- ยึดข้อมูลตาม Access เป็นหลัก ช่องที่ Access ไม่มี ไม่บังคับกรอกทั้งระบบ
+ALTER TABLE invoices ALTER COLUMN issue_date DROP NOT NULL;
+ALTER TABLE invoices ALTER COLUMN issue_date DROP DEFAULT;
+ALTER TABLE hospitals ALTER COLUMN code DROP NOT NULL;
+ALTER TABLE contracts ALTER COLUMN hospital_id DROP NOT NULL;
+ALTER TABLE contracts ALTER COLUMN start_date DROP NOT NULL;
+ALTER TABLE contracts ALTER COLUMN end_date DROP NOT NULL;
+-- ยอดต่องวดและราคาต่อหน่วยของสัญญาไม่บังคับ เพราะสัญญาใน Access ไม่มียอด
+ALTER TABLE contracts DROP CONSTRAINT IF EXISTS chk_fixed_amount;
+ALTER TABLE contracts DROP CONSTRAINT IF EXISTS chk_ppu_unit;
+-- เลขที่สัญญาใน Access ซ้ำกันได้
+ALTER TABLE contracts DROP CONSTRAINT IF EXISTS contracts_contract_no_key;
+CREATE INDEX IF NOT EXISTS idx_contracts_contract_no ON contracts(contract_no);
+ALTER TABLE invoice_payments ALTER COLUMN paid_on DROP NOT NULL;
+ALTER TABLE invoice_payments ALTER COLUMN method DROP NOT NULL;
+ALTER TABLE invoice_payments ALTER COLUMN method DROP DEFAULT;
+
+-- ข้อมูลที่ Access มี แต่ระบบเดิมไม่มีที่เก็บ
+-- หัก ณ ที่จ่าย ใน Access มีแค่ติ๊ก ไม่มีอัตราและยอด
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS wht_flag BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS contract_name TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS seller_name TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status_text TEXT;
+UPDATE invoices SET wht_flag = TRUE WHERE wht_amount > 0 AND NOT wht_flag;
+-- ยอดก่อน VAT และ VAT เก็บทศนิยม 4 ตำแหน่งเหมือน Access ยอดรวมยังเป็น 2 ตำแหน่ง
+-- ต้องลบ view ก่อนเปลี่ยนชนิดข้อมูล view จะถูกสร้างใหม่ด้านล่าง
+DROP VIEW IF EXISTS v_invoice_receivable;
+ALTER TABLE invoices ALTER COLUMN amount TYPE NUMERIC(16,4);
+ALTER TABLE invoices ALTER COLUMN vat_amount TYPE NUMERIC(16,4);
+-- หมวดที่พิมพ์เองใน Access ซึ่งไม่ตรงกับรหัสหมวด เก็บข้อความไว้ตามที่พิมพ์
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS category_text TEXT;
+
+-- รอบการนำเข้าจาก Access ใช้ลบเฉพาะชุดที่นำเข้าแล้วนำเข้าใหม่ได้ โดยไม่กระทบข้อมูลที่กรอกในระบบ
+ALTER TABLE hospitals ADD COLUMN IF NOT EXISTS import_batch TEXT;
+-- ชื่อชุดที่เติมจังหวัดและภาคจากรายชื่อกระทรวง ใช้ย้อนกลับได้ทั้งชุด
+ALTER TABLE hospitals ADD COLUMN IF NOT EXISTS geo_batch TEXT;
+-- ชื่อชุดที่เติมลูกค้าและค่าเช่าของสัญญาจากใบแจ้งหนี้ ใช้ย้อนกลับได้ทั้งชุด
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS fill_batch TEXT;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS import_batch TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS import_batch TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS import_row INTEGER;
+ALTER TABLE invoice_payments ADD COLUMN IF NOT EXISTS import_batch TEXT;
+CREATE INDEX IF NOT EXISTS idx_invoices_import_batch ON invoices(import_batch) WHERE import_batch IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
 -- Views คำนวณสถานะ (ใช้ร่วมกันทั้ง API และรายงาน)
 -- ---------------------------------------------------------------------------
 -- due_date ของงวด คือวันควรวางบิล เท่ากับวันสิ้นงวด รันซ้ำได้
@@ -353,54 +457,75 @@ UPDATE invoices i SET due_date = r.due
   FROM (
     SELECT i2.id,
            (SELECT MIN(d.delivered_on) FROM invoice_deliveries d
-             WHERE d.invoice_id = i2.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED')) + c.payment_term_days AS due
-      FROM invoices i2 JOIN contracts c ON c.id = i2.contract_id
+             WHERE d.invoice_id = i2.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED'))
+           + COALESCE(c.payment_term_days, i2.payment_term_days, 30) AS due
+      FROM invoices i2 LEFT JOIN contracts c ON c.id = i2.contract_id
   ) r
  WHERE r.id = i.id AND i.due_date IS DISTINCT FROM r.due;
 
-CREATE OR REPLACE VIEW v_invoice_receivable AS
+-- ยอดที่ถือว่าชำระแล้ว นับรวม เช็ค เงินโอน และยอดหัก ณ ที่จ่าย
+-- ใบที่ไม่มีสัญญาก็ต้องแสดง จึงต่อกับสัญญาแบบไม่บังคับ
+DROP VIEW IF EXISTS v_invoice_receivable;
+CREATE VIEW v_invoice_receivable AS
 SELECT
   i.id, i.invoice_no, i.hospital_id, i.contract_id, i.period_id,
   i.issue_date, i.due_date, i.amount, i.vat_amount, i.total_amount,
   i.usage_qty, i.status, i.note, i.created_at,
   h.name AS hospital_name, h.code AS hospital_code,
   h.rep_id, h.region_id,
-  c.contract_no, c.pricing_mode, c.payment_term_days,
+  c.contract_no, c.pricing_mode, COALESCE(c.payment_term_days, i.payment_term_days, 30) AS payment_term_days,
   p.period_no, p.period_start, p.period_end,
-  COALESCE(paid.allocated, 0)::numeric(14,2)  AS allocated_amount,
-  COALESCE(paid.cleared, 0)::numeric(14,2)    AS cleared_amount,
-  COALESCE(paid.cheque_amount, 0)::numeric(14,2) AS cheque_received_amount,
-  -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้วเท่านั้น
-  (i.total_amount - COALESCE(paid.cleared, 0))::numeric(14,2) AS outstanding_amount,
+  (COALESCE(chq.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount)::numeric(14,2) AS allocated_amount,
+  (COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount)::numeric(14,2)   AS cleared_amount,
+  (COALESCE(chq.allocated, 0) + COALESCE(oth.paid, 0))::numeric(14,2)               AS cheque_received_amount,
+  -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้ว เงินโอน และยอดหัก ณ ที่จ่าย
+  (i.total_amount - COALESCE(chq.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
   deliv.last_delivered_on,
   COALESCE(deliv.delivery_count, 0) AS delivery_count,
   COALESCE(att.attachment_count, 0) AS attachment_count,
   CASE
     WHEN i.status = 'CANCELLED' THEN 'CANCELLED'
-    WHEN COALESCE(paid.cleared, 0) >= i.total_amount THEN 'PAID'
-    WHEN COALESCE(paid.allocated, 0) >= i.total_amount THEN 'AWAITING_CLEARANCE'
-    WHEN COALESCE(paid.allocated, 0) > 0 THEN 'PARTIAL'
+    WHEN COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'PAID'
+    WHEN COALESCE(chq.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'AWAITING_CLEARANCE'
+    -- ชำระบางส่วน นับเฉพาะเงินที่เข้าแล้ว ถ้ามีแค่เช็คที่ยังไม่เข้า ถือว่ารอเงินเข้า
+    WHEN COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) > 0 THEN 'PARTIAL'
+    WHEN COALESCE(chq.allocated, 0) > 0 THEN 'AWAITING_CLEARANCE'
     WHEN deliv.last_delivered_on IS NOT NULL THEN 'SENT'
     ELSE 'NOT_SENT'
   END AS payment_state,
   COALESCE(GREATEST(CURRENT_DATE - i.due_date, 0), 0) AS days_overdue,
   u.full_name AS rep_name,
   -- ยอดที่ยังรับเช็คมาตัดได้ นับเช็คที่รับแล้วทุกใบที่ยังไม่เด้ง กันตัดชำระซ้ำ
-  (i.total_amount - COALESCE(paid.allocated, 0))::numeric(14,2) AS unallocated_amount
+  (i.total_amount - COALESCE(chq.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
+  i.description, i.category_code, pc.name AS category_name, i.period_label,
+  -- ผู้ขาย ใช้ผู้ใช้ที่เลือกไว้ก่อน ถ้าไม่มีใช้ชื่อที่พิมพ์มาจาก Access แล้วจึงใช้ผู้แทนของลูกค้า
+  i.seller_id, COALESCE(s.full_name, i.seller_name, u.full_name) AS seller_name,
+  i.vat_rate, i.wht_rate, i.wht_amount,
+  COALESCE(oth.paid, 0)::numeric(14,2) AS other_paid_amount,
+  oth.last_paid_on,
+  c.title AS contract_title,
+  i.wht_flag, i.contract_name AS contract_name_text, i.status_text,
+  i.category_text, i.import_batch
 FROM invoices i
 JOIN hospitals h ON h.id = i.hospital_id
 LEFT JOIN users u ON u.id = h.rep_id
-JOIN contracts c ON c.id = i.contract_id
+LEFT JOIN users s ON s.id = i.seller_id
+LEFT JOIN contracts c ON c.id = i.contract_id
 LEFT JOIN contract_periods p ON p.id = i.period_id
+LEFT JOIN product_categories pc ON pc.code = i.category_code
 LEFT JOIN LATERAL (
   SELECT
     SUM(a.amount) AS allocated,
-    SUM(CASE WHEN ch.status = 'CLEARED' THEN a.amount ELSE 0 END) AS cleared,
-    SUM(a.amount) AS cheque_amount
+    SUM(CASE WHEN ch.status = 'CLEARED' THEN a.amount ELSE 0 END) AS cleared
   FROM cheque_allocations a
   JOIN cheques ch ON ch.id = a.cheque_id
   WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED')
-) paid ON TRUE
+) chq ON TRUE
+LEFT JOIN LATERAL (
+  SELECT SUM(ip.amount) AS paid, MAX(ip.paid_on) AS last_paid_on
+  FROM invoice_payments ip
+  WHERE ip.invoice_id = i.id
+) oth ON TRUE
 LEFT JOIN LATERAL (
   SELECT MAX(d.delivered_on) AS last_delivered_on, COUNT(*) AS delivery_count
   FROM invoice_deliveries d

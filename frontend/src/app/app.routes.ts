@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { authGuard, adminGuard, auditGuard, editorGuard } from './core/auth.guard';
+import { authGuard, adminGuard, auditGuard, editorGuard, invoiceGuard } from './core/auth.guard';
 import { ShellComponent } from './layout/shell.component';
 
 export const routes: Routes = [
@@ -52,6 +52,12 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/invoices.component').then((m) => m.InvoicesComponent),
       },
       {
+        path: 'invoices/new',
+        data: { title: 'บันทึกใบแจ้งหนี้' },
+        canActivate: [invoiceGuard],
+        loadComponent: () => import('./pages/invoice-entry.component').then((m) => m.InvoiceEntryComponent),
+      },
+      {
         path: 'invoices/:id',
         data: { title: 'รายละเอียดใบแจ้งหนี้' },
         loadComponent: () => import('./pages/invoice-detail.component').then((m) => m.InvoiceDetailComponent),
@@ -73,8 +79,18 @@ export const routes: Routes = [
       },
       {
         path: 'reports',
-        data: { title: 'รายงาน' },
+        data: { title: 'รายงานสรุปหนี้' },
         loadComponent: () => import('./pages/reports.component').then((m) => m.ReportsComponent),
+      },
+      {
+        path: 'invoice-report',
+        data: { title: 'รายงานใบแจ้งหนี้' },
+        loadComponent: () => import('./pages/invoice-report.component').then((m) => m.InvoiceReportComponent),
+      },
+      {
+        path: 'categories',
+        data: { title: 'หมวดหมู่สินค้า' },
+        loadComponent: () => import('./pages/categories.component').then((m) => m.CategoriesComponent),
       },
       {
         path: 'payment-chart',

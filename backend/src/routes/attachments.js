@@ -7,6 +7,7 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { config } from '../config.js';
+import { todayIso } from '../lib/dates.js';
 
 // ชนิดไฟล์ที่รับ กับนามสกุลที่จะใช้ตั้งชื่อไฟล์
 const EXT_BY_MIME = {
@@ -25,6 +26,8 @@ const ENTITIES = {
   CHEQUE: { table: 'cheques', folder: 'cheque' },
   CONTRACT: { table: 'contracts', folder: 'contract' },
   HOSPITAL: { table: 'hospitals', folder: 'hospital' },
+  // สลิปโอนเงินของรายการรับชำระ
+  PAYMENT: { table: 'invoice_payments', folder: 'payment' },
 };
 
 const storage = multer.diskStorage({
@@ -32,7 +35,9 @@ const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
     const entity = ENTITIES[req.body.entityType];
     if (!entity) return cb(ApiError.badRequest('ประเภทเอกสารไม่ถูกต้อง'));
-    const dir = path.join(config.uploadDir, entity.folder);
+    // แยกโฟลเดอร์ย่อยเป็นปี เดือน วัน ตามวันที่อัปโหลดเวลาประเทศไทย
+    const [year, month, day] = todayIso().split('-');
+    const dir = path.join(config.uploadDir, entity.folder, year, month, day);
     fs.mkdirSync(dir, { recursive: true });
     cb(null, dir);
   },

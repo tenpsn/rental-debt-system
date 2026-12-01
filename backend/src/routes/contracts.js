@@ -13,6 +13,7 @@ const COLUMN_OF = {
   startDate: 'start_date', endDate: 'end_date', billingCycle: 'billing_cycle', pricingMode: 'pricing_mode',
   periodAmount: 'period_amount', unitPrice: 'unit_price', unitName: 'unit_name',
   paymentTermDays: 'payment_term_days', vatRate: 'vat_rate', status: 'status', note: 'note',
+  categoryCode: 'category_code',
 };
 
 // ช่องที่ถ้าเปลี่ยน บิลเดิมจะผิด ต้องยกเลิกแล้วออกใหม่
@@ -20,6 +21,14 @@ const TERM_FIELDS = [
   'hospitalId', 'startDate', 'endDate', 'billingCycle', 'pricingMode',
   'periodAmount', 'unitPrice', 'paymentTermDays', 'vatRate',
 ].map((key) => [key, COLUMN_OF[key]]);
+
+// หมวดหมู่ต้องมีอยู่และยังเปิดใช้งาน
+async function assertActiveCategory(client, code) {
+  if (!code) return;
+  const { rows } = await client.query('SELECT is_active FROM product_categories WHERE code = $1', [code]);
+  if (!rows.length) throw ApiError.badRequest(`ไม่พบหมวดหมู่ ${code}`);
+  if (!rows[0].is_active) throw ApiError.badRequest(`หมวดหมู่ ${code} ถูกปิดใช้งานแล้ว`);
+}
 
 // เก็บเฉพาะช่องที่ส่งมาจริง ตัดค่าเริ่มต้นที่ระบบเติมให้ทิ้ง ไม่ให้ทับค่าเดิมของสัญญา
 function onlySent(parsed, body) {
@@ -67,11 +76,11 @@ function sameValue(next, prev) {
 
 const contractSchema = z.object({
   contractNo: z.string().min(1, 'กรุณากรอกเลขที่สัญญา'),
-  hospitalId: z.string().uuid('ต้องระบุโรงพยาบาล'),
+  hospitalId: z.string().uuid('รหัสลูกค้าไม่ถูกต้อง').optional().nullable(),
   contractType: z.enum(['LEASE', 'PURCHASE_ORDER', 'SHORT_TERM']).default('LEASE'),
   title: z.string().optional().nullable(),
-  startDate: dateStr,
-  endDate: dateStr,
+  startDate: dateStr.optional().nullable(),
+  endDate: dateStr.optional().nullable(),
   billingCycle: z.enum(['MONTHLY', 'EVERY_10_DAYS', 'EVERY_15_DAYS']).default('MONTHLY'),
   pricingMode: z.enum(['FIXED', 'PAY_PER_USE']).default('FIXED'),
   periodAmount: nonNegativeMoney.optional().nullable(),
@@ -82,6 +91,7 @@ const contractSchema = z.object({
   status: z.enum(['DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED']).default('ACTIVE'),
   renewalOfId: z.string().uuid().optional().nullable(),
   note: z.string().optional().nullable(),
+  categoryCode: z.string().max(40).optional().nullable(),
   // วันควรวางบิลที่แก้เองรายงวด ใช้แทนวันสิ้นงวดที่ระบบสร้างให้
   periodDueDates: z
     .array(z.object({ periodNo: z.number().int().positive(), dueDate: dateStr }))
@@ -122,6 +132,7 @@ const mapContract = (c) => ({
   vatRate: c.vat_rate,
   status: c.status,
   note: c.note,
+  categoryCode: c.category_code,
   totalPeriods: Number(c.total_periods || 0),
   invoicedPeriods: Number(c.invoiced_periods || 0),
   invoicedAmount: Number(c.invoiced_amount || 0),
@@ -172,7 +183,7 @@ export default function contractRoutes(db) {
                 COALESCE(inv.collected_amount, 0) AS collected_amount,
                 COALESCE(inv.outstanding_amount, 0) AS outstanding_amount
            FROM contracts c
-           JOIN hospitals h ON h.id = c.hospital_id
+           LEFT JOIN hospitals h ON h.id = c.hospital_id
            LEFT JOIN users u ON u.id = h.rep_id
            LEFT JOIN regions r ON r.id = h.region_id
            -- งวดแบบจ่ายตามใช้ยังไม่รู้ยอด ประมาณจากค่าเฉลี่ยใบแจ้งหนี้ของสัญญานั้น แบบเดียวกับหน้าภาพรวม
@@ -194,7 +205,7 @@ export default function contractRoutes(db) {
            ) per ON TRUE
            LEFT JOIN LATERAL (
              SELECT SUM(v.total_amount) AS invoiced_amount,
-                    SUM(v.cheque_received_amount) AS collected_amount,
+                    SUM(v.cleared_amount) AS collected_amount,
                     SUM(v.outstanding_amount) AS outstanding_amount
                FROM v_invoice_receivable v
               WHERE v.contract_id = c.id AND v.status <> 'CANCELLED'
@@ -232,7 +243,7 @@ export default function contractRoutes(db) {
         `SELECT c.*, h.name AS hospital_name, h.code AS hospital_code, h.province, h.rep_id,
                 u.full_name AS rep_name, r.name AS region_name
            FROM contracts c
-           JOIN hospitals h ON h.id = c.hospital_id
+           LEFT JOIN hospitals h ON h.id = c.hospital_id
            LEFT JOIN users u ON u.id = h.rep_id
            LEFT JOIN regions r ON r.id = h.region_id
           WHERE c.id = $1`,
@@ -244,7 +255,7 @@ export default function contractRoutes(db) {
       const [periods, equipment, estimate] = await Promise.all([
         db.query(
           `SELECT cp.*, v.id AS invoice_id, v.invoice_no, v.total_amount, v.outstanding_amount,
-                  v.payment_state, v.last_delivered_on, v.days_overdue, v.cheque_received_amount,
+                  v.payment_state, v.last_delivered_on, v.days_overdue, v.cheque_received_amount, v.cleared_amount,
                   v.due_date AS invoice_due_date,
                   (cp.due_date < CURRENT_DATE AND v.id IS NULL) AS is_overdue_uninvoiced
              FROM contract_periods cp
@@ -276,7 +287,7 @@ export default function contractRoutes(db) {
         totalPeriods: periods.rowCount,
         invoicedPeriods: invoicedRows.length,
         invoicedAmount: sumBy(invoicedRows, 'total_amount'),
-        collectedAmount: sumBy(invoicedRows, 'cheque_received_amount'),
+        collectedAmount: sumBy(invoicedRows, 'cleared_amount'),
         outstandingAmount: sumBy(invoicedRows, 'outstanding_amount'),
         remainingValue: estimatedRemaining(uninvoicedRows),
         nextDueDate: uninvoicedDueDates[0] || null,
@@ -309,25 +320,24 @@ export default function contractRoutes(db) {
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const b = parse(contractSchema, req.body);
-      if (b.pricingMode === 'FIXED' && (b.periodAmount === null || b.periodAmount === undefined)) {
-        throw ApiError.badRequest('สัญญาแบบเหมารายงวดต้องระบุค่าเช่าต่องวด');
-      }
-      if (b.pricingMode === 'PAY_PER_USE' && (b.unitPrice === null || b.unitPrice === undefined)) {
-        throw ApiError.badRequest('สัญญาแบบจ่ายตามใช้ต้องระบุราคาต่อหน่วย');
+      if (b.startDate && b.endDate && b.endDate < b.startDate) {
+        throw ApiError.badRequest('วันสิ้นสุดต้องไม่ก่อนวันเริ่ม');
       }
 
       const created = await db.tx(async (client) => {
+        await assertActiveCategory(client, b.categoryCode);
         const { rows } = await client.query(
           `INSERT INTO contracts
              (contract_no, hospital_id, contract_type, title, start_date, end_date, billing_cycle,
               pricing_mode, period_amount, unit_price, unit_name, payment_term_days, vat_rate,
-              status, renewal_of_id, note, created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+              status, renewal_of_id, note, created_by, category_code)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
            RETURNING *`,
           [
-            b.contractNo, b.hospitalId, b.contractType, b.title, b.startDate, b.endDate, b.billingCycle,
+            b.contractNo, b.hospitalId ?? null, b.contractType, b.title, b.startDate ?? null, b.endDate ?? null, b.billingCycle,
             b.pricingMode, b.periodAmount ?? null, b.unitPrice ?? null, b.unitName ?? null,
             b.paymentTermDays, b.vatRate, b.status, b.renewalOfId ?? null, b.note ?? null, req.user.id,
+            b.categoryCode || null,
           ],
         );
         const contract = rows[0];
@@ -365,6 +375,7 @@ export default function contractRoutes(db) {
         const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1 FOR UPDATE', [req.params.id]);
         const current = rows[0];
         if (!current) throw ApiError.notFound('ไม่พบสัญญา');
+        if (b.categoryCode && b.categoryCode !== current.category_code) await assertActiveCategory(client, b.categoryCode);
 
         const sets = [];
         const params = [];
@@ -537,8 +548,8 @@ export default function contractRoutes(db) {
           `INSERT INTO contracts
              (contract_no, hospital_id, contract_type, title, start_date, end_date, billing_cycle,
               pricing_mode, period_amount, unit_price, unit_name, payment_term_days, vat_rate, status,
-              renewal_of_id, note, created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'ACTIVE',$14,$15,$16)
+              renewal_of_id, note, created_by, category_code)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'ACTIVE',$14,$15,$16,$17)
            RETURNING *`,
           [
             b.contractNo, b.hospitalId || prev.hospital_id, b.contractType || prev.contract_type,
@@ -546,7 +557,7 @@ export default function contractRoutes(db) {
             b.pricingMode || prev.pricing_mode, b.periodAmount ?? prev.period_amount,
             b.unitPrice ?? prev.unit_price, b.unitName ?? prev.unit_name,
             b.paymentTermDays ?? prev.payment_term_days, b.vatRate ?? prev.vat_rate,
-            prev.id, b.note ?? null, req.user.id,
+            prev.id, b.note ?? null, req.user.id, b.categoryCode ?? prev.category_code,
           ],
         );
         const contract = newRows[0];

@@ -6,7 +6,7 @@ import { Router, RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { Hospital } from '../core/models';
+import { Category, Hospital } from '../core/models';
 import { baht, thaiDate } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 
@@ -38,7 +38,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
         <div class="card-body" style="display:flex;flex-direction:column;gap:16px">
           <div class="grid grid-2">
             <div class="field">
-              <label>โรงพยาบาล *</label>
+              <label>โรงพยาบาล</label>
               <select [(ngModel)]="form.hospitalId" (ngModelChange)="onHospitalChange()">
                 <option value="">— เลือกโรงพยาบาล —</option>
                 @for (h of hospitals(); track h.id) {
@@ -62,11 +62,11 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
               </select>
             </div>
             <div class="field">
-              <label>วันเริ่มสัญญา *</label>
+              <label>วันเริ่มสัญญา</label>
               <app-date-input [(ngModel)]="form.startDate" (ngModelChange)="refreshPreview()" />
             </div>
             <div class="field">
-              <label>วันสิ้นสุดสัญญา *</label>
+              <label>วันสิ้นสุดสัญญา</label>
               <app-date-input [(ngModel)]="form.endDate" (ngModelChange)="refreshPreview()" />
             </div>
           </div>
@@ -96,7 +96,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
           <div class="grid grid-3">
             @if (form.pricingMode === 'FIXED') {
               <div class="field">
-                <label>ค่าเช่าต่องวด (ก่อน VAT) *</label>
+                <label>ค่าเช่าต่องวด (ก่อน VAT)</label>
                 <input type="number" min="0" step="0.01" [(ngModel)]="form.periodAmount" (ngModelChange)="refreshPreview()" />
               </div>
             } @else {
@@ -123,9 +123,18 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
             </div>
           </div>
 
-          <div class="field">
-            <label>ชื่อสัญญา / หัวข้อ (ถ้ามี)</label>
-            <input [(ngModel)]="form.title" placeholder="เช่าเครื่องเอกซเรย์ดิจิทัล 1 เครื่อง" />
+          <div class="grid" style="grid-template-columns:2fr 1fr">
+            <div class="field">
+              <label>ชื่อสัญญา / หัวข้อ (ถ้ามี)</label>
+              <input [(ngModel)]="form.title" placeholder="เช่าเครื่องเอกซเรย์ดิจิทัล 1 เครื่อง" />
+            </div>
+            <div class="field">
+              <label>หมวดหมู่สินค้า</label>
+              <select [(ngModel)]="form.categoryCode">
+                <option value="">—</option>
+                @for (c of categories(); track c.code) { <option [value]="c.code">{{ c.code }} · {{ c.name }}</option> }
+              </select>
+            </div>
           </div>
 
           <div>
@@ -222,6 +231,7 @@ export class ContractFormComponent {
   private router = inject(Router);
 
   readonly hospitals = signal<Hospital[]>([]);
+  readonly categories = signal<Category[]>([]);
   readonly equipment = signal<EquipmentRow[]>([]);
   readonly preview = signal<{ count: number; periods: PreviewPeriod[] } | null>(null);
 
@@ -251,6 +261,7 @@ export class ContractFormComponent {
     vatRate: 7,
     status: 'ACTIVE',
     note: '',
+    categoryCode: '',
   };
 
   readonly baht = baht;
@@ -265,6 +276,7 @@ export class ContractFormComponent {
 
   constructor() {
     this.api.hospitals().subscribe((rows) => this.hospitals.set(rows.filter((h) => h.isActive)));
+    this.api.categories().subscribe((rows) => this.categories.set(rows.filter((c) => c.isActive)));
   }
 
   ngOnInit() {
@@ -290,6 +302,7 @@ export class ContractFormComponent {
           vatRate: c.vatRate,
           status: c.status,
           note: c.note ?? '',
+          categoryCode: c.categoryCode ?? '',
         };
         this.equipment.set(c.equipment.map((e) => ({ name: e.name, model: e.model ?? '', serialNo: e.serialNo ?? '', qty: e.qty })));
         this.savedDueDates = Object.fromEntries(c.periods.map((p) => [p.periodNo, p.dueDate]));
@@ -383,24 +396,20 @@ export class ContractFormComponent {
   }
 
   save() {
-    if (!this.form.hospitalId || !this.form.contractNo || !this.form.startDate || !this.form.endDate) {
-      this.toast.error('กรอกข้อมูลที่จำเป็นให้ครบก่อนบันทึก');
+    if (!this.form.contractNo) {
+      this.toast.error('กรอกเลขที่สัญญาก่อนบันทึก');
       return;
     }
-    if (this.form.endDate < this.form.startDate) {
+    if (this.form.startDate && this.form.endDate && this.form.endDate < this.form.startDate) {
       this.toast.error('วันสิ้นสุดสัญญาต้องไม่อยู่ก่อนวันเริ่มสัญญา');
-      return;
-    }
-    if (this.form.pricingMode === 'FIXED' && !(Number(this.form.periodAmount) > 0)) {
-      this.toast.error('กรอกค่าเช่าต่องวดให้มากกว่า 0');
-      return;
-    }
-    if (this.form.pricingMode === 'PAY_PER_USE' && !(Number(this.form.unitPrice) > 0)) {
-      this.toast.error('กรอกราคาต่อหน่วยให้มากกว่า 0');
       return;
     }
     const body: Record<string, unknown> = {
       ...this.form,
+      hospitalId: this.form.hospitalId || null,
+      startDate: this.form.startDate || null,
+      endDate: this.form.endDate || null,
+      categoryCode: this.form.categoryCode || null,
       periodAmount: this.form.pricingMode === 'FIXED' ? this.form.periodAmount : null,
       unitPrice: this.form.pricingMode === 'PAY_PER_USE' ? this.form.unitPrice : null,
       unitName: this.form.pricingMode === 'PAY_PER_USE' ? this.form.unitName || 'หน่วย' : null,

@@ -1,8 +1,18 @@
 import { Component, ElementRef, Signal, computed, inject, input, signal } from '@angular/core';
 
+// สิ่งที่แถบเลื่อนหน้าต้องใช้ ใช้ได้ทั้งแบบแบ่งหน้าในเครื่องและแบบขอจาก server ทีละหน้า
+export interface PagerLike {
+  readonly total: Signal<number>;
+  readonly totalPages: Signal<number>;
+  readonly currentPage: Signal<number>;
+  readonly firstIndex: Signal<number>;
+  readonly lastIndex: Signal<number>;
+  goTo(page: number): void;
+}
+
 // ตัวช่วยแบ่งรายการเป็นหน้า หน้าละกี่รายการก็ได้
 // ถ้าข้อมูลลดลงจนหน้าที่เลือกไม่มีแล้ว จะเลื่อนไปหน้าสุดท้ายให้เอง
-export class Pager<T> {
+export class Pager<T> implements PagerLike {
   readonly page = signal(1);
   readonly total = computed(() => this.source().length);
   readonly totalPages = computed(() => Math.max(1, Math.ceil(this.total() / this.pageSize)));
@@ -25,6 +35,38 @@ export class Pager<T> {
   }
 }
 
+// แบ่งหน้าแบบขอข้อมูลจาก server ทีละหน้า ใช้กับรายการที่มีข้อมูลมาก
+// ข้อมูลของหน้าปัจจุบันและจำนวนทั้งหมด ได้มาจาก server ผ่าน setPage
+export class ServerPager<T> implements PagerLike {
+  readonly page = signal(1);
+  readonly total = signal(0);
+  readonly rows = signal<T[]>([]);
+  readonly totalPages = computed(() => Math.max(1, Math.ceil(this.total() / this.pageSize)));
+  readonly currentPage = computed(() => this.page());
+  readonly firstIndex = computed(() => (this.total() ? (this.page() - 1) * this.pageSize + 1 : 0));
+  readonly lastIndex = computed(() => Math.min(this.page() * this.pageSize, this.total()));
+
+  // load คือฟังก์ชันที่ขอข้อมูลของหน้านั้นจาก server
+  constructor(private load: (page: number) => void, readonly pageSize = 10) {}
+
+  goTo(page: number) {
+    const target = Math.min(Math.max(1, page), this.totalPages());
+    this.page.set(target);
+    this.load(target);
+  }
+
+  // กลับไปหน้าแรกแล้วโหลดใหม่ ใช้ตอนเปลี่ยนตัวกรอง
+  reset() {
+    this.page.set(1);
+    this.load(1);
+  }
+
+  setPage(rows: T[], total: number) {
+    this.rows.set(rows);
+    this.total.set(total);
+  }
+}
+
 // แถบเลื่อนหน้าใต้ตาราง จะซ่อนเองถ้ามีข้อมูลไม่เกินหนึ่งหน้า
 @Component({
   selector: 'app-pager',
@@ -33,7 +75,7 @@ export class Pager<T> {
     @if (pager().totalPages() > 1) {
       <div class="card-foot row between wrap">
         <span class="small muted">
-          แสดง {{ pager().firstIndex() }}–{{ pager().lastIndex() }} จาก {{ pager().total().toLocaleString() }} รายการ
+          แสดง {{ pager().firstIndex().toLocaleString() }}–{{ pager().lastIndex().toLocaleString() }} จาก {{ pager().total().toLocaleString() }} รายการ
         </span>
         <div class="row" style="gap:4px">
           <button class="btn sm" [disabled]="pager().currentPage() === 1" (click)="change(pager().currentPage() - 1)">ก่อนหน้า</button>
@@ -67,7 +109,7 @@ export class Pager<T> {
   `,
 })
 export class PagerComponent {
-  readonly pager = input.required<Pager<unknown>>();
+  readonly pager = input.required<PagerLike>();
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   // ถ้าไม่เกิน 3 หน้า แสดงเลขครบทุกหน้า ถ้าเกินแสดงสามหน้าแรก ช่องกรอกเลขหน้า และสามหน้าสุดท้าย
@@ -97,17 +139,22 @@ export class PagerComponent {
     if (digits !== box.value) box.value = digits;
   }
 
-  // เปลี่ยนหน้าแล้วเลื่อนจอกลับไปหัวกล่องของตารางนี้ ถ้าหัวกล่องเลื่อนพ้นจอไปแล้ว
-  // หน้าสุดท้ายมีรายการน้อยกว่า กล่องจะเตี้ยลง ถ้าไม่เลื่อนจอจะไปตกที่กล่องด้านล่าง
+  // เปลี่ยนหน้าแล้วเลื่อนจอตามให้แถบเลื่อนหน้าอยู่ที่เดิมบนจอ ตารางสั้นหรือยาวลงก็ไม่กระโดด
+  // ข้อมูลที่โหลดจาก server มาช้า จึงคอยดูขนาดกล่องอีกครู่หนึ่งแล้วปรับตาม
   change(page: number) {
+    const host = this.host.nativeElement;
+    const before = host.getBoundingClientRect().top;
     this.pager().goTo(page);
-    requestAnimationFrame(() => {
-      const card = this.host.nativeElement.closest('.card');
-      if (!card) return;
-      const top = card.getBoundingClientRect().top;
-      const topbarHeight = document.querySelector('.topbar')?.getBoundingClientRect().height ?? 0;
-      if (top < topbarHeight) window.scrollBy({ top: top - topbarHeight - 12, behavior: 'smooth' });
-    });
+    const keepInPlace = () => {
+      const moved = host.getBoundingClientRect().top - before;
+      if (Math.abs(moved) > 1) window.scrollBy({ top: moved });
+    };
+    requestAnimationFrame(keepInPlace);
+    const card = host.closest('.card');
+    if (!card) return;
+    const watcher = new ResizeObserver(keepInPlace);
+    watcher.observe(card);
+    setTimeout(() => watcher.disconnect(), 3000);
   }
 
   // ไปหน้าที่พิมพ์ไว้ ถ้าช่องว่างอยู่จะคืนค่าเดิม

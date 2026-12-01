@@ -2,7 +2,7 @@ import { Component, computed, inject, input, signal, effect, untracked } from '@
 import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
@@ -26,8 +26,8 @@ import {
           <h1 class="mono">เช็ค {{ c.chequeNo }}</h1>
           <p>{{ c.hospitalName }} · {{ c.bankName }}{{ c.bankBranch ? ' สาขา' + c.bankBranch : '' }}</p>
         </div>
-        @if (auth.canInvoice() && statusChoices().length > 1) {
-          <div class="row wrap">
+        <div class="row wrap">
+          @if (auth.canInvoice() && statusChoices().length > 1) {
             <select [(ngModel)]="newStatus" (ngModelChange)="onStatusPicked(c)" style="width:170px">
               @for (s of statusChoices(); track s) { <option [value]="s">{{ statusLabel(s) }}</option> }
             </select>
@@ -37,8 +37,11 @@ import {
               </div>
             }
             <button class="btn primary" (click)="updateStatus()" [disabled]="busy() || newStatus === c.status">อัปเดตสถานะ</button>
-          </div>
-        }
+          }
+          @if (auth.canManage() && c.status !== 'CLEARED') {
+            <button class="btn danger" (click)="deleteCheque(c)" [disabled]="busy()">ลบเช็ค</button>
+          }
+        </div>
       </div>
 
       <div class="grid grid-4" style="margin-bottom:14px">
@@ -52,7 +55,7 @@ import {
           <div class="bar"></div>
           <div class="label">ตัดชำระแล้ว</div>
           <div class="value">{{ baht(c.allocatedAmount) }}</div>
-          <div class="meta">{{ c.invoiceCount }} ใบแจ้งหนี้</div>
+          <div class="meta">{{ c.invoiceCount | number }} ใบแจ้งหนี้</div>
         </div>
         <div class="kpi amber">
           <div class="bar"></div>
@@ -174,6 +177,7 @@ export class ChequeDetailComponent {
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
   private toast = inject(ToastService);
+  private router = inject(Router);
 
   readonly ch = signal<ChequeDetail | null>(null);
   newStatus = 'RECEIVED';
@@ -213,6 +217,22 @@ export class ChequeDetailComponent {
   });
 
   // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
+  // ลบเช็คที่บันทึกผิด ถามยืนยันก่อน เพราะลบแล้วกู้คืนไม่ได้
+  deleteCheque(c: ChequeDetail) {
+    if (this.busy()) return;
+    const msg = `ลบเช็คเลขที่ ${c.chequeNo} ยอด ${baht(c.amount)} หรือไม่\n`
+      + 'ยอดที่ตัดชำระใบแจ้งหนี้จะถูกคืนกลับ และไฟล์ scan เช็คจะถูกลบด้วย ลบแล้วกู้คืนไม่ได้';
+    if (!confirm(msg)) return;
+    this.busy.set(true);
+    this.api.deleteCheque(c.id).pipe(finalize(() => this.busy.set(false))).subscribe({
+      next: () => {
+        this.toast.success(`ลบเช็คเลขที่ ${c.chequeNo} แล้ว`);
+        this.router.navigate(['/cheques']);
+      },
+      error: (e) => this.toast.error(errorMessage(e)),
+    });
+  }
+
   constructor() {
     effect(() => {
       this.id();

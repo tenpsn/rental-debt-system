@@ -4,6 +4,9 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from '../config.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 
@@ -337,6 +340,49 @@ export default function chequeRoutes(db) {
             ...(depositedDate !== undefined ? { depositedDate } : {}),
             ...(clearedDate !== undefined ? { clearedDate } : {}),
           },
+        },
+      });
+      res.json({ ok: true });
+    }),
+  );
+
+  /** ลบเช็คที่บันทึกผิด ลบไม่ได้ถ้าเงินเข้าแล้ว ยอดที่ตัดชำระจะคืนกลับไปที่ใบแจ้งหนี้ */
+  router.delete(
+    '/:id',
+    authorize('ADMIN', 'MANAGER'),
+    asyncHandler(async (req, res) => {
+      const result = await db.tx(async (client) => {
+        const { rows } = await client.query('SELECT * FROM cheques WHERE id = $1 FOR UPDATE', [req.params.id]);
+        const cheque = rows[0];
+        if (!cheque) throw ApiError.notFound('ไม่พบเช็ค');
+        if (cheque.status === 'CLEARED') {
+          throw ApiError.conflict('เช็คนี้เงินเข้าแล้ว ลบไม่ได้ ถ้าบันทึกผิดให้เปลี่ยนสถานะกลับก่อนแล้วค่อยลบ');
+        }
+        const allocations = await client.query(
+          `SELECT a.amount, i.invoice_no FROM cheque_allocations a JOIN invoices i ON i.id = a.invoice_id
+            WHERE a.cheque_id = $1 ORDER BY i.invoice_no`,
+          [cheque.id],
+        );
+        const files = await client.query(
+          `DELETE FROM attachments WHERE entity_type = 'CHEQUE' AND entity_id = $1 RETURNING stored_name, file_name`,
+          [cheque.id],
+        );
+        // ลบเช็คแล้ว รายการตัดชำระของเช็คนี้จะถูกลบตามไปด้วย
+        await client.query('DELETE FROM cheques WHERE id = $1', [cheque.id]);
+        return { cheque, allocations: allocations.rows, files: files.rows };
+      });
+      for (const f of result.files) fs.rmSync(path.join(config.uploadDir, f.stored_name), { force: true });
+
+      const c = result.cheque;
+      await audit(db, req, {
+        action: 'DELETE',
+        entityType: 'CHEQUE',
+        entityId: req.params.id,
+        payload: {
+          chequeNo: c.cheque_no, bankName: c.bank_name, amount: Number(c.amount), status: c.status,
+          receivedDate: c.received_date, hospitalId: c.hospital_id,
+          allocations: result.allocations.map((a) => ({ invoiceNo: a.invoice_no, amount: Number(a.amount) })),
+          files: result.files.map((f) => f.file_name),
         },
       });
       res.json({ ok: true });

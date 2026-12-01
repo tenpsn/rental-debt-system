@@ -8,7 +8,8 @@ import { audit } from '../lib/audit.js';
 import { INVITE_DAYS, newInviteToken, hashInviteToken, unusablePassword } from '../lib/invite.js';
 
 const hospitalSchema = z.object({
-  code: z.string().min(1, 'กรุณากรอกรหัสโรงพยาบาล'),
+  // รหัสลูกค้าไม่บังคับ เพราะ Access ไม่มีรหัสลูกค้า
+  code: z.string().trim().max(50).optional().nullable().transform((v) => (v === '' ? null : v)),
   name: z.string().min(1, 'กรุณากรอกชื่อโรงพยาบาล'),
   hospitalType: z.string().optional().nullable(),
   province: z.string().optional().nullable(),
@@ -18,6 +19,13 @@ const hospitalSchema = z.object({
   contactName: z.string().optional().nullable(),
   contactPhone: z.string().optional().nullable(),
   contactEmail: z.string().optional().nullable(),
+  isActive: z.boolean().optional(),
+});
+
+const categorySchema = z.object({
+  code: z.string().trim().min(1, 'กรุณากรอกรหัสหมวดหมู่').max(40),
+  name: z.string().trim().min(1, 'กรุณากรอกชื่อหมวดหมู่').max(200),
+  sortOrder: z.number().int().min(0).max(9999).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -143,6 +151,64 @@ export default function masterRoutes(db) {
       const { rowCount } = await db.query(`UPDATE hospitals SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
       if (!rowCount) throw ApiError.notFound('ไม่พบโรงพยาบาล');
       await audit(db, req, { action: 'UPDATE', entityType: 'HOSPITAL', entityId: req.params.id, payload: b });
+      res.json({ ok: true });
+    }),
+  );
+
+  // ---------- หมวดหมู่สินค้า ----------
+  router.get(
+    '/categories',
+    asyncHandler(async (_req, res) => {
+      const { rows } = await db.query(
+        `SELECT pc.*,
+                (SELECT count(*) FROM invoices i WHERE i.category_code = pc.code AND i.status <> 'CANCELLED')::int AS invoice_count
+           FROM product_categories pc ORDER BY pc.sort_order, pc.code`,
+      );
+      res.json(
+        rows.map((c) => ({
+          code: c.code, name: c.name, sortOrder: c.sort_order, isActive: c.is_active, invoiceCount: c.invoice_count,
+        })),
+      );
+    }),
+  );
+
+  router.post(
+    '/categories',
+    authorize('ADMIN', 'MANAGER'),
+    asyncHandler(async (req, res) => {
+      const b = parse(categorySchema, req.body);
+      const { rowCount } = await db.query(
+        `INSERT INTO product_categories (code, name, sort_order) VALUES ($1,$2,$3) ON CONFLICT (code) DO NOTHING`,
+        [b.code, b.name, b.sortOrder ?? 0],
+      );
+      if (!rowCount) throw ApiError.conflict('รหัสหมวดหมู่นี้มีอยู่แล้ว');
+      await audit(db, req, { action: 'CREATE', entityType: 'CATEGORY', entityId: b.code, payload: b });
+      res.status(201).json({ code: b.code });
+    }),
+  );
+
+  router.patch(
+    '/categories/:code',
+    authorize('ADMIN', 'MANAGER'),
+    asyncHandler(async (req, res) => {
+      const b = parse(categorySchema.partial(), req.body);
+      const map = { code: 'code', name: 'name', sortOrder: 'sort_order', isActive: 'is_active' };
+      const sets = [];
+      const params = [];
+      for (const [key, col] of Object.entries(map)) {
+        if (b[key] !== undefined) {
+          params.push(b[key]);
+          sets.push(`${col} = $${params.length}`);
+        }
+      }
+      if (!sets.length) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
+      params.push(req.params.code);
+      const { rowCount } = await db.query(
+        `UPDATE product_categories SET ${sets.join(', ')} WHERE code = $${params.length}`,
+        params,
+      );
+      if (!rowCount) throw ApiError.notFound('ไม่พบหมวดหมู่');
+      await audit(db, req, { action: 'UPDATE', entityType: 'CATEGORY', entityId: req.params.code, payload: b });
       res.json({ ok: true });
     }),
   );

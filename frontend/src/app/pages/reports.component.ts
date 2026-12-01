@@ -23,7 +23,7 @@ const LIST_LIMIT = 1000;
   template: `
     <div class="page-head">
       <div>
-        <h1>รายงาน</h1>
+        <h1>รายงานสรุปหนี้</h1>
         <p>สรุปภาพรวม แยกตามผู้แทน/โรงพยาบาล อายุหนี้ และรายการที่ยังไม่ได้ดำเนินการ</p>
       </div>
     </div>
@@ -82,7 +82,7 @@ const LIST_LIMIT = 1000;
                 <th class="num" style="color:var(--amber)">ค้างแจ้ง (งวด)</th>
                 <th class="num">มูลค่าคงเหลือ</th>
                 <th class="num">แจ้งหนี้รวม</th>
-                <th class="num">รับเช็คแล้ว</th>
+                <th class="num">รับชำระแล้ว</th>
                 <th class="num">ค้างรับ</th>
                 <th class="num">อัตราเก็บ</th>
               </tr>
@@ -91,11 +91,11 @@ const LIST_LIMIT = 1000;
               @for (g of groupPager.rows(); track g.id) {
                 <tr>
                   <td><b>{{ g.name }}</b><div class="small muted">{{ g.subLabel }}</div></td>
-                  <td class="num">{{ tab() === 'rep' ? g.hospitalCount + ' รพ.' : g.invoiceCount + ' ใบ' }}</td>
-                  <td class="num">{{ g.totalPeriods }}</td>
-                  <td class="num">{{ g.invoicedPeriods }}</td>
+                  <td class="num">{{ tab() === 'rep' ? (g.hospitalCount | number) + ' รพ.' : (g.invoiceCount | number) + ' ใบ' }}</td>
+                  <td class="num">{{ g.totalPeriods | number }}</td>
+                  <td class="num">{{ g.invoicedPeriods | number }}</td>
                   <td class="num" style="color:var(--amber)">
-                    {{ g.dueNotInvoicedPeriods }}
+                    {{ g.dueNotInvoicedPeriods | number }}
                     <div class="small muted">{{ compactBaht(g.dueNotInvoicedAmount) }}</div>
                   </td>
                   <td class="num">{{ compactBaht(g.remainingValue) }}</td>
@@ -122,7 +122,7 @@ const LIST_LIMIT = 1000;
             @for (a of aging(); track a.bucket) {
               <div style="margin-bottom:14px">
                 <div class="row between small">
-                  <span>{{ a.label }} <span class="muted">({{ a.count }} ใบ)</span></span>
+                  <span>{{ a.label }} <span class="muted">({{ a.count | number }} ใบ)</span></span>
                   <b>{{ baht(a.amount) }}</b>
                 </div>
                 <div class="progress"><span [style.width.%]="agingWidth(a)" [style.background]="bucketColor(a.bucket)"></span></div>
@@ -173,9 +173,9 @@ const LIST_LIMIT = 1000;
                   <td class="mono small">{{ d.contractNo }}</td>
                   <td>{{ d.hospitalName }}</td>
                   <td class="small">{{ d.repName }}</td>
-                  <td class="num">{{ d.invoiceCount }}</td>
-                  <td class="num" style="color:var(--green)">{{ d.deliveredCount }}</td>
-                  <td class="num" [style.color]="d.undeliveredCount ? 'var(--red)' : ''">{{ d.undeliveredCount }}</td>
+                  <td class="num">{{ d.invoiceCount | number }}</td>
+                  <td class="num" style="color:var(--green)">{{ d.deliveredCount | number }}</td>
+                  <td class="num" [style.color]="d.undeliveredCount ? 'var(--red)' : ''">{{ d.undeliveredCount | number }}</td>
                   <td><a class="btn sm" [routerLink]="['/contracts', d.contractId]">ดูสัญญา</a></td>
                 </tr>
               } @empty {
@@ -358,7 +358,7 @@ export class ReportsComponent {
     const rows = this.groups();
     if (!rows.length) return;
     const isRep = this.tab() === 'rep';
-    const header = ['ชื่อ', 'รายละเอียด', isRep ? 'จำนวน รพ.' : 'ใบแจ้งหนี้', 'งวดทั้งหมด', 'แจ้งแล้ว', 'ค้างแจ้ง(งวด)', 'มูลค่าคงเหลือ', 'แจ้งหนี้รวม', 'รับเช็คแล้ว', 'ค้างรับ', 'อัตราเก็บ(%)'];
+    const header = ['ชื่อ', 'รายละเอียด', isRep ? 'จำนวน รพ.' : 'ใบแจ้งหนี้', 'งวดทั้งหมด', 'แจ้งแล้ว', 'ค้างแจ้ง(งวด)', 'มูลค่าคงเหลือ', 'แจ้งหนี้รวม', 'รับชำระแล้ว', 'ค้างรับ', 'อัตราเก็บ(%)'];
     const body = rows.map((g) => [
       g.name, g.subLabel, isRep ? g.hospitalCount : g.invoiceCount, g.totalPeriods, g.invoicedPeriods, g.dueNotInvoicedPeriods,
       g.remainingValue, g.invoiceAmount, g.chequeAmount, g.awaitingAmount, g.collectionRate,

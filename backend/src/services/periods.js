@@ -96,6 +96,11 @@ export function buildPeriods({
 
 /** แทนที่งวดทั้งหมดของสัญญา (ใช้เมื่อแก้ไขช่วงสัญญา/รอบจ่าย) */
 export async function regeneratePeriods(client, contract) {
+  // สัญญาที่ไม่มีวันเริ่มหรือวันสิ้นสุด สร้างงวดไม่ได้ ไม่มีงวด
+  if (!contract.start_date || !contract.end_date) {
+    await client.query('DELETE FROM contract_periods WHERE contract_id = $1', [contract.id]);
+    return 0;
+  }
   const periods = buildPeriods({
     startDate: contract.start_date,
     endDate: contract.end_date,

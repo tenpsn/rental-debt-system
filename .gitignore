@@ -6,5 +6,10 @@ logs/
 *.log
 .DS_Store
 coverage/
+tools/
+# ไฟล์สำรองฐานข้อมูลมีข้อมูลลูกค้าจริง ห้ามเก็บใน git
+backups/
+*.dump
 
-test-files/
+# ข้อมูลจริงของระบบที่รันใน Docker ฐานข้อมูล ไฟล์แนบ และ log
+data/

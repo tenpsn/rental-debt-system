@@ -27,6 +27,13 @@ export const editorGuard: CanActivateFn = () => {
   return auth.canEdit() ? true : router.createUrlTree(['/contracts']);
 };
 
+// หน้าบันทึกใบแจ้งหนี้ เปิดได้เฉพาะคนที่มีสิทธิ์ออกใบแจ้งหนี้
+export const invoiceGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  return auth.canInvoice() ? true : router.createUrlTree(['/invoices']);
+};
+
 // หน้าบันทึกการใช้งาน เปิดได้ทั้งผู้ดูแลระบบและผู้จัดการ
 export const auditGuard: CanActivateFn = () => {
   const auth = inject(AuthService);

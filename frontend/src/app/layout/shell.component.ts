@@ -37,9 +37,11 @@ const SESSION_CHECK_MS = 60_000;
           <a routerLink="/cheques" routerLinkActive="active"><span class="ic">◈</span> เช็ค / รับชำระ</a>
 
           <div class="nav-label">วิเคราะห์</div>
-          <a routerLink="/reports" routerLinkActive="active"><span class="ic">◫</span> รายงาน</a>
+          <a routerLink="/reports" routerLinkActive="active"><span class="ic">◫</span> รายงานสรุปหนี้</a>
+          <a routerLink="/invoice-report" routerLinkActive="active"><span class="ic">▤</span> รายงานใบแจ้งหนี้</a>
           <a routerLink="/payment-chart" routerLinkActive="active"><span class="ic">▥</span> กราฟการจ่ายเงิน</a>
           <a routerLink="/hospitals" routerLinkActive="active"><span class="ic">⌂</span> โรงพยาบาล</a>
+          <a routerLink="/categories" routerLinkActive="active"><span class="ic">◇</span> หมวดหมู่สินค้า</a>
 
           @if (auth.canViewAudit()) {
             <div class="nav-label">ผู้ดูแลระบบ</div>

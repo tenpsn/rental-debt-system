@@ -1,8 +1,9 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { tap } from 'rxjs';
+import { NextNumber } from './invoice-number';
 import {
-  AuditLog, Cheque, ChequeDetail, Contract, ContractDetail, DeliveryCoverageRow,
+  AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
   GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, UninvoicedPeriod,
   UnpaidInvoice, User,
   PaymentTimeliness,
@@ -60,6 +61,16 @@ export class ApiService {
     return this.http.post<{ ok: boolean; token: string }>('/api/auth/change-password', body);
   }
 
+  categories() {
+    return this.http.get<Category[]>('/api/master/categories');
+  }
+  createCategory(body: unknown) {
+    return this.http.post<{ code: string }>('/api/master/categories', body);
+  }
+  updateCategory(code: string, body: unknown) {
+    return this.http.patch(`/api/master/categories/${encodeURIComponent(code)}`, body);
+  }
+
   // ---------- contracts ----------
   contracts(params?: Params) {
     return this.http.get<Contract[]>('/api/contracts', { params: toParams(params) });
@@ -97,11 +108,33 @@ export class ApiService {
   invoices(params?: Params) {
     return this.http.get<Invoice[]>('/api/invoices', { params: toParams(params) });
   }
+  // ใบแจ้งหนี้ทีละหน้า พร้อมจำนวนทั้งหมดตามตัวกรอง
+  invoicePage(params: Params) {
+    return this.http.get<{ rows: Invoice[]; total: number; page: number; pageSize: number }>('/api/invoices', { params: toParams(params) });
+  }
   invoice(id: string) {
     return this.http.get<InvoiceDetail>(`/api/invoices/${id}`);
   }
   createInvoice(body: unknown) {
     return this.http.post<{ id: string; invoiceNo: string; totalAmount: number }>('/api/invoices', body);
+  }
+  nextInvoiceNumbers(dates: string[]) {
+    return this.http.get<NextNumber[]>('/api/invoices/next-numbers', { params: toParams({ dates: dates.join(',') }) });
+  }
+  createInvoicesBulk(rows: unknown[]) {
+    return this.http.post<{ id: string; invoiceNo: string; totalAmount: number }[]>('/api/invoices/bulk', { rows });
+  }
+  updateInvoice(id: string, body: unknown) {
+    return this.http.patch<{ ok: boolean }>(`/api/invoices/${id}`, body);
+  }
+  addPayment(invoiceId: string, body: unknown) {
+    return this.http.post<{ id: string }>(`/api/invoices/${invoiceId}/payments`, body);
+  }
+  payments(params?: Params) {
+    return this.http.get<PaymentListRow[]>('/api/invoices/payments', { params: toParams(params) });
+  }
+  deletePayment(invoiceId: string, paymentId: string) {
+    return this.http.delete<{ ok: boolean }>(`/api/invoices/${invoiceId}/payments/${paymentId}`);
   }
   cancelInvoice(id: string) {
     return this.http.post(`/api/invoices/${id}/cancel`, {});
@@ -119,6 +152,9 @@ export class ApiService {
   }
   createCheque(body: unknown) {
     return this.http.post<{ id: string }>('/api/cheques', body);
+  }
+  deleteCheque(id: string) {
+    return this.http.delete<{ ok: boolean }>(`/api/cheques/${id}`);
   }
   updateCheque(id: string, body: unknown) {
     return this.http.patch(`/api/cheques/${id}`, body);
@@ -176,6 +212,9 @@ export class ApiService {
   }
   unpaidInvoices(params?: Params) {
     return this.http.get<UnpaidInvoice[]>('/api/reports/unpaid-invoices', { params: toParams(params) });
+  }
+  invoiceLedger(params?: Params) {
+    return this.http.get<LedgerRow[]>('/api/reports/invoice-ledger', { params: toParams(params) });
   }
   deliveryCoverage(params?: Params) {
     return this.http.get<DeliveryCoverageRow[]>('/api/reports/delivery-coverage', { params: toParams(params) });
