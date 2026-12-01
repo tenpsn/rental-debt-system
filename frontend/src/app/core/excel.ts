@@ -1,7 +1,9 @@
 import type { Workbook, Worksheet } from 'exceljs';
 
 // ฟอนต์มาตรฐานของไฟล์ Excel ทุกไฟล์ในระบบ
-export const EXCEL_FONT = { name: 'TH Sarabun New', size: 14 };
+// ใช้ Tahoma เพราะมีในทุกเครื่อง Windows และตัวเลขอ่านชัด
+export const EXCEL_FONT = { name: 'Tahoma', size: 11 };
+export const EXCEL_TITLE_FONT = { ...EXCEL_FONT, size: 14, bold: true };
 export const EXCEL_DATE = 'dd/mm/yyyy';
 export const EXCEL_MONEY = '#,##0.00';
 export const EXCEL_COUNT = '#,##0';
@@ -32,7 +34,7 @@ export function addSheetHeader(sheet: Worksheet, title: string, subtitle: string
   const last = labels.length;
   sheet.mergeCells(1, 1, 1, last);
   sheet.getCell(1, 1).value = title;
-  sheet.getCell(1, 1).font = { ...EXCEL_FONT, size: 18, bold: true };
+  sheet.getCell(1, 1).font = EXCEL_TITLE_FONT;
   sheet.mergeCells(2, 1, 2, last);
   sheet.getCell(2, 1).value = subtitle;
   sheet.getCell(2, 1).font = EXCEL_FONT;
@@ -90,10 +92,10 @@ export function autoFitColumns(sheet: Worksheet, fromRow = 4) {
       widest.set(col, Math.max(widest.get(col) ?? 0, shownLength(value, cell.numFmt)));
     });
   });
-  // ขนาดฟอนต์ 14 ใหญ่กว่าฟอนต์ปกติของ Excel จึงคูณเผื่อไว้
+  // Tahoma กว้างกว่าฟอนต์ปกติของ Excel เล็กน้อย จึงคูณเผื่อไว้
   for (const [col, length] of widest) {
     const chars = length + (hasFormula.has(col) ? 3 : 0);
-    const width = Math.min(Math.max(Math.ceil(chars * 1.3) + 2, 8), MAX_WIDTH);
+    const width = Math.min(Math.max(Math.ceil(chars * 1.15) + 2, 8), MAX_WIDTH);
     sheet.getColumn(col).width = width;
     if (width === MAX_WIDTH) {
       sheet.getColumn(col).eachCell((cell, rowNumber) => {

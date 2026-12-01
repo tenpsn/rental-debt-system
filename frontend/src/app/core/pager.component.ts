@@ -23,6 +23,8 @@ export class Pager<T> implements PagerLike {
   });
   readonly firstIndex = computed(() => (this.total() ? (this.currentPage() - 1) * this.pageSize + 1 : 0));
   readonly lastIndex = computed(() => Math.min(this.currentPage() * this.pageSize, this.total()));
+  // ทุกแถวไม่แบ่งหน้า ใช้ตอนสั่งพิมพ์
+  readonly allRows = computed(() => this.source());
 
   constructor(private source: Signal<T[]>, readonly pageSize = 10) {}
 

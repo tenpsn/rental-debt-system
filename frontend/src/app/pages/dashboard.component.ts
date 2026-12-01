@@ -158,9 +158,13 @@ import { MonthInputComponent } from '../core/month-input.component';
             <div class="bar-chart">
               @for (a of ov.aging; track a.bucket) {
                 <div class="col">
-                  <div class="val">{{ compactBaht(a.amount) }}</div>
-                  <div class="bar" [style.height.%]="barHeight(a.amount)"
-                       [style.background]="bucketColor(a.bucket)"></div>
+                  <div class="bar-area">
+                    <div class="val" [style.bottom]="valBottom(a.amount)">{{ compactBaht(a.amount) }}</div>
+                    @if (a.amount > 0) {
+                      <div class="bar" [style.height]="barHeight(a.amount)"
+                           [style.background]="bucketColor(a.bucket)"></div>
+                    }
+                  </div>
                   <div class="cap">{{ a.label }}<br /><b>{{ a.count | number }} ใบ</b></div>
                 </div>
               }
@@ -348,8 +352,21 @@ export class DashboardComponent {
     });
   }
 
-  barHeight(amount: number): number {
-    return Math.max(3, Math.round((amount / this.maxAging()) * 100));
+  // ความสูงแท่งเทียบกับแท่งที่ยอดมากที่สุด หักที่ของตัวเลขบนหัวแท่งออกก่อน
+  // แท่งสูงสุดจะเต็มพื้นที่พอดี แท่งอื่นสูงตามสัดส่วนจริง
+  barHeight(amount: number): string {
+    return `calc((100% - 24px) * ${this.barRatio(amount)})`;
+  }
+
+  // ตัวเลขยอดเงินวางไว้เหนือหัวแท่งพอดี
+  valBottom(amount: number): string {
+    return `calc((100% - 24px) * ${this.barRatio(amount)} + 4px)`;
+  }
+
+  // ช่วงที่มียอดแต่น้อยมากให้สูงอย่างน้อย 3 เปอร์เซ็นต์ ช่วงที่ไม่มียอดไม่แสดงแท่ง
+  private barRatio(amount: number): string {
+    if (amount <= 0) return '0';
+    return Math.max(0.03, amount / this.maxAging()).toFixed(4);
   }
 
   // แปลงเดือนที่เลือกเป็นช่วงวันที่ ตั้งแต่วันแรกถึงวันสุดท้ายของเดือน

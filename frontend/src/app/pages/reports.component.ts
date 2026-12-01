@@ -26,19 +26,27 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
   imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent],
   template: `
     <ng-template #excelButton>
-      <button class="btn sm" (click)="exportExcel()" [disabled]="!canExport() || exporting()">
-        {{ exporting() ? 'กำลังสร้างไฟล์…' : 'ดาวน์โหลด Excel' }}
-      </button>
+      <span class="row no-print" style="gap:8px">
+        <button class="btn sm" (click)="exportExcel()" [disabled]="!canExport() || exporting()">
+          {{ exporting() ? 'กำลังสร้างไฟล์…' : 'ดาวน์โหลด Excel' }}
+        </button>
+        <button class="btn sm primary" (click)="print()" [disabled]="!canExport()">พิมพ์</button>
+      </span>
     </ng-template>
 
-    <div class="page-head">
+    <div class="print-head">
+      <h2>รายงานสรุปหนี้ · {{ tabTitle() }}</h2>
+      <div>{{ reportLabel() }} · พิมพ์ {{ thaiDate(today) }}</div>
+    </div>
+
+    <div class="page-head no-print">
       <div>
         <h1>รายงานสรุปหนี้</h1>
         <p>สรุปภาพรวม แยกตามผู้แทน/โรงพยาบาล อายุหนี้ และรายการที่ยังไม่ได้ดำเนินการ</p>
       </div>
     </div>
 
-    <div class="card" style="margin-bottom:14px">
+    <div class="card no-print" style="margin-bottom:14px">
       <div class="card-body">
         <div class="filters">
           <div class="field" style="flex:0 0 170px">
@@ -102,7 +110,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
               </tr>
             </thead>
             <tbody>
-              @for (g of groupPager.rows(); track g.id) {
+              @for (g of shown(groupPager); track g.id) {
                 <tr>
                   <td><b>{{ g.name }}</b><div class="small muted">{{ g.subLabel }}</div></td>
                   <td class="num">{{ tab() === 'rep' ? (g.hospitalCount | number) + ' รพ.' : (g.invoiceCount | number) + ' ใบ' }}</td>
@@ -124,7 +132,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
             </tbody>
           </table>
         </div>
-        <app-pager [pager]="groupPager" />
+        <app-pager class="no-print" [pager]="groupPager" />
       </div>
     }
 
@@ -153,7 +161,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
             <table>
               <thead><tr><th>เลขที่</th><th>โรงพยาบาล</th><th>วันที่ออก</th><th class="num">คงค้าง</th><th class="num">อายุ (เดือน)</th></tr></thead>
               <tbody>
-                @for (u of agingPager.rows(); track u.id) {
+                @for (u of shown(agingPager); track u.id) {
                   <tr class="clickable" [routerLink]="['/invoices', u.id]">
                     <td class="mono small">{{ u.invoiceNo }}</td>
                     <td class="small">{{ u.hospitalName }}</td>
@@ -170,7 +178,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
               </tbody>
             </table>
           </div>
-          <app-pager [pager]="agingPager" />
+          <app-pager class="no-print" [pager]="agingPager" />
         </div>
       </div>
     }
@@ -188,7 +196,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
           <table>
             <thead><tr><th>สัญญา</th><th>โรงพยาบาล</th><th>ผู้แทน</th><th class="num">ใบแจ้งหนี้</th><th class="num">ส่งแล้ว</th><th class="num">ยังไม่ส่ง</th><th></th></tr></thead>
             <tbody>
-              @for (d of deliveryPager.rows(); track d.contractId) {
+              @for (d of shown(deliveryPager); track d.contractId) {
                 <tr>
                   <td class="mono small">{{ d.contractNo }}</td>
                   <td>{{ d.hospitalName }}</td>
@@ -204,7 +212,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
             </tbody>
           </table>
         </div>
-        <app-pager [pager]="deliveryPager" />
+        <app-pager class="no-print" [pager]="deliveryPager" />
       </div>
     }
 
@@ -221,7 +229,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
           <table>
             <thead><tr><th>สัญญา</th><th>โรงพยาบาล</th><th class="num">งวด</th><th>ช่วงงวด</th><th class="num">มูลค่าโดยประมาณ</th><th class="num">เลยกำหนดวางบิล (วัน)</th><th>ผู้แทน</th><th></th></tr></thead>
             <tbody>
-              @for (p of uninvoicedPager.rows(); track p.id) {
+              @for (p of shown(uninvoicedPager); track p.id) {
                 <tr>
                   <td class="mono small">{{ p.contractNo }}</td>
                   <td class="small">{{ p.hospitalName }}</td>
@@ -238,7 +246,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
             </tbody>
           </table>
         </div>
-        <app-pager [pager]="uninvoicedPager" />
+        <app-pager class="no-print" [pager]="uninvoicedPager" />
       </div>
     }
 
@@ -255,7 +263,7 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
           <table>
             <thead><tr><th>เลขที่</th><th>โรงพยาบาล</th><th>ผู้แทน</th><th>วันที่ออก</th><th>ครบกำหนด</th><th class="num">ยอดรวม</th><th class="num">คงค้าง</th><th>การส่ง</th></tr></thead>
             <tbody>
-              @for (u of unpaidPager.rows(); track u.id) {
+              @for (u of shown(unpaidPager); track u.id) {
                 <tr class="clickable" [routerLink]="['/invoices', u.id]">
                   <td class="mono small">{{ u.invoiceNo }}</td>
                   <td class="small">{{ u.hospitalName }}</td>
@@ -272,12 +280,31 @@ const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', '�
             </tbody>
           </table>
         </div>
-        <app-pager [pager]="unpaidPager" />
+        <app-pager class="no-print" [pager]="unpaidPager" />
       </div>
     }
   `,
   styles: `
     .age-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+    .print-head { display: none; }
+
+    /* พิมพ์เป็นกระดาษ A4 แนวนอน ขอบแคบ ใช้เฉพาะหน้านี้ */
+    @page { size: A4 landscape; margin: 5mm; }
+
+    /* ตอนพิมพ์แสดงหัวรายงาน ตัวอักษร 8 pt และแถวเตี้ยลง */
+    @media print {
+      .print-head { display: block; margin-bottom: 8px; font-size: 9pt; color: #444; }
+      .print-head h2 { margin: 0 0 2px; font-size: 13pt; color: #000; }
+      .card-head { padding: 4px 0; }
+      .card-head h2 { font-size: 10pt; }
+      .card-body { padding: 6px 0; }
+      table { font-size: 8pt; }
+      thead th { padding: 4px 5px; font-size: 7.5pt; letter-spacing: 0; white-space: normal; }
+      tbody td, tfoot td { padding: 2px 5px; line-height: 1.3; overflow-wrap: anywhere; }
+      .small { font-size: 8pt; }
+      .grid { gap: 10px; }
+      td .btn { display: none; }
+    }
   `,
 })
 export class ReportsComponent {
@@ -442,12 +469,49 @@ export class ReportsComponent {
     return MONTH_BUCKETS[bucket as MonthBucket]?.color ?? '#8fa6c2';
   }
 
+  // ความยาวแถบเทียบกับช่วงที่ยอดมากที่สุด ช่วงที่มียอดแต่น้อยมากให้ยาวอย่างน้อย 3 เปอร์เซ็นต์
+  // จะได้ยังเห็นแถบ ช่วงที่ไม่มียอดเลยไม่ต้องแสดงแถบ
   agingWidth(a: AgingRow) {
+    if (a.amount <= 0) return 0;
     const max = Math.max(...this.aging().map((x) => x.amount), 1);
-    return (a.amount / max) * 100;
+    return Math.max(3, (a.amount / max) * 100);
   }
 
   readonly exporting = signal(false);
+  readonly printing = signal(false);
+  readonly today = todayIso();
+
+  // ตอนพิมพ์แสดงทุกแถว ปกติแสดงทีละหน้า
+  shown<T>(pager: Pager<T>): T[] {
+    return this.printing() ? pager.allRows() : pager.rows();
+  }
+
+  // แสดงทุกแถวก่อนพิมพ์ พิมพ์เสร็จแล้วกลับไปแบ่งหน้าเหมือนเดิม
+  print() {
+    this.printing.set(true);
+    setTimeout(() => {
+      window.print();
+      this.printing.set(false);
+    });
+  }
+
+  tabTitle() {
+    const titles: Record<Tab, string> = {
+      rep: 'สรุปตามผู้แทน', hospital: 'สรุปตามโรงพยาบาล', aging: 'อายุหนี้',
+      delivery: 'การส่งใบแจ้งหนี้', uninvoiced: 'ยังไม่แจ้งหนี้', unpaid: 'ยังไม่ได้รับเงิน',
+    };
+    return titles[this.tab()];
+  }
+
+  // ช่วงเดือน วันที่คิดยอดคงค้าง และตัวกรองภาคกับผู้แทนที่เลือกไว้ ใช้ทั้งไฟล์ Excel และหัวรายงานตอนพิมพ์
+  reportLabel() {
+    const parts = [this.rangeLabel(), `ยอดคงค้าง ณ ${thaiDate(this.asOf)}`];
+    const region = this.regions().find((r) => r.id === this.regionId);
+    const rep = this.reps().find((u) => u.id === this.repId);
+    if (region) parts.push(`ภาค: ${region.name}`);
+    if (rep) parts.push(`ผู้แทน: ${rep.fullName}`);
+    return parts.join(' · ');
+  }
 
   // แท็บนี้มีข้อมูลให้ดาวน์โหลดหรือยัง
   canExport(): boolean {
@@ -473,13 +537,7 @@ export class ReportsComponent {
     try {
       const book = await createWorkbook();
       const tab = this.tab();
-      // บอกตัวกรองภาคและผู้แทนที่เลือกไว้ต่อท้ายช่วงเดือน
-      const parts = [this.rangeLabel(), `ยอดคงค้าง ณ ${thaiDate(this.asOf)}`];
-      const region = this.regions().find((r) => r.id === this.regionId);
-      const rep = this.reps().find((u) => u.id === this.repId);
-      if (region) parts.push(`ภาค: ${region.name}`);
-      if (rep) parts.push(`ผู้แทน: ${rep.fullName}`);
-      const range = parts.join(' · ');
+      const range = this.reportLabel();
       if (tab === 'rep' || tab === 'hospital') this.addGroupSheet(book, range);
       else if (tab === 'aging') this.addAgingSheets(book, range);
       else if (tab === 'delivery') this.addDeliverySheet(book, range);

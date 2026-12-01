@@ -10,7 +10,7 @@ import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital, LedgerRow } from '../core/models';
 import { MonthInputComponent } from '../core/month-input.component';
 import { Pager, PagerComponent } from '../core/pager.component';
-import { EXCEL_FONT, autoFitColumns, createWorkbook, downloadWorkbook } from '../core/excel';
+import { EXCEL_FONT, EXCEL_TITLE_FONT, autoFitColumns, createWorkbook, downloadWorkbook } from '../core/excel';
 import { PAYMENT_STATE_LABEL, thaiDate, thaiDateShort, todayIso } from '../core/format';
 
 type Column = 'date' | 'no' | 'customer' | 'desc' | 'contract' | 'period' | 'amount' | 'vat' | 'total'
@@ -165,7 +165,7 @@ function addTotals(t: Totals, r: LedgerRow) {
         <table class="ledger">
           <thead>
             <tr>
-              @for (c of columns(); track c) { <th [class.num]="isMoney(c)">{{ label(c) }}</th> }
+              @for (c of columns(); track c) { <th [class.num]="isMoney(c)" [attr.data-col]="c">{{ label(c) }}</th> }
             </tr>
           </thead>
           <tbody>
@@ -175,8 +175,9 @@ function addTotals(t: Totals, r: LedgerRow) {
               <tr><td [attr.colspan]="columns().length" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr>
             } @else {
               @for (g of visibleGroups(); track g.key) {
-                @if (groupBy !== 'none') {
-                  <tr class="group-head"><td [attr.colspan]="columns().length">{{ g.label }}{{ g.continued ? ' (ต่อ)' : '' }}</td></tr>
+                <!-- แถวชื่อกลุ่มขึ้นเฉพาะตอนเริ่มกลุ่ม กลุ่มที่ต่อมาจากหน้าก่อนไม่ต้องขึ้นซ้ำ -->
+                @if (groupBy !== 'none' && !g.continued) {
+                  <tr class="group-head"><td [attr.colspan]="columns().length">{{ g.label }}</td></tr>
                 }
                 @for (r of g.rows; track r.id) {
                   <tr>
@@ -231,6 +232,29 @@ function addTotals(t: Totals, r: LedgerRow) {
     .ledger tr.group-head td { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
     .ledger tr.group-foot td { font-weight: 600; border-bottom: 2px solid var(--line); background: #fafcff; }
     .ledger tr.grand td { font-weight: 700; border-top: 2px solid var(--ink, #1f2d3d); padding-top: 10px; }
+
+    /* พิมพ์รายงานนี้เป็นกระดาษ A4 แนวนอนเสมอ ขอบกระดาษแคบ ใช้เฉพาะหน้านี้ */
+    @page { size: A4 landscape; margin: 5mm; }
+
+    /* ตอนพิมพ์ให้แถวเตี้ยลง ข้อมูลในตารางขนาด 8 pt */
+    /* ข้อความยาวตัดขึ้นบรรทัดใหม่ได้ ตารางจะไม่ล้นกระดาษ */
+    @media print {
+      .report-sheet .card-head { padding: 0 0 6px; border-bottom: none; }
+      .report-sheet h2 { font-size: 13pt; }
+      .ledger { font-size: 8pt; }
+      .ledger thead th { padding: 4px 5px; font-size: 7.5pt; letter-spacing: 0; white-space: normal; }
+      .ledger tbody td, .ledger tfoot td { padding: 2px 5px; line-height: 1.3; overflow-wrap: anywhere; }
+      .ledger .small { font-size: 8pt; }
+      /* คอลัมน์ข้อความยาวให้กว้างกว่าคอลัมน์ตัวเลข แถวจะได้ไม่สูงเกินไป */
+      .ledger th[data-col='customer'] { width: 15%; }
+      .ledger th[data-col='desc'] { width: 25%; }
+      .ledger th[data-col='contract'] { width: 12%; }
+      .ledger th[data-col='note'] { width: 9%; }
+      .ledger tr.group-head td { padding-top: 5px; padding-bottom: 3px; }
+      .ledger tr.grand td { padding-top: 5px; }
+      /* แถวรวมทั้งสิ้นพิมพ์ครั้งเดียวท้ายรายงาน ไม่ซ้ำทุกหน้าเหมือนหัวตาราง */
+      .ledger tfoot { display: table-row-group; }
+    }
   `],
 })
 export class InvoiceReportComponent {
@@ -470,7 +494,7 @@ export class InvoiceReportComponent {
 
       sheet.mergeCells(1, 1, 1, lastCol);
       sheet.getCell(1, 1).value = this.title();
-      sheet.getCell(1, 1).font = { ...font, size: 18, bold: true };
+      sheet.getCell(1, 1).font = EXCEL_TITLE_FONT;
       sheet.mergeCells(2, 1, 2, lastCol);
       sheet.getCell(2, 1).value = `${this.rangeLabel()} · ${this.rows().length} รายการ · พิมพ์ ${thaiDate(this.today)}`;
       sheet.getCell(2, 1).font = font;

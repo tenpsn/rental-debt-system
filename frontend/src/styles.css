@@ -327,11 +327,13 @@ select:focus { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; font-weight: 500; }
 
-.bar-chart { display: flex; align-items: flex-end; gap: 12px; height: 150px; padding-top: 8px; }
+.bar-chart { display: flex; align-items: flex-end; gap: 12px; height: 180px; padding-top: 8px; }
 .bar-chart .col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
-.bar-chart .bar { width: 100%; max-width: 54px; border-radius: 6px 6px 0 0; background: var(--brand); min-height: 3px; }
-.bar-chart .cap { font-size: 11px; color: var(--muted); text-align: center; line-height: 1.25; }
-.bar-chart .val { font-size: 11.5px; font-weight: 600; }
+/* พื้นที่ของแท่งไม่รวมชื่อช่วงด้านล่าง ความสูงแท่งจะได้เทียบกันได้ตรง */
+.bar-chart .bar-area { flex: 1; min-height: 0; width: 100%; position: relative; }
+.bar-chart .bar { position: absolute; bottom: 0; left: 0; right: 0; margin: 0 auto; width: 100%; max-width: 54px; border-radius: 6px 6px 0 0; background: var(--brand); min-height: 3px; }
+.bar-chart .cap { flex: none; font-size: 11px; color: var(--muted); text-align: center; line-height: 1.25; }
+.bar-chart .val { position: absolute; left: 0; right: 0; height: 18px; line-height: 18px; text-align: center; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 
 /* ---------- additions: timeline, files, misc ---------- */
 .tl-item { position: relative; padding-bottom: 16px; }
@@ -404,7 +406,8 @@ select:focus { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .nav-backdrop { display: none; }
 
 /* แท็บเล็ตและมือถือ เมนูด้านข้างซ่อนไว้ กดปุ่มแล้วเลื่อนออกมา */
-@media (max-width: 1023px) {
+/* ใช้เฉพาะบนจอ ตอนพิมพ์ไม่ใช้ ตารางจะได้ตัดบรรทัดให้พอดีกระดาษ */
+@media screen and (max-width: 1023px) {
   .nav-toggle { display: inline-grid; place-items: center; }
   .sidebar {
     position: fixed; left: 0; top: 0; bottom: 0; z-index: 90;
