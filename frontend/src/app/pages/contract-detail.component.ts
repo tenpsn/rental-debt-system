@@ -55,7 +55,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
           <div class="bar"></div>
           <div class="label">มูลค่าคงเหลือในสัญญา</div>
           <div class="value">{{ compactBaht(c.remainingValue) }}</div>
-          <div class="meta">ยังไม่ออกใบแจ้งหนี้ · ไม่รวม VAT</div>
+          <div class="meta">รวม VAT {{ c.vatRate }}% {{ baht(withVat(c.remainingValue, c.vatRate)) }}</div>
         </div>
         <div class="kpi green">
           <div class="bar"></div>
@@ -126,7 +126,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
             <div class="divider"></div>
             <div class="small muted">
               งวดที่เริ่มแล้วแต่ยังไม่แจ้งหนี้ {{ dueUninvoiced().length | number }} งวด ·
-              มูลค่ารวม {{ baht(dueUninvoicedValue()) }}
+              มูลค่ารวม {{ baht(dueUninvoicedValue()) }} ก่อน VAT · รวม VAT {{ baht(withVat(dueUninvoicedValue(), c.vatRate)) }}
             </div>
           </div>
         </div>
@@ -164,7 +164,10 @@ import { Pager, PagerComponent } from '../core/pager.component';
                     }
                   </td>
                   <td class="num">
-                    @if (p.expectedAmount !== null) { {{ baht(p.expectedAmount) }} }
+                    @if (p.expectedAmount !== null) {
+                      {{ baht(p.expectedAmount) }}
+                      <div class="small muted">รวม VAT {{ baht(withVat(p.expectedAmount, c.vatRate)) }}</div>
+                    }
                     @else { <span class="muted small">ตามการใช้จริง</span> }
                   </td>
                   <td>
@@ -332,6 +335,11 @@ export class ContractDetailComponent {
   // จำนวนที่ใช้ของสัญญาแบบจ่ายตามใช้ เป็น signal ยอดเงินถึงจะคำนวณใหม่ทุกครั้งที่พิมพ์
   readonly usageQty = signal(0);
   readonly Math = Math;
+  // ยอดรวม VAT ของสัญญา คิดจากยอดก่อน VAT กับอัตรา VAT ของสัญญา
+  withVat(amount: number | null | undefined, rate: number | null | undefined): number {
+    return Math.round((Number(amount) || 0) * (100 + (Number(rate) || 0))) / 100;
+  }
+
   renewForm = { startDate: '', endDate: '' };
   // เลขที่สัญญาใหม่ที่จะได้ แสดงให้ดูก่อนบันทึก
   readonly renewNo = signal('');

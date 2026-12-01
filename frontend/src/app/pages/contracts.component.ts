@@ -80,7 +80,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
               <th class="num">ค่าเช่า</th>
               <th style="width:170px">ความคืบหน้างวด</th>
               <th class="num">ค้างรับ</th>
-              <th class="num">มูลค่าคงเหลือ</th>
+              <th class="num">มูลค่าคงเหลือ (ก่อน VAT)</th>
               <th>ผู้แทน</th>
             </tr>
           </thead>
@@ -107,7 +107,8 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
                 </td>
                 <td class="num">
                   @if (c.pricingMode === 'FIXED') {
-                    {{ baht(c.periodAmount) }}<div class="small muted">/ งวด</div>
+                    {{ baht(c.periodAmount) }}<div class="small muted">/ งวด ก่อน VAT</div>
+                    <div class="small muted">รวม VAT {{ baht(withVat(c.periodAmount, c.vatRate)) }}</div>
                   } @else {
                     {{ baht(c.unitPrice) }}<div class="small muted">/ {{ c.unitName || 'หน่วย' }}</div>
                   }
@@ -120,7 +121,10 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
                   <div class="progress"><span [style.width.%]="c.totalPeriods ? (c.invoicedPeriods / c.totalPeriods) * 100 : 0"></span></div>
                 </td>
                 <td class="num" style="color:var(--amber)">{{ compactBaht(c.outstandingAmount) }}</td>
-                <td class="num">{{ compactBaht(c.remainingValue) }}</td>
+                <td class="num">
+                  {{ compactBaht(c.remainingValue) }}
+                  @if (c.remainingValue) { <div class="small muted">รวม VAT {{ compactBaht(withVat(c.remainingValue, c.vatRate)) }}</div> }
+                </td>
                 <td>{{ c.repName || '—' }}<div class="small muted">{{ c.regionName }}</div></td>
               </tr>
             } @empty {
@@ -166,6 +170,11 @@ export class ContractsComponent {
   readonly contractTypeTone = (t: string) => CONTRACT_TYPE_TONE[t] ?? '';
   readonly statusLabel = (s: string) => CONTRACT_STATUS_LABEL[s] ?? { text: s, tone: '' };
   readonly cycle = (c: string) => BILLING_CYCLE_LABEL[c] ?? c;
+
+  // ยอดรวม VAT ของสัญญา คิดจากยอดก่อน VAT กับอัตรา VAT ของสัญญา
+  withVat(amount: number | null | undefined, rate: number | null | undefined): number {
+    return Math.round((Number(amount) || 0) * (100 + (Number(rate) || 0))) / 100;
+  }
 
   private timer?: ReturnType<typeof setTimeout>;
   // ออกจากหน้านี้แล้วยกเลิกการค้นหาที่รออยู่
