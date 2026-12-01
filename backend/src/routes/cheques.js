@@ -303,6 +303,17 @@ export default function chequeRoutes(db) {
       if (depositedDate && depositedDate < before.rows[0].received_date) {
         throw ApiError.badRequest('วันที่นำฝากต้องไม่อยู่ก่อนวันที่รับเช็ค');
       }
+      // เช็คที่เงินเข้าแล้วและออกใบเสร็จไปแล้ว ห้ามย้อนสถานะ ต้องยกเลิกใบเสร็จก่อน
+      if (fromStatus === 'CLEARED' && b.status && b.status !== 'CLEARED') {
+        const rc = await db.query(
+          `SELECT r.receipt_no FROM cheque_allocations a
+             JOIN receipt_items ri ON ri.invoice_id = a.invoice_id AND ri.is_active
+             JOIN receipts r ON r.id = ri.receipt_id
+            WHERE a.cheque_id = $1 LIMIT 1`,
+          [req.params.id],
+        );
+        if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
+      }
       if (depositedDate !== undefined) { params.push(depositedDate); sets.push(`deposited_date = $${params.length}`); }
 
       // วันที่เงินเข้า ต้องระบุตอนเปลี่ยนเป็นเงินเข้าแล้ว ถ้าเปลี่ยนเป็นสถานะอื่นให้ล้างทิ้ง

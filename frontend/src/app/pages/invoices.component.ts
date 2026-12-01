@@ -1,8 +1,9 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
+import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { PagerComponent, ServerPager } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { errorMessage } from '../core/auth.interceptor';
@@ -13,7 +14,7 @@ import { DateInputComponent } from '../core/date-input.component';
 @Component({
   selector: 'app-invoices',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, SearchSelectComponent],
   template: `
     <div class="page-head">
       <div>
@@ -32,14 +33,11 @@ import { DateInputComponent } from '../core/date-input.component';
         <div class="filters filters-grid">
           <div class="field">
             <label>ค้นหา</label>
-            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="เลขที่ / ลูกค้า / รายละเอียดสินค้า" />
+            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="เลขที่ใบแจ้งหนี้ / PO / ใบเสร็จ / ลูกค้า / สินค้า" />
           </div>
           <div class="field">
             <label>โรงพยาบาล</label>
-            <select [(ngModel)]="hospitalId" (ngModelChange)="load()">
-              <option [ngValue]="null">ทั้งหมด</option>
-              @for (h of hospitals(); track h.id) { <option [ngValue]="h.id">{{ h.name }}</option> }
-            </select>
+            <app-search-select [(ngModel)]="hospitalId" (ngModelChange)="load()" [options]="hospitalOptions()" emptyLabel="ทั้งหมด" />
           </div>
           @if (!auth.isRep()) {
           <div class="field">
@@ -153,6 +151,7 @@ export class InvoicesComponent {
   // นับรอบการขอข้อมูล ผลที่มาช้ากว่ารอบล่าสุดจะไม่ถูกใช้
   private requestNo = 0;
   readonly hospitals = signal<Hospital[]>([]);
+  readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly reps = signal<User[]>([]);
   readonly categories = signal<Category[]>([]);
   readonly loading = signal(true);

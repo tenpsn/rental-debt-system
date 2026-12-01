@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
+import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { AuthService } from '../core/auth.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital, LedgerRow } from '../core/models';
@@ -79,7 +80,7 @@ function addTotals(t: Totals, r: LedgerRow) {
 @Component({
   selector: 'app-invoice-report',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent, SearchSelectComponent],
   template: `
     <div class="page-head no-print">
       <div>
@@ -130,10 +131,7 @@ function addTotals(t: Totals, r: LedgerRow) {
           </div>
           <div class="field">
             <label>ลูกค้า</label>
-            <select [(ngModel)]="hospitalId" (ngModelChange)="load()">
-              <option [ngValue]="null">ทั้งหมด</option>
-              @for (h of hospitals(); track h.id) { <option [ngValue]="h.id">{{ h.name }}</option> }
-            </select>
+            <app-search-select [(ngModel)]="hospitalId" (ngModelChange)="load()" [options]="hospitalOptions()" emptyLabel="ทั้งหมด" />
           </div>
           <div class="field" style="flex:0 0 170px">
             <label>จัดกลุ่มตาม</label>
@@ -238,6 +236,7 @@ export class InvoiceReportComponent {
   readonly rows = signal<LedgerRow[]>([]);
   readonly categories = signal<Category[]>([]);
   readonly hospitals = signal<Hospital[]>([]);
+  readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly loading = signal(true);
   readonly loadError = signal('');
   readonly preset = signal<string>('ALL');

@@ -129,8 +129,15 @@ export const CHEQUE_DELIVERY_LABEL: Record<string, string> = {
 
 export const CONTRACT_TYPE_LABEL: Record<string, string> = {
   LEASE: 'สัญญาเช่า',
-  PURCHASE_ORDER: 'ใบสั่งจ้าง',
+  PURCHASE_ORDER: 'ใบสั่งซื้อ',
   SHORT_TERM: 'สัญญาระยะสั้น',
+  SALE: 'สัญญาขาย',
+};
+
+// แบบของใบเสร็จ
+export const RECEIPT_TYPE_LABEL: Record<string, { text: string; tone: string }> = {
+  RECEIPT: { text: 'ใบเสร็จรับเงิน', tone: 'blue' },
+  TAX_INVOICE: { text: 'ใบกำกับภาษี/ใบเสร็จรับเงิน', tone: 'violet' },
 };
 
 // สีของประเภทสัญญา ใช้แยกประเภทให้เห็นเร็วขึ้น
@@ -138,6 +145,7 @@ export const CONTRACT_TYPE_TONE: Record<string, string> = {
   LEASE: 'blue',
   PURCHASE_ORDER: 'violet',
   SHORT_TERM: 'amber',
+  SALE: 'green',
 };
 
 // สถานะการจัดส่งใบแจ้งหนี้

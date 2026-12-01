@@ -4,23 +4,24 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
+import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { Category, Hospital, InvoiceDetail, User } from '../core/models';
+import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
 import {
   CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL,
+  RECEIPT_TYPE_LABEL, CONTRACT_TYPE_LABEL,
   baht, baht4, fileIcon, fileSize, percent, thaiDate, thaiDateShort, thaiDateTime,
   todayIso,
 } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
-import { numberWarnings } from '../core/invoice-number';
 
 @Component({
   selector: 'app-invoice-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, SearchSelectComponent],
   template: `
     @if (inv(); as i) {
       <div class="page-head">
@@ -242,6 +243,39 @@ import { numberWarnings } from '../core/invoice-number';
               </table>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>ใบเสร็จ / ใบกำกับภาษี</h2>
+              @if (auth.canInvoice() && i.paymentState === 'PAID' && !activeReceipt(i)) {
+                <a class="btn sm primary" routerLink="/receipts" [queryParams]="{ new: 1, hospital: i.hospitalId, invoice: i.id }">+ ออกใบเสร็จ</a>
+              }
+            </div>
+            <div class="card-body" style="padding:0">
+              <table>
+                <tbody>
+                  @for (r of i.receipts; track r.id) {
+                    <tr class="clickable" [routerLink]="['/receipts', r.id]">
+                      <td>
+                        <b class="mono">{{ r.receiptNo }}</b>
+                        <div class="small muted">{{ receiptTypeLabel(r.receiptType) }}</div>
+                      </td>
+                      <td class="small">{{ thaiDateShort(r.issueDate) }}</td>
+                      <td class="num">{{ baht(r.totalAmount) }}</td>
+                      <td>
+                        @if (r.status === 'CANCELLED') { <span class="chip red">ยกเลิกแล้ว</span> }
+                        @else { <span class="chip green">ใช้งาน</span> }
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr><td colspan="4" class="empty small">
+                      {{ i.paymentState === 'PAID' ? 'ชำระครบแล้ว ยังไม่ได้ออกใบเสร็จ' : 'ออกใบเสร็จได้เมื่อชำระครบ' }}
+                    </td></tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -294,15 +328,35 @@ import { numberWarnings } from '../core/invoice-number';
           <div class="modal-head"><h2>แก้ไขใบแจ้งหนี้</h2></div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <div class="grid grid-2">
-              <div class="field"><label>เลขที่ IV</label><input [(ngModel)]="edit.invoiceNo" /></div>
+              <div class="field"><label>เลขที่ IV</label><input [value]="i.invoiceNo" disabled title="ระบบรันเลขให้เอง แก้ไขไม่ได้" /></div>
               <div class="field"><label>วันที่</label><app-date-input [(ngModel)]="edit.issueDate" /></div>
             </div>
-            @if (!i.contractId) {
+            @if (!edit.contractId) {
               <div class="field">
                 <label>ชื่อลูกค้า</label>
-                <select [(ngModel)]="edit.hospitalId" [disabled]="i.chequeReceivedAmount > 0">
-                  @for (h of hospitals(); track h.id) { <option [value]="h.id">{{ h.name }}</option> }
+                <app-search-select [(ngModel)]="edit.hospitalId" (ngModelChange)="loadLinkContracts()" [disabled]="i.chequeReceivedAmount > 0"
+                                   [options]="hospitalOptions()" [allowEmpty]="false" />
+              </div>
+            }
+            <div class="grid grid-2">
+              <div class="field">
+                <label>PO / สัญญา</label>
+                <app-search-select [(ngModel)]="edit.contractId" (ngModelChange)="onLinkContractChange()"
+                                   [options]="contractOptions()" emptyLabel="ไม่มีสัญญา" />
+              </div>
+              <div class="field">
+                <label>งวด</label>
+                <select [(ngModel)]="edit.periodId" [disabled]="!edit.contractId">
+                  <option [ngValue]="null">ไม่ผูกงวด</option>
+                  @for (p of linkPeriods(); track p.id) {
+                    <option [ngValue]="p.id">งวด {{ p.periodNo }} · {{ thaiDateShort(p.periodStart) }} – {{ thaiDateShort(p.periodEnd) }}</option>
+                  }
                 </select>
+              </div>
+            </div>
+            @if (edit.contractId !== i.contractId) {
+              <div class="small muted" style="margin-top:-4px">
+                {{ edit.contractId ? 'ผูกกับสัญญาแล้วจะใช้เครดิตเทอมของสัญญา และคำนวณวันครบกำหนดใหม่' : 'ถอดออกจากสัญญาแล้วจะใช้เครดิตเทอมของใบนี้ ถ้าไม่ได้กรอกไว้ใช้ 30 วัน' }}
               </div>
             }
             <div class="field"><label>รายละเอียดสินค้า</label><input [(ngModel)]="edit.description" /></div>
@@ -494,6 +548,7 @@ export class InvoiceDetailComponent {
   readonly categories = signal<Category[]>([]);
   readonly users = signal<User[]>([]);
   readonly hospitals = signal<Hospital[]>([]);
+  readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly paymentMethod = (m: string | null) => (m ? PAYMENT_METHOD_LABEL[m] ?? m : 'ไม่ระบุ');
 
   // ยอดเช็คที่รับมาแล้วแต่เงินยังไม่เข้า ยังไม่นับเป็นยอดรับชำระ
@@ -515,7 +570,19 @@ export class InvoiceDetailComponent {
   edit = {
     invoiceNo: '', issueDate: '' as string | null, hospitalId: '', description: '', categoryCode: '', periodLabel: '',
     sellerId: null as string | null, totalAmount: 0, vatRate: 7, whtRate: 0, note: '',
+    contractId: null as string | null, periodId: null as string | null,
   };
+  // สัญญาของลูกค้าและงวดที่เลือกผูกได้ ในหน้าต่างแก้ไข
+  readonly linkContracts = signal<Contract[]>([]);
+  readonly linkPeriodList = signal<Period[]>([]);
+  readonly contractOptions = computed(() =>
+    this.linkContracts().map((c) => ({ value: c.id, label: c.contractNo, sub: c.title || CONTRACT_TYPE_LABEL[c.contractType] || null })),
+  );
+  // งวดที่ยังไม่มีใบแจ้งหนี้ รวมงวดที่ใบนี้ผูกอยู่แล้ว
+  readonly linkPeriods = computed(() => {
+    const id = this.inv()?.id;
+    return this.linkPeriodList().filter((p) => !p.invoiceId || p.invoiceId === id);
+  });
   payment = { paidOn: todayIso() as string | null, method: 'TRANSFER' as string | null, amount: 0, reference: '', note: '' };
   // ไฟล์สลิปที่เลือกไว้ในหน้าต่างรับชำระ อัปโหลดหลังบันทึกรับชำระสำเร็จ
   slipFile: File | null = null;
@@ -533,6 +600,9 @@ export class InvoiceDetailComponent {
   readonly chequeState = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
   readonly chequeTone = (s: string) => CHEQUE_STATUS_LABEL[s]?.tone ?? '';
   readonly deliveryStatus = (s: string) => DELIVERY_STATUS_LABEL[s] ?? null;
+  readonly receiptTypeLabel = (t: string) => RECEIPT_TYPE_LABEL[t]?.text ?? t;
+  // ใบเสร็จที่ยังไม่ยกเลิก ถ้ามีแล้วจะไม่ให้กดออกซ้ำ
+  readonly activeReceipt = (i: InvoiceDetail) => i.receipts.find((r) => r.status === 'ISSUED') ?? null;
 
   delivery = this.blankDelivery();
 
@@ -647,7 +717,7 @@ export class InvoiceDetailComponent {
 
   // เปิดหน้าต่างแก้ไข เติมค่าปัจจุบันของใบไว้ก่อน
   openEdit(i: InvoiceDetail) {
-    if (!i.contractId && !this.hospitals().length) this.api.hospitals().subscribe((h) => this.hospitals.set(h));
+    if (!this.hospitals().length) this.api.hospitals().subscribe((h) => this.hospitals.set(h));
     this.edit = {
       invoiceNo: i.invoiceNo,
       issueDate: i.issueDate,
@@ -660,8 +730,42 @@ export class InvoiceDetailComponent {
       vatRate: Number(i.vatRate ?? 7),
       whtRate: Number(i.whtRate || 0),
       note: i.note ?? '',
+      contractId: i.contractId,
+      periodId: i.periodId,
     };
+    this.linkContracts.set([]);
+    this.linkPeriodList.set([]);
+    this.loadLinkContracts();
+    if (i.contractId) this.loadLinkPeriods(i.contractId);
     this.editOpen.set(true);
+  }
+
+  // โหลดสัญญาของลูกค้าที่เลือก ใช้ผูกใบแจ้งหนี้ภายหลัง
+  loadLinkContracts() {
+    const hospitalId = this.edit.hospitalId;
+    if (!hospitalId) return this.linkContracts.set([]);
+    this.api.contracts({ hospital_id: hospitalId }).subscribe({
+      next: (rows) => {
+        if (hospitalId === this.edit.hospitalId) this.linkContracts.set(rows);
+      },
+      error: (err) => this.toast.error(errorMessage(err)),
+    });
+  }
+
+  private loadLinkPeriods(contractId: string) {
+    this.api.contract(contractId).subscribe({
+      next: (c) => {
+        if (contractId === this.edit.contractId) this.linkPeriodList.set(c.periods);
+      },
+      error: (err) => this.toast.error(errorMessage(err)),
+    });
+  }
+
+  // เปลี่ยนสัญญาแล้ว ล้างงวดเดิม และโหลดงวดของสัญญาใหม่
+  onLinkContractChange() {
+    this.edit.periodId = null;
+    this.linkPeriodList.set([]);
+    if (this.edit.contractId) this.loadLinkPeriods(this.edit.contractId);
   }
 
   // ส่งเฉพาะช่องที่เปลี่ยนจริง ยอดเงินที่ไม่ได้แก้จะไม่ถูกคำนวณใหม่
@@ -670,9 +774,10 @@ export class InvoiceDetailComponent {
     const e = this.edit;
     const body: Record<string, unknown> = {};
     const text = (v: string) => v.trim() || null;
-    if (e.invoiceNo.trim() !== i.invoiceNo) body['invoiceNo'] = e.invoiceNo.trim();
     if ((e.issueDate || null) !== (i.issueDate || null)) body['issueDate'] = e.issueDate || null;
-    if (!i.contractId && e.hospitalId !== i.hospitalId) body['hospitalId'] = e.hospitalId;
+    if (!e.contractId && e.hospitalId !== i.hospitalId) body['hospitalId'] = e.hospitalId;
+    if ((e.contractId || null) !== (i.contractId || null)) body['contractId'] = e.contractId || null;
+    if ((e.periodId || null) !== (i.periodId || null)) body['periodId'] = e.periodId || null;
     if (text(e.description) !== (i.description ?? null)) body['description'] = text(e.description);
     if ((e.categoryCode || null) !== (i.categoryCode ?? null)) body['categoryCode'] = e.categoryCode || null;
     if (text(e.periodLabel) !== (i.periodLabel ?? null)) body['periodLabel'] = text(e.periodLabel);
@@ -685,24 +790,6 @@ export class InvoiceDetailComponent {
     if (body['vatRate'] !== undefined && body['totalAmount'] === undefined) body['totalAmount'] = Number(e.totalAmount);
     if (!Object.keys(body).length) {
       this.editOpen.set(false);
-      return;
-    }
-    // เปลี่ยนเลขที่ ถ้าข้ามลำดับหรือไม่ตรงเดือน ให้ถามก่อนบันทึก
-    if (body['invoiceNo'] !== undefined) {
-      const issueDate = (body['issueDate'] as string) ?? i.issueDate;
-      this.busy.set(true);
-      this.api.nextInvoiceNumbers([issueDate]).subscribe({
-        next: (nexts) => {
-          this.busy.set(false);
-          const warnings = numberWarnings([{ label: 'เลขที่ใหม่', invoiceNo: e.invoiceNo, issueDate }], nexts);
-          if (warnings.length && !confirm(`${warnings.join('\n')}\n\nต้องการบันทึกต่อหรือไม่`)) return;
-          this.sendEdit(i, body);
-        },
-        error: (err) => {
-          this.busy.set(false);
-          this.toast.error(errorMessage(err));
-        },
-      });
       return;
     }
     this.sendEdit(i, body);

@@ -48,7 +48,7 @@ export interface Contract {
   repId: string | null;
   repName: string | null;
   regionName: string | null;
-  contractType: 'LEASE' | 'PURCHASE_ORDER' | 'SHORT_TERM';
+  contractType: 'LEASE' | 'PURCHASE_ORDER' | 'SHORT_TERM' | 'SALE';
   title: string | null;
   startDate: string;
   endDate: string;
@@ -238,6 +238,66 @@ export interface InvoiceDetail extends Invoice {
   cheques: { id: string; chequeNo: string; bankName: string; amount: number; allocatedAmount: number; receivedDate: string; status: string; receivedByName: string | null }[];
   attachments: Attachment[];
   payments: InvoicePayment[];
+  receipts: InvoiceReceiptRef[];
+}
+
+// ใบเสร็จที่ออกให้ใบแจ้งหนี้ แสดงในหน้ารายละเอียดใบแจ้งหนี้
+export interface InvoiceReceiptRef {
+  id: string;
+  receiptNo: string;
+  receiptType: ReceiptType;
+  issueDate: string;
+  totalAmount: number;
+  status: 'ISSUED' | 'CANCELLED';
+}
+
+export type ReceiptType = 'RECEIPT' | 'TAX_INVOICE';
+
+export interface Receipt {
+  id: string;
+  receiptNo: string;
+  receiptType: ReceiptType;
+  hospitalId: string;
+  hospitalName: string;
+  issueDate: string;
+  amount: number;
+  vatAmount: number;
+  totalAmount: number;
+  status: 'ISSUED' | 'CANCELLED';
+  note: string | null;
+  cancelReason: string | null;
+  cancelledAt: string | null;
+  cancelledByName: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  invoiceCount: number;
+  invoiceNos: string[];
+}
+
+export interface ReceiptDetail extends Receipt {
+  items: {
+    invoiceId: string;
+    invoiceNo: string;
+    issueDate: string | null;
+    description: string | null;
+    periodLabel: string | null;
+    amount: number;
+    vatAmount: number;
+    totalAmount: number;
+  }[];
+}
+
+// ใบแจ้งหนี้ที่ชำระครบแล้วและยังไม่มีใบเสร็จ
+export interface EligibleInvoice {
+  id: string;
+  invoiceNo: string;
+  issueDate: string | null;
+  description: string | null;
+  periodLabel: string | null;
+  amount: number;
+  vatAmount: number;
+  totalAmount: number;
+  lastPaidOn: string | null;
 }
 
 export interface Cheque {

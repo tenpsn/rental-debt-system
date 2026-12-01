@@ -1,19 +1,16 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
-import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
-import { ToastService } from '../core/toast.service';
-import { errorMessage } from '../core/auth.interceptor';
 import { Hospital, Region, User } from '../core/models';
-import { ModalDirective } from '../core/modal.directive';
+import { HospitalFormComponent } from '../core/hospital-form.component';
 
 @Component({
   selector: 'app-hospitals',
   standalone: true,
-  imports: [CommonModule, FormsModule, ModalDirective, PagerComponent],
+  imports: [CommonModule, FormsModule, PagerComponent, HospitalFormComponent],
   template: `
     <div class="page-head">
       <div>
@@ -88,54 +85,13 @@ import { ModalDirective } from '../core/modal.directive';
     </div>
 
     @if (formOpen()) {
-      <div class="modal-backdrop" appModal (dismiss)="formOpen.set(false)">
-        <div class="modal" (click)="$event.stopPropagation()">
-          <div class="modal-head"><h2>{{ editingId() ? 'แก้ไขโรงพยาบาล' : 'เพิ่มโรงพยาบาล' }}</h2></div>
-          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
-            <div class="grid grid-2">
-              <div class="field"><label>รหัส</label><input [(ngModel)]="form.code" placeholder="ไม่บังคับ เช่น H-001" /></div>
-              <div class="field"><label>ชื่อโรงพยาบาล *</label><input [(ngModel)]="form.name" /></div>
-            </div>
-            <div class="grid grid-3">
-              <div class="field"><label>ประเภท</label><input [(ngModel)]="form.hospitalType" placeholder="รพ.ศูนย์ / รพ.ทั่วไป" /></div>
-              <div class="field"><label>จังหวัด</label><input [(ngModel)]="form.province" /></div>
-              <div class="field">
-                <label>ภาค</label>
-                <select [(ngModel)]="form.regionId">
-                  <option [ngValue]="null">— ไม่ระบุ —</option>
-                  @for (r of regions(); track r.id) { <option [ngValue]="r.id">{{ r.name }}</option> }
-                </select>
-              </div>
-            </div>
-            <div class="field">
-              <label>ผู้แทนผู้รับผิดชอบ</label>
-              <select [(ngModel)]="form.repId">
-                <option [ngValue]="null">— ไม่ระบุ —</option>
-                @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-              </select>
-            </div>
-            <div class="grid grid-3">
-              <div class="field"><label>ผู้ประสานงาน</label><input [(ngModel)]="form.contactName" /></div>
-              <div class="field"><label>โทรศัพท์</label><input [(ngModel)]="form.contactPhone" /></div>
-              <div class="field"><label>อีเมล</label><input [(ngModel)]="form.contactEmail" /></div>
-            </div>
-            <div class="field"><label>ที่อยู่</label><textarea rows="2" [(ngModel)]="form.address"></textarea></div>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" (click)="formOpen.set(false)">ยกเลิก</button>
-            <button class="btn primary" (click)="save()" [disabled]="busy()">บันทึก</button>
-          </div>
-        </div>
-      </div>
+      <app-hospital-form [hospital]="editing()" (saved)="onSaved()" (closed)="formOpen.set(false)" />
     }
   `,
 })
 export class HospitalsComponent {
-  // กันกดปุ่มบันทึกซ้ำระหว่างรอผล
-  readonly busy = signal(false);
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
-  private toast = inject(ToastService);
 
   readonly hospitals = signal<Hospital[]>([]);
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
@@ -143,13 +99,11 @@ export class HospitalsComponent {
   readonly regions = signal<Region[]>([]);
   readonly reps = signal<User[]>([]);
   readonly formOpen = signal(false);
-  readonly editingId = signal<string | null>(null);
+  readonly editing = signal<Hospital | null>(null);
 
   search = '';
   regionId: number | null = null;
   repId: string | null = null;
-
-  form = this.blank();
 
   private timer?: ReturnType<typeof setTimeout>;
   // ออกจากหน้านี้แล้วยกเลิกการค้นหาที่รออยู่
@@ -159,21 +113,6 @@ export class HospitalsComponent {
     this.api.regions().subscribe((r) => this.regions.set(r));
     this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.load();
-  }
-
-  private blank() {
-    return {
-      code: '',
-      name: '',
-      hospitalType: '',
-      province: '',
-      regionId: null as number | null,
-      repId: null as string | null,
-      contactName: '',
-      contactPhone: '',
-      contactEmail: '',
-      address: '',
-    };
   }
 
   debouncedLoad() {
@@ -189,41 +128,17 @@ export class HospitalsComponent {
   }
 
   openCreate() {
-    this.form = this.blank();
-    this.editingId.set(null);
+    this.editing.set(null);
     this.formOpen.set(true);
   }
 
   openEdit(h: Hospital) {
-    this.form = {
-      code: h.code,
-      name: h.name,
-      hospitalType: h.hospitalType ?? '',
-      province: h.province ?? '',
-      regionId: h.regionId,
-      repId: h.repId,
-      contactName: h.contactName ?? '',
-      contactPhone: h.contactPhone ?? '',
-      contactEmail: h.contactEmail ?? '',
-      address: h.address ?? '',
-    };
-    this.editingId.set(h.id);
+    this.editing.set(h);
     this.formOpen.set(true);
   }
 
-  save() {
-    const id = this.editingId();
-    const body = { ...this.form };
-    const req = id ? this.api.updateHospital(id, body) : this.api.createHospital(body);
-    if (this.busy()) return;
-    this.busy.set(true);
-    req.pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('บันทึกข้อมูลแล้ว');
-        this.formOpen.set(false);
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
+  onSaved() {
+    this.formOpen.set(false);
+    this.load();
   }
 }

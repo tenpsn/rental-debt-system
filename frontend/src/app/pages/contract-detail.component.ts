@@ -77,7 +77,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
           <div class="card-body">
             <dl class="kv">
               <dt>ประเภท</dt><dd>{{ typeLabel(c.contractType) }}</dd>
-              <dt>ช่วงสัญญา</dt><dd>{{ thaiDate(c.startDate) }} – {{ thaiDate(c.endDate) }}</dd>
+              <dt>ช่วงสัญญา</dt><dd>{{ thaiDate(c.startDate) }} – {{ c.startDate && !c.endDate ? 'ไม่มีกำหนดสิ้นสุด' : thaiDate(c.endDate) }}</dd>
               <dt>รอบการจ่าย</dt><dd>{{ cycleLabel(c.billingCycle) }}</dd>
               <dt>{{ c.pricingMode === 'FIXED' ? 'ค่าเช่า/งวด' : 'ราคาต่อหน่วย' }}</dt>
               <dd>
@@ -92,7 +92,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
         </div>
 
         <div class="card">
-          <div class="card-head"><h2>เครื่องที่ให้เช่า</h2></div>
+          <div class="card-head"><h2>เครื่อง</h2></div>
           <div class="card-body" style="padding:0">
             <table>
               <thead><tr><th>รายการ</th><th>รุ่น / Serial</th><th class="num">จำนวน</th></tr></thead>
@@ -292,7 +292,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
         <div class="modal" (click)="$event.stopPropagation()">
           <div class="modal-head"><h2>ต่อสัญญาใหม่</h2></div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
-            <div class="field"><label>เลขที่สัญญาใหม่</label><input [(ngModel)]="renewForm.contractNo" /></div>
+            <div class="field"><label>เลขที่สัญญาใหม่</label><input [value]="renewNo() || 'กำลังโหลดเลข…'" disabled /></div>
             <div class="grid grid-2">
               <div class="field"><label>วันเริ่ม</label><app-date-input [(ngModel)]="renewForm.startDate" /></div>
               <div class="field"><label>วันสิ้นสุด</label><app-date-input [(ngModel)]="renewForm.endDate" /></div>
@@ -332,7 +332,9 @@ export class ContractDetailComponent {
   // จำนวนที่ใช้ของสัญญาแบบจ่ายตามใช้ เป็น signal ยอดเงินถึงจะคำนวณใหม่ทุกครั้งที่พิมพ์
   readonly usageQty = signal(0);
   readonly Math = Math;
-  renewForm = { contractNo: '', startDate: '', endDate: '' };
+  renewForm = { startDate: '', endDate: '' };
+  // เลขที่สัญญาใหม่ที่จะได้ แสดงให้ดูก่อนบันทึก
+  readonly renewNo = signal('');
 
   readonly baht = baht;
   readonly compactBaht = compactBaht;
@@ -391,7 +393,6 @@ export class ContractDetailComponent {
         if (id !== this.id()) return;
         this.contract.set(c);
         this.renewForm = {
-          contractNo: `${c.contractNo.replace(/\d{4}$/, (y) => String(Number(y) + 1))}`,
           ...renewalRange(c.endDate),
         };
       },
@@ -479,9 +480,10 @@ export class ContractDetailComponent {
     const c = this.contract();
     if (!c) return;
     this.renewForm = {
-      contractNo: `${c.contractNo}`.replace(/(\d{4})$/, (y) => String(Number(y) + 1)),
       ...renewalRange(c.endDate),
     };
+    this.renewNo.set('');
+    this.api.nextContractNumber().subscribe({ next: (r) => this.renewNo.set(r.next), error: () => {} });
     this.renewOpen.set(true);
   }
 
@@ -494,7 +496,7 @@ export class ContractDetailComponent {
     this.saving.set(true);
     this.api.renewContract(this.id(), this.renewForm).pipe(finalize(() => this.saving.set(false))).subscribe({
       next: (res) => {
-        this.toast.success('สร้างสัญญาต่อเนื่องแล้ว');
+        this.toast.success(`สร้างสัญญาต่อเนื่อง ${res.contractNo} แล้ว`);
         this.renewOpen.set(false);
         this.router.navigate(['/contracts', res.id]);
       },

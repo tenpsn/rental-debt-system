@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
+import { todayIso } from '../lib/dates.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
@@ -38,12 +39,13 @@ const createSchema = z.object({
 const updateSchema = z.object({
   note: z.string().optional().nullable(),
   usageQty: z.number().nonnegative().max(10_000_000).optional(),
-  invoiceNo: z.string().trim().min(1).max(60).optional(),
   issueDate: dateStr.optional().nullable(),
   contractName: z.string().max(500).optional().nullable(),
   sellerName: z.string().max(200).optional().nullable(),
   statusText: z.string().max(1000).optional().nullable(),
   whtFlag: z.boolean().optional(),
+  // เลขที่ใบแจ้งหนี้แก้ไม่ได้ รับไว้เพื่อแจ้งเตือนเมื่อมีคนส่งเลขใหม่มา
+  invoiceNo: z.string().optional(),
   hospitalId: z.string().uuid().optional(),
   description: z.string().max(2000).optional().nullable(),
   categoryCode: z.string().max(40).optional().nullable(),
@@ -54,6 +56,9 @@ const updateSchema = z.object({
   totalAmount: nonNegativeMoney.optional(),
   vatRate: z.number().min(0).max(100).optional(),
   whtRate: z.number().min(0).max(100).optional(),
+  // ผูกหรือย้ายไปสัญญาอื่นภายหลัง ส่ง null เพื่อถอดออกจากสัญญา
+  contractId: z.string().uuid().optional().nullable(),
+  periodId: z.string().uuid().optional().nullable(),
 });
 
 const paymentSchema = z.object({
@@ -247,9 +252,8 @@ async function createInvoice(client, b, userId) {
 
   const categoryCode = b.categoryCode || contract?.category_code || null;
   if (b.categoryCode) await assertActiveCategory(client, b.categoryCode);
-  // เลขอัตโนมัติออกตามเดือนของวันที่ ใบที่ไม่มีวันที่จึงต้องกรอกเลขเอง
-  if (!b.invoiceNo && !b.issueDate) throw ApiError.badRequest('ใบที่ไม่มีวันที่ต้องกรอกเลขที่ IV เอง');
-  const invoiceNo = b.invoiceNo || (await nextInvoiceNo(client, b.issueDate));
+  // ระบบรันเลขให้ทุกใบตามเดือนของวันที่ ใบที่ไม่มีวันที่ใช้เดือนของวันนี้
+  const invoiceNo = await nextInvoiceNo(client, b.issueDate || todayIso());
   const whtFlag = b.whtFlag ?? (b.whtRate ?? 0) > 0;
 
   // ยังไม่มีวันครบกำหนดจนกว่าโรงพยาบาลจะได้รับใบแจ้งหนี้
@@ -266,6 +270,42 @@ async function createInvoice(client, b, userId) {
      whtFlag, b.contractName ?? null, b.sellerName ?? null, b.statusText ?? null],
   );
   return ins.rows[0];
+}
+
+// ผูกใบแจ้งหนี้เข้ากับสัญญาและงวด หรือย้าย หรือถอดออก คืนค่าว่ามีการเปลี่ยนหรือไม่
+// สัญญาต้องเป็นของลูกค้าเดียวกัน งวดต้องยังไม่มีใบแจ้งหนี้ใบอื่น
+async function applyContractLink(client, inv, b, set) {
+  if (b.contractId === undefined && b.periodId === undefined) return false;
+  const contractId = b.contractId !== undefined ? b.contractId : inv.contract_id;
+  // เปลี่ยนสัญญาแล้วงวดเดิมใช้ไม่ได้ ถ้าไม่ได้ระบุงวดใหม่ให้ล้างออก
+  let periodId = b.periodId !== undefined ? b.periodId : contractId === inv.contract_id ? inv.period_id : null;
+  if (!contractId) periodId = null;
+  if (contractId === inv.contract_id && periodId === inv.period_id) return false;
+
+  if (contractId && contractId !== inv.contract_id) {
+    const { rows } = await client.query('SELECT hospital_id, status, category_code FROM contracts WHERE id = $1', [contractId]);
+    const contract = rows[0];
+    if (!contract) throw ApiError.notFound('ไม่พบสัญญา');
+    if (contract.status === 'CANCELLED') throw ApiError.conflict('สัญญานี้ถูกยกเลิกแล้ว ผูกใบแจ้งหนี้ไม่ได้');
+    const hospitalId = b.hospitalId ?? inv.hospital_id;
+    if (contract.hospital_id && contract.hospital_id !== hospitalId) {
+      throw ApiError.badRequest('สัญญาที่เลือกเป็นของลูกค้ารายอื่น');
+    }
+    // ใบที่ยังไม่มีหมวดหมู่ ใช้หมวดหมู่ของสัญญา
+    if (!inv.category_code && b.categoryCode === undefined && contract.category_code) set('category_code', contract.category_code);
+  }
+  if (periodId) {
+    const pr = await client.query('SELECT 1 FROM contract_periods WHERE id = $1 AND contract_id = $2', [periodId, contractId]);
+    if (!pr.rowCount) throw ApiError.badRequest('ไม่พบงวดในสัญญานี้');
+    const exist = await client.query(
+      `SELECT invoice_no FROM invoices WHERE period_id = $1 AND status <> 'CANCELLED' AND id <> $2`,
+      [periodId, inv.id],
+    );
+    if (exist.rowCount) throw ApiError.conflict(`งวดนี้มีใบแจ้งหนี้แล้ว (${exist.rows[0].invoice_no})`);
+  }
+  set('contract_id', contractId);
+  set('period_id', periodId);
+  return true;
 }
 
 // แปลงข้อผิดพลาดของแถวใดแถวหนึ่ง ให้บอกว่าเป็นแถวที่เท่าไร
@@ -316,7 +356,12 @@ export default function invoiceRoutes(db) {
       if (req.query.outstanding === 'true') where.push('v.outstanding_amount > 0');
       if (req.query.search) {
         params.push(`%${req.query.search}%`);
-        where.push(`(v.invoice_no ILIKE $${params.length} OR h.name ILIKE $${params.length} OR v.description ILIKE $${params.length})`);
+        // ค้นได้ทั้งเลขใบแจ้งหนี้ เลข PO หรือสัญญา และเลขใบเสร็จที่ออกให้ใบนั้น
+        const p = `$${params.length}`;
+        where.push(`(v.invoice_no ILIKE ${p} OR h.name ILIKE ${p} OR v.description ILIKE ${p}
+          OR v.contract_no ILIKE ${p} OR v.contract_name_text ILIKE ${p}
+          OR EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
+                      WHERE ri.invoice_id = v.id AND r.receipt_no ILIKE ${p}))`);
       }
       if (req.query.date_from) {
         params.push(req.query.date_from);
@@ -445,7 +490,7 @@ export default function invoiceRoutes(db) {
       const inv = rows[0];
       if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
 
-      const [deliveries, cheques, attachments, payments] = await Promise.all([
+      const [deliveries, cheques, attachments, payments, receipts] = await Promise.all([
         db.query(
           `SELECT d.*, u.full_name AS recorded_by_name
              FROM invoice_deliveries d LEFT JOIN users u ON u.id = d.recorded_by
@@ -474,6 +519,13 @@ export default function invoiceRoutes(db) {
                               FROM attachments a WHERE a.entity_type = 'PAYMENT' AND a.entity_id = p.id), '[]') AS files
              FROM invoice_payments p LEFT JOIN users u ON u.id = p.recorded_by
             WHERE p.invoice_id = $1 ORDER BY p.paid_on NULLS FIRST, p.created_at`,
+          [req.params.id],
+        ),
+        // ใบเสร็จที่ออกให้ใบนี้ รวมใบที่ยกเลิกแล้ว
+        db.query(
+          `SELECT r.id, r.receipt_no, r.receipt_type, r.issue_date, r.total_amount, r.status
+             FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
+            WHERE ri.invoice_id = $1 ORDER BY r.created_at DESC`,
           [req.params.id],
         ),
       ]);
@@ -513,6 +565,14 @@ export default function invoiceRoutes(db) {
           receivedDate: c.received_date,
           status: c.status,
           receivedByName: c.received_by_name,
+        })),
+        receipts: receipts.rows.map((r) => ({
+          id: r.id,
+          receiptNo: r.receipt_no,
+          receiptType: r.receipt_type,
+          issueDate: r.issue_date,
+          totalAmount: r.total_amount,
+          status: r.status,
         })),
         attachments: attachments.rows.map((a) => ({
           id: a.id,
@@ -608,6 +668,9 @@ export default function invoiceRoutes(db) {
         const inv = rows[0];
         if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
         if (inv.status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกแล้ว แก้ไขไม่ได้');
+        if (b.invoiceNo !== undefined && b.invoiceNo !== inv.invoice_no) {
+          throw ApiError.badRequest('เลขที่ใบแจ้งหนี้แก้ไขไม่ได้');
+        }
         const received = Number(inv.allocated) + Number(inv.other_paid);
 
         const sets = [];
@@ -620,20 +683,24 @@ export default function invoiceRoutes(db) {
         if (b.categoryCode && b.categoryCode !== inv.category_code) await assertActiveCategory(client, b.categoryCode);
         const simple = {
           note: 'note', description: 'description', categoryCode: 'category_code', periodLabel: 'period_label',
-          sellerId: 'seller_id', issueDate: 'issue_date', invoiceNo: 'invoice_no',
+          sellerId: 'seller_id', issueDate: 'issue_date',
           contractName: 'contract_name', sellerName: 'seller_name', statusText: 'status_text', whtFlag: 'wht_flag',
         };
         for (const [key, col] of Object.entries(simple)) {
           if (b[key] !== undefined) set(col, b[key] === '' ? null : b[key]);
         }
 
+        // สัญญาหลังแก้ ถ้าไม่ได้ส่งมาใช้ของเดิม
+        const nextContractId = b.contractId !== undefined ? b.contractId : inv.contract_id;
+        const linkChanged = await applyContractLink(client, inv, b, set);
+
         if (b.hospitalId !== undefined && b.hospitalId !== inv.hospital_id) {
-          if (inv.contract_id) throw ApiError.badRequest('ใบแจ้งหนี้ที่มีสัญญา เปลี่ยนลูกค้าไม่ได้');
+          if (nextContractId) throw ApiError.badRequest('ใบแจ้งหนี้ที่มีสัญญา เปลี่ยนลูกค้าไม่ได้');
           if (received > 0) throw ApiError.conflict('ใบแจ้งหนี้นี้มีการรับชำระแล้ว เปลี่ยนลูกค้าไม่ได้');
           set('hospital_id', b.hospitalId);
         }
         if (b.paymentTermDays !== undefined) {
-          if (inv.contract_id) throw ApiError.badRequest('เครดิตเทอมของใบที่มีสัญญา ให้แก้ที่สัญญา');
+          if (nextContractId) throw ApiError.badRequest('เครดิตเทอมของใบที่มีสัญญา ให้แก้ที่สัญญา');
           set('payment_term_days', b.paymentTermDays);
         }
 
@@ -677,10 +744,13 @@ export default function invoiceRoutes(db) {
         }
 
         params.push(req.params.id);
-        await client.query(`UPDATE invoices SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
-        if (b.paymentTermDays !== undefined) await syncDueDate(client, req.params.id);
+        // ค่าที่ส่งมาเหมือนเดิมทั้งหมด ไม่ต้องแก้อะไร
+        if (sets.length) await client.query(`UPDATE invoices SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
+        // เปลี่ยนสัญญาแล้วเครดิตเทอมอาจเปลี่ยน ต้องคำนวณวันครบกำหนดใหม่
+        if (b.paymentTermDays !== undefined || linkChanged) await syncDueDate(client, req.params.id);
         return {
           before: {
+            contractId: inv.contract_id, periodId: inv.period_id,
             invoiceNo: inv.invoice_no, note: inv.note, usageQty: inv.usage_qty, description: inv.description,
             categoryCode: inv.category_code, sellerId: inv.seller_id, issueDate: inv.issue_date,
             amount: Number(inv.amount), vat: Number(inv.vat_amount), total: Number(inv.total_amount),
@@ -769,6 +839,13 @@ export default function invoiceRoutes(db) {
     asyncHandler(async (req, res) => {
       // ลบรายการรับชำระพร้อมสลิปที่แนบไว้
       const { rows, files } = await db.tx(async (client) => {
+        // ใบที่ออกใบเสร็จแล้ว ห้ามลบรายการรับชำระ ต้องยกเลิกใบเสร็จก่อน
+        const rc = await client.query(
+          `SELECT r.receipt_no FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
+            WHERE ri.invoice_id = $1 AND ri.is_active LIMIT 1`,
+          [req.params.invoiceId],
+        );
+        if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้นี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
         const del = await client.query(
           'DELETE FROM invoice_payments WHERE id = $1 AND invoice_id = $2 RETURNING *',
           [req.params.paymentId, req.params.invoiceId],

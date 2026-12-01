@@ -16,7 +16,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
   template: `
     <div class="page-head">
       <div>
-        <h1>สัญญาเช่า / ใบสั่งจ้าง</h1>
+        <h1>สัญญาเช่า / ใบสั่งซื้อ</h1>
         <p>ติดตามงวดการเรียกเก็บทั้งหมดในสัญญา และส่วนที่ยังไม่ได้แจ้งหนี้</p>
       </div>
       @if (auth.canEdit()) {
@@ -29,7 +29,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
         <div class="filters">
           <div class="field" style="flex:1;min-width:220px">
             <label>ค้นหา</label>
-            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="เลขที่สัญญา หรือชื่อโรงพยาบาล" />
+            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="เลขที่ PO / ใบแจ้งหนี้ / ใบเสร็จ / ชื่อโรงพยาบาล" />
           </div>
           @if (!auth.isRep()) {
           <div class="field">
@@ -51,6 +51,13 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
           }
           <div class="field">
             <label>ประเภท</label>
+            <select [(ngModel)]="type" (ngModelChange)="load()">
+              <option value="">ทั้งหมด</option>
+              @for (t of contractTypes; track t.value) { <option [value]="t.value">{{ t.label }}</option> }
+            </select>
+          </div>
+          <div class="field">
+            <label>สถานะ</label>
             <select [(ngModel)]="status" (ngModelChange)="load()">
               <option value="">ทั้งหมด</option>
               <option value="ACTIVE">ใช้งาน</option>
@@ -96,7 +103,7 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
                 </td>
                 <td>
                   <div>{{ thaiDate(c.startDate) }}</div>
-                  <div class="small muted">ถึง {{ thaiDate(c.endDate) }} · {{ cycle(c.billingCycle) }}</div>
+                  <div class="small muted">{{ c.startDate && !c.endDate ? 'ไม่มีกำหนดสิ้นสุด' : 'ถึง ' + thaiDate(c.endDate) }} · {{ cycle(c.billingCycle) }}</div>
                 </td>
                 <td class="num">
                   @if (c.pricingMode === 'FIXED') {
@@ -147,6 +154,9 @@ export class ContractsComponent {
   regionId: number | null = null;
   repId: string | null = null;
   status = '';
+  type = '';
+  // ตัวเลือกประเภทสัญญา ใช้ชื่อเดียวกับที่แสดงในตาราง
+  readonly contractTypes = Object.entries(CONTRACT_TYPE_LABEL).map(([value, label]) => ({ value, label }));
 
   readonly baht = baht;
   readonly compactBaht = compactBaht;
@@ -177,7 +187,7 @@ export class ContractsComponent {
     this.loading.set(true);
     this.loadError.set('');
     this.api
-      .contracts({ search: this.search, region_id: this.regionId, rep_id: this.repId, status: this.status })
+      .contracts({ search: this.search, region_id: this.regionId, rep_id: this.repId, status: this.status, type: this.type })
       .subscribe({
         next: (rows) => {
           this.contracts.set(rows);

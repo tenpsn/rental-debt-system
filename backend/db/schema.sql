@@ -138,7 +138,7 @@ CREATE INDEX IF NOT EXISTS idx_hospitals_region ON hospitals(region_id);
 CREATE INDEX IF NOT EXISTS idx_hospitals_rep ON hospitals(rep_id);
 
 -- ---------------------------------------------------------------------------
--- สัญญาเช่า / ใบสั่งจ้าง
+-- สัญญาเช่า / ใบสั่งซื้อ
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS contracts (
   id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -536,3 +536,54 @@ LEFT JOIN LATERAL (
   FROM attachments at
   WHERE at.entity_type = 'INVOICE' AND at.entity_id = i.id
 ) att ON TRUE;
+
+-- ---------------------------------------------------------------------------
+-- ใบเสร็จรับเงิน และใบกำกับภาษีพร้อมใบเสร็จ ออกหลังโรงพยาบาลจ่ายเงินครบ รันซ้ำได้
+-- ---------------------------------------------------------------------------
+DO $$ BEGIN
+  CREATE TYPE receipt_type AS ENUM ('RECEIPT', 'TAX_INVOICE');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- ใบเสร็จ 1 ใบ รวมใบแจ้งหนี้ของโรงพยาบาลเดียวกันได้หลายใบ
+CREATE TABLE IF NOT EXISTS receipts (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  receipt_no     TEXT NOT NULL UNIQUE,
+  receipt_type   receipt_type NOT NULL,
+  hospital_id    UUID NOT NULL REFERENCES hospitals(id) ON DELETE RESTRICT,
+  issue_date     DATE NOT NULL,
+  amount         NUMERIC(16,4) NOT NULL,
+  vat_amount     NUMERIC(16,4) NOT NULL DEFAULT 0,
+  total_amount   NUMERIC(14,2) NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'ISSUED' CHECK (status IN ('ISSUED', 'CANCELLED')),
+  note           TEXT,
+  cancel_reason  TEXT,
+  cancelled_at   TIMESTAMPTZ,
+  cancelled_by   UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_by     UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_receipts_hospital ON receipts(hospital_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_issue_date ON receipts(issue_date);
+DROP TRIGGER IF EXISTS trg_touch_receipts ON receipts;
+CREATE TRIGGER trg_touch_receipts BEFORE UPDATE ON receipts FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+-- ใบแจ้งหนี้ที่อยู่ในใบเสร็จแต่ละใบ
+-- is_active เป็นเท็จเมื่อใบเสร็จถูกยกเลิก ใบแจ้งหนี้นั้นจึงออกใบเสร็จใหม่ได้
+CREATE TABLE IF NOT EXISTS receipt_items (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  receipt_id    UUID NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+  invoice_id    UUID NOT NULL REFERENCES invoices(id) ON DELETE RESTRICT,
+  amount        NUMERIC(16,4) NOT NULL,
+  vat_amount    NUMERIC(16,4) NOT NULL DEFAULT 0,
+  total_amount  NUMERIC(14,2) NOT NULL,
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  CONSTRAINT uq_receipt_item UNIQUE (receipt_id, invoice_id)
+);
+CREATE INDEX IF NOT EXISTS idx_receipt_items_invoice ON receipt_items(invoice_id);
+-- ใบแจ้งหนี้ 1 ใบ มีใบเสร็จที่ยังไม่ยกเลิกได้ใบเดียว
+CREATE UNIQUE INDEX IF NOT EXISTS uq_receipt_item_active_invoice
+  ON receipt_items(invoice_id) WHERE is_active;
+
+-- สัญญาขาย เครื่องเป็นของโรงพยาบาลตั้งแต่ส่งมอบ รันซ้ำได้
+ALTER TYPE contract_type ADD VALUE IF NOT EXISTS 'SALE';

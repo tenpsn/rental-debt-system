@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
+import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
@@ -16,7 +17,7 @@ import { ModalDirective } from '../core/modal.directive';
 @Component({
   selector: 'app-cheques',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent, SearchSelectComponent],
   template: `
     <div class="page-head">
       <div>
@@ -96,10 +97,7 @@ import { ModalDirective } from '../core/modal.directive';
           }
           <div class="field">
             <label>โรงพยาบาล</label>
-            <select [(ngModel)]="hospitalId" (ngModelChange)="load()">
-              <option [ngValue]="null">ทั้งหมด</option>
-              @for (h of hospitals(); track h.id) { <option [ngValue]="h.id">{{ h.name }}</option> }
-            </select>
+            <app-search-select [(ngModel)]="hospitalId" (ngModelChange)="load()" [options]="hospitalOptions()" emptyLabel="ทั้งหมด" />
           </div>
           @if (!auth.isRep()) {
           <div class="field">
@@ -207,10 +205,7 @@ import { ModalDirective } from '../core/modal.directive';
             <div class="grid grid-2">
               <div class="field">
                 <label>โรงพยาบาล *</label>
-                <select [(ngModel)]="form.hospitalId" (ngModelChange)="loadUnpaid()">
-                  <option value="">— เลือก —</option>
-                  @for (h of hospitals(); track h.id) { <option [value]="h.id">{{ h.name }}</option> }
-                </select>
+                <app-search-select [(ngModel)]="form.hospitalId" (ngModelChange)="loadUnpaid()" [options]="hospitalOptions()" emptyLabel="— เลือก —" emptyValue="" />
               </div>
               <div class="field"><label>ผู้แทนที่รับเช็ค</label>
                 <select [(ngModel)]="form.receivedBy">
@@ -318,6 +313,7 @@ export class ChequesComponent {
     };
   });
   readonly hospitals = signal<Hospital[]>([]);
+  readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly reps = signal<User[]>([]);
   readonly unpaid = signal<UnpaidInvoice[]>([]);
   readonly createOpen = signal(false);

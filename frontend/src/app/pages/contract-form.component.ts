@@ -1,9 +1,11 @@
-import { Component, inject, input, signal } from '@angular/core';
+import { Component, computed, inject, input, signal } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
+import { HospitalFormComponent } from '../core/hospital-form.component';
+import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital } from '../core/models';
@@ -17,7 +19,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
 @Component({
   selector: 'app-contract-form',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, SearchSelectComponent, HospitalFormComponent],
   template: `
     <div class="page-head">
       <div>
@@ -38,17 +40,17 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
         <div class="card-body" style="display:flex;flex-direction:column;gap:16px">
           <div class="grid grid-2">
             <div class="field">
-              <label>โรงพยาบาล</label>
-              <select [(ngModel)]="form.hospitalId" (ngModelChange)="onHospitalChange()">
-                <option value="">— เลือกโรงพยาบาล —</option>
-                @for (h of hospitals(); track h.id) {
-                  <option [value]="h.id">{{ h.name }} ({{ h.province || h.code }})</option>
-                }
-              </select>
+              <div class="row between">
+                <label>โรงพยาบาล</label>
+                <button type="button" class="btn sm" style="padding:2px 8px" (click)="openAddHospital('')">+ เพิ่มโรงพยาบาล</button>
+              </div>
+              <app-search-select [(ngModel)]="form.hospitalId" (ngModelChange)="onHospitalChange()" [options]="hospitalOptions()"
+                                 emptyLabel="— เลือกโรงพยาบาล —" emptyValue="" createLabel="เพิ่มโรงพยาบาลใหม่" (create)="openAddHospital($event)" />
             </div>
             <div class="field">
-              <label>เลขที่สัญญา / ใบสั่งจ้าง *</label>
-              <input [(ngModel)]="form.contractNo" placeholder="CT-2569-018" />
+              <label>เลขที่สัญญา / ใบสั่งซื้อ</label>
+              <input [value]="form.contractNo || nextNo() || 'กำลังโหลดเลข…'" disabled title="ระบบรันเลขให้เอง แก้ไขไม่ได้" />
+              @if (!form.contractNo) { <small class="muted">ถ้ามีคนบันทึกก่อน เลขจะขยับเป็นเลขถัดไป</small> }
             </div>
           </div>
 
@@ -57,8 +59,9 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
               <label>ประเภทเอกสาร</label>
               <select [(ngModel)]="form.contractType">
                 <option value="LEASE">สัญญาเช่า</option>
-                <option value="PURCHASE_ORDER">ใบสั่งจ้าง</option>
+                <option value="PURCHASE_ORDER">ใบสั่งซื้อ</option>
                 <option value="SHORT_TERM">สัญญาระยะสั้น</option>
+                <option value="SALE">สัญญาขาย</option>
               </select>
             </div>
             <div class="field">
@@ -67,7 +70,10 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
             </div>
             <div class="field">
               <label>วันสิ้นสุดสัญญา</label>
-              <app-date-input [(ngModel)]="form.endDate" (ngModelChange)="refreshPreview()" />
+              <app-date-input [(ngModel)]="form.endDate" (ngModelChange)="refreshPreview()" placeholder="ไม่มีกำหนดสิ้นสุด" />
+              @if (form.startDate && !form.endDate) {
+                <small class="muted">ไม่มีกำหนดสิ้นสุด ระบบจะเพิ่มงวดให้เองทุกงวด</small>
+              }
             </div>
           </div>
 
@@ -139,7 +145,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
 
           <div>
             <div class="row between" style="margin-bottom:8px">
-              <label style="font-size:13px;font-weight:600;color:var(--ink)">เครื่องที่ให้เช่า</label>
+              <label style="font-size:13px;font-weight:600;color:var(--ink)">เครื่อง</label>
               <button class="btn sm" (click)="addEquipment()">+ เพิ่มรายการ</button>
             </div>
             @for (e of equipment(); track $index) {
@@ -216,6 +222,10 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
         </div>
       </div>
     </div>
+
+    @if (addHospitalOpen()) {
+      <app-hospital-form [initialName]="addHospitalName()" (saved)="onHospitalAdded($event)" (closed)="addHospitalOpen.set(false)" />
+    }
   `,
   styles: `
     .period-row { display: flex; justify-content: space-between; align-items: center; gap: 10px;
@@ -231,6 +241,7 @@ export class ContractFormComponent {
   private router = inject(Router);
 
   readonly hospitals = signal<Hospital[]>([]);
+  readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly categories = signal<Category[]>([]);
   readonly equipment = signal<EquipmentRow[]>([]);
   readonly preview = signal<{ count: number; periods: PreviewPeriod[] } | null>(null);
@@ -279,9 +290,15 @@ export class ContractFormComponent {
     this.api.categories().subscribe((rows) => this.categories.set(rows.filter((c) => c.isActive)));
   }
 
+  // เลขที่สัญญาที่จะได้ แสดงให้ดูก่อนบันทึก
+  readonly nextNo = signal('');
+
   ngOnInit() {
     const id = this.id();
-    if (!id) return;
+    if (!id) {
+      this.api.nextContractNumber().subscribe({ next: (r) => this.nextNo.set(r.next), error: () => {} });
+      return;
+    }
     // หน้าแก้ไข เติมค่าเดิมของสัญญาลงฟอร์ม
     this.api.contract(id).subscribe({
       next: (c) => {
@@ -319,23 +336,37 @@ export class ContractFormComponent {
     this.equipment.update((rows) => rows.filter((_, idx) => idx !== i));
   }
 
-  onHospitalChange() {
-    const h = this.hospitals().find((x) => x.id === this.form.hospitalId);
-    if (h && !this.form.contractNo) {
-      const y = new Date().getFullYear() + 543;
-      this.form.contractNo = `CT-${y}-`;
-    }
+  // หน้าต่างเพิ่มโรงพยาบาล เปิดจากปุ่มหรือจากคำที่ค้นหาแล้วไม่เจอ
+  readonly addHospitalOpen = signal(false);
+  readonly addHospitalName = signal('');
+
+  openAddHospital(name: string) {
+    this.addHospitalName.set(name);
+    this.addHospitalOpen.set(true);
   }
 
+  // เพิ่มเสร็จแล้ว โหลดรายชื่อใหม่ และเลือกโรงพยาบาลที่เพิ่งเพิ่มให้
+  onHospitalAdded(id: string) {
+    this.addHospitalOpen.set(false);
+    this.api.hospitals().subscribe((rows) => {
+      this.hospitals.set(rows.filter((h) => h.isActive));
+      this.form.hospitalId = id;
+      this.onHospitalChange();
+    });
+  }
+
+  onHospitalChange() {}
+
   refreshPreview() {
-    if (!this.form.startDate || !this.form.endDate) {
+    if (!this.form.startDate) {
       this.preview.set(null);
       return;
     }
+    // ไม่มีวันสิ้นสุด ตัวอย่างแสดงงวดถึงงวดปัจจุบัน
     this.api
       .previewPeriods({
         start: this.form.startDate,
-        end: this.form.endDate,
+        end: this.form.endDate || null,
         cycle: this.form.billingCycle,
         term: this.form.paymentTermDays,
         mode: this.form.pricingMode,
@@ -396,10 +427,6 @@ export class ContractFormComponent {
   }
 
   save() {
-    if (!this.form.contractNo) {
-      this.toast.error('กรอกเลขที่สัญญาก่อนบันทึก');
-      return;
-    }
     if (this.form.startDate && this.form.endDate && this.form.endDate < this.form.startDate) {
       this.toast.error('วันสิ้นสุดสัญญาต้องไม่อยู่ก่อนวันเริ่มสัญญา');
       return;
@@ -416,6 +443,8 @@ export class ContractFormComponent {
       equipment: this.equipment().filter((e) => e.name.trim()).map((e) => ({ ...e, name: e.name.trim() })),
       periodDueDates: Object.entries(this.billingOverrides()).map(([periodNo, dueDate]) => ({ periodNo: Number(periodNo), dueDate })),
     };
+    // เลขที่สัญญาระบบเป็นคนออก ไม่ต้องส่งไป
+    delete body['contractNo'];
     this.saving.set(true);
     const id = this.id();
     if (id) {
@@ -425,7 +454,7 @@ export class ContractFormComponent {
     this.api.createContract(body).subscribe({
       next: (res) => {
         this.saving.set(false);
-        this.toast.success(`สร้างสัญญาแล้ว · ${res.periodCount} งวด`);
+        this.toast.success(`สร้างสัญญา ${res.contractNo} แล้ว · ${res.periodCount} งวด`);
         this.router.navigate(['/contracts', res.id]);
       },
       error: (e) => {

@@ -78,7 +78,7 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 }
 ```
 
-ค่า `contractType`: `LEASE`, `PURCHASE_ORDER`, `SHORT_TERM`
+ค่า `contractType`: `LEASE`, `PURCHASE_ORDER`, `SHORT_TERM`, `SALE`
 ค่า `billingCycle`: `MONTHLY`, `EVERY_10_DAYS`, `EVERY_15_DAYS`
 ค่า `pricingMode`: `FIXED` (เหมารายงวด), `PAY_PER_USE` (จ่ายตามใช้ ต้องมี `unitPrice`)
 

@@ -4,10 +4,10 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
+import { invoicePrefix } from '../core/invoice-number';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Contract, Hospital, Period, User } from '../core/models';
-import { numberWarnings } from '../core/invoice-number';
 import { baht, todayIso } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 
@@ -70,11 +70,11 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
           <div class="entry-grid">
             <div class="field">
               <label>วันที่</label>
-              <app-date-input [(ngModel)]="r.issueDate" />
+              <app-date-input [(ngModel)]="r.issueDate" (ngModelChange)="refreshNumbers()" />
             </div>
             <div class="field">
               <label>เลขที่ IV</label>
-              <input [(ngModel)]="r.invoiceNo" placeholder="อัตโนมัติ" />
+              <input [value]="previewNo(r)" disabled title="ระบบรันเลขให้เอง ถ้ามีคนบันทึกก่อน เลขจะขยับเป็นเลขถัดไป" />
             </div>
             <div class="field span-2">
               <label>ชื่อลูกค้า</label>
@@ -231,6 +231,29 @@ export class InvoiceEntryComponent {
     this.api.contracts({ status: 'ACTIVE' }).subscribe((list) => this.contracts.set(list));
     this.api.categories().subscribe((list) => this.categories.set(list));
     this.api.users().subscribe((list) => this.users.set(list));
+    this.refreshNumbers();
+  }
+
+  // เลขล่าสุดที่ใช้ไปแล้วของแต่ละเดือน ใช้คำนวณเลขที่แต่ละใบจะได้
+  readonly lastSeq = signal<Record<string, number>>({});
+
+  refreshNumbers() {
+    const dates = [...new Set(this.rows.map((r) => r.issueDate || todayIso()))];
+    this.api.nextInvoiceNumbers(dates).subscribe({
+      next: (list) => this.lastSeq.set(Object.fromEntries(list.map((n) => [n.prefix, n.lastSeq]))),
+      error: () => {},
+    });
+  }
+
+  // เลขที่ใบนี้จะได้ นับต่อจากใบก่อนหน้าในหน้านี้ที่อยู่เดือนเดียวกัน ใบที่ไม่มีวันที่ใช้เดือนนี้
+  previewNo(r: EntryRow): string {
+    const prefix = invoicePrefix(r.issueDate || todayIso());
+    const last = this.lastSeq()[prefix];
+    if (last === undefined) return 'กำลังโหลดเลข…';
+    const before = this.rows
+      .slice(0, this.rows.indexOf(r))
+      .filter((x) => invoicePrefix(x.issueDate || todayIso()) === prefix).length;
+    return `${prefix}${String(last + before + 1).padStart(3, '0')}`;
   }
 
   private blankRow(from?: EntryRow): EntryRow {
@@ -333,6 +356,7 @@ export class InvoiceEntryComponent {
 
   addRow() {
     this.rows = [...this.rows, this.blankRow(this.rows[this.rows.length - 1])];
+    this.refreshNumbers();
   }
 
   // คัดลอกแถว งวดของสัญญาเลือกซ้ำไม่ได้ จึงไม่คัดลอกงวดไปด้วย
@@ -359,44 +383,19 @@ export class InvoiceEntryComponent {
         ? 'ไม่พบชื่อลูกค้านี้ในระบบ ให้เลือกจากรายการ หรือเพิ่มที่หน้าโรงพยาบาลก่อน'
         : !r.totalAmount || r.totalAmount <= 0
           ? 'กรุณากรอกยอดรวม'
-          : !r.issueDate && !r.invoiceNo.trim()
-            ? 'ใบที่ไม่มีวันที่ต้องกรอกเลขที่ IV เอง เพราะระบบออกเลขตามเดือนของวันที่'
-            : '';
+          : '';
       if (problem) {
         this.errorRow.set(this.rows.indexOf(r));
         this.toast.error(`ใบที่ ${this.rows.indexOf(r) + 1}: ${problem}`);
         return;
       }
     }
-    // เลขที่พิมพ์เอง ถ้าข้ามลำดับหรือไม่ตรงเดือน ให้ถามก่อนบันทึก
-    // ตรวจเลขข้ามลำดับได้เฉพาะใบที่มีวันที่ เพราะเลขผูกกับเดือน
-    const typed = filled.filter((r) => r.invoiceNo.trim() && r.issueDate);
-    if (!typed.length) {
-      this.submit(filled);
-      return;
-    }
-    this.busy.set(true);
-    this.api.nextInvoiceNumbers([...new Set(typed.map((r) => r.issueDate))]).subscribe({
-      next: (nexts) => {
-        this.busy.set(false);
-        const warnings = numberWarnings(
-          typed.map((r) => ({ label: `ใบที่ ${this.rows.indexOf(r) + 1}`, invoiceNo: r.invoiceNo, issueDate: r.issueDate })),
-          nexts,
-        );
-        if (warnings.length && !confirm(`ตรวจพบเลขที่ใบแจ้งหนี้ผิดปกติ\n\n${warnings.join('\n')}\n\nต้องการบันทึกต่อหรือไม่`)) return;
-        this.submit(filled);
-      },
-      error: (e) => {
-        this.busy.set(false);
-        this.toast.error(errorMessage(e));
-      },
-    });
+    this.submit(filled);
   }
 
   private submit(filled: EntryRow[]) {
     const body = filled.map((r) => ({
       issueDate: r.issueDate || null,
-      invoiceNo: r.invoiceNo.trim() || null,
       hospitalId: this.hospitalIdOf(r),
       contractId: r.contractId,
       periodId: r.contractId ? r.periodId : null,
@@ -416,6 +415,7 @@ export class InvoiceEntryComponent {
         this.toast.success(`บันทึกใบแจ้งหนี้แล้ว ${created.length} ใบ`);
         this.saved.set(created.map((c) => c.invoiceNo));
         this.rows = [this.blankRow(this.rows[this.rows.length - 1])];
+        this.refreshNumbers();
         // งวดที่เพิ่งออกใบไปแล้ว ต้องโหลดใหม่ จะได้ไม่ให้เลือกซ้ำ
         this.periodsByContract.set({});
         if (created.length === 1) this.router.navigate(['/invoices', created[0].id]);

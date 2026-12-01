@@ -13,6 +13,7 @@ import invoiceRoutes from './routes/invoices.js';
 import chequeRoutes from './routes/cheques.js';
 import attachmentRoutes from './routes/attachments.js';
 import reportRoutes from './routes/reports.js';
+import receiptRoutes from './routes/receipts.js';
 
 // ข้อความภาษาไทยเมื่อข้อมูลซ้ำ แยกตามข้อมูลที่ซ้ำ
 const DUPLICATE_MESSAGES = {
@@ -26,6 +27,8 @@ const DUPLICATE_MESSAGES = {
   uq_invoice_active_period: 'งวดนี้ออกใบแจ้งหนี้ไปแล้ว',
   uq_contract_period: 'งวดนี้มีอยู่ในสัญญาแล้ว',
   product_categories_pkey: 'รหัสหมวดหมู่นี้มีอยู่แล้ว',
+  receipts_receipt_no_key: 'เลขที่ใบเสร็จนี้มีอยู่แล้ว',
+  uq_receipt_item_active_invoice: 'ใบแจ้งหนี้นี้ออกใบเสร็จไปแล้ว',
 };
 const duplicateMessage = (constraint) => DUPLICATE_MESSAGES[constraint] ?? 'ข้อมูลซ้ำกับที่มีอยู่แล้ว';
 
@@ -77,6 +80,7 @@ export function createApp(db) {
   protectedApi.use('/cheques', chequeRoutes(db));
   protectedApi.use('/attachments', attachmentRoutes(db));
   protectedApi.use('/reports', reportRoutes(db));
+  protectedApi.use('/receipts', receiptRoutes(db));
   app.use('/api', protectedApi);
 
   // ---- 404 + error handler ----

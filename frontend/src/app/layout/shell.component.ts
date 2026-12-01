@@ -35,6 +35,7 @@ const SESSION_CHECK_MS = 60_000;
           <a routerLink="/contracts" routerLinkActive="active"><span class="ic">▤</span> สัญญาเช่า</a>
           <a routerLink="/invoices" routerLinkActive="active"><span class="ic">▦</span> ใบแจ้งหนี้</a>
           <a routerLink="/cheques" routerLinkActive="active"><span class="ic">◈</span> เช็ค / รับชำระ</a>
+          <a routerLink="/receipts" routerLinkActive="active"><span class="ic">▧</span> ใบเสร็จ / ใบกำกับภาษี</a>
 
           <div class="nav-label">วิเคราะห์</div>
           <a routerLink="/reports" routerLinkActive="active"><span class="ic">◫</span> รายงานสรุปหนี้</a>

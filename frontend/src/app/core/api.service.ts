@@ -6,7 +6,7 @@ import {
   AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
   GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, UninvoicedPeriod,
   UnpaidInvoice, User,
-  PaymentTimeliness,
+  PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail,
 } from './models';
 
 type Params = Record<string, string | number | boolean | null | undefined>;
@@ -78,8 +78,14 @@ export class ApiService {
   contract(id: string) {
     return this.http.get<ContractDetail>(`/api/contracts/${id}`);
   }
+  nextContractNumber() {
+    return this.http.get<{ next: string }>('/api/contracts/next-number');
+  }
+  nextReceiptNumber(type: string, date: string | null) {
+    return this.http.get<{ next: string }>('/api/receipts/next-number', { params: toParams({ type, date }) });
+  }
   createContract(body: unknown) {
-    return this.http.post<{ id: string; periodCount: number }>('/api/contracts', body);
+    return this.http.post<{ id: string; contractNo: string; periodCount: number }>('/api/contracts', body);
   }
   previewPeriods(params: Params) {
     return this.http.get<{ count: number; periods: { period_no: number; period_start: string; period_end: string; due_date: string }[] }>(
@@ -95,7 +101,7 @@ export class ApiService {
     );
   }
   renewContract(id: string, body: unknown) {
-    return this.http.post<{ id: string; periodCount: number }>(`/api/contracts/${id}/renew`, body);
+    return this.http.post<{ id: string; contractNo: string; periodCount: number }>(`/api/contracts/${id}/renew`, body);
   }
   updatePeriodDueDate(contractId: string, periodId: string, dueDate: string) {
     return this.http.patch<{ ok: boolean; dueDate: string }>(`/api/contracts/${contractId}/periods/${periodId}`, { dueDate });
@@ -158,6 +164,23 @@ export class ApiService {
   }
   updateCheque(id: string, body: unknown) {
     return this.http.patch(`/api/cheques/${id}`, body);
+  }
+
+  // ---------- receipts ----------
+  receiptPage(params: Params) {
+    return this.http.get<{ rows: Receipt[]; total: number; page: number; pageSize: number }>('/api/receipts', { params: toParams(params) });
+  }
+  receipt(id: string) {
+    return this.http.get<ReceiptDetail>(`/api/receipts/${id}`);
+  }
+  eligibleInvoices(hospitalId: string) {
+    return this.http.get<EligibleInvoice[]>('/api/receipts/eligible-invoices', { params: toParams({ hospital_id: hospitalId }) });
+  }
+  createReceipt(body: unknown) {
+    return this.http.post<{ id: string; receiptNo: string }>('/api/receipts', body);
+  }
+  cancelReceipt(id: string, reason: string) {
+    return this.http.post<{ ok: boolean }>(`/api/receipts/${id}/cancel`, { reason });
   }
 
   // ---------- attachments ----------

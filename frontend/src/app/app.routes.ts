@@ -26,7 +26,7 @@ export const routes: Routes = [
       },
       {
         path: 'contracts',
-        data: { title: 'สัญญาเช่า / ใบสั่งจ้าง' },
+        data: { title: 'สัญญาเช่า / ใบสั่งซื้อ' },
         loadComponent: () => import('./pages/contracts.component').then((m) => m.ContractsComponent),
       },
       {
@@ -71,6 +71,16 @@ export const routes: Routes = [
         path: 'cheques/:id',
         data: { title: 'รายละเอียดเช็ค' },
         loadComponent: () => import('./pages/cheque-detail.component').then((m) => m.ChequeDetailComponent),
+      },
+      {
+        path: 'receipts',
+        data: { title: 'ใบเสร็จ / ใบกำกับภาษี' },
+        loadComponent: () => import('./pages/receipts.component').then((m) => m.ReceiptsComponent),
+      },
+      {
+        path: 'receipts/:id',
+        data: { title: 'รายละเอียดใบเสร็จ' },
+        loadComponent: () => import('./pages/receipt-detail.component').then((m) => m.ReceiptDetailComponent),
       },
       {
         path: 'hospitals',

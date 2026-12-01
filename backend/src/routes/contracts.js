@@ -1,10 +1,11 @@
 import { Router } from 'express';
+import { todayIso } from '../lib/dates.js';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
 import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { regeneratePeriods, buildPeriods } from '../services/periods.js';
+import { regeneratePeriods, buildPeriods, openEndDate, syncPeriods } from '../services/periods.js';
 
 
 // ชื่อช่องใน API กับคอลัมน์ในฐานข้อมูล
@@ -75,9 +76,10 @@ function sameValue(next, prev) {
 }
 
 const contractSchema = z.object({
-  contractNo: z.string().min(1, 'กรุณากรอกเลขที่สัญญา'),
+  // ระบบรันเลขที่สัญญาให้เอง ค่าที่ส่งมาจะไม่ถูกใช้
+  contractNo: z.string().optional().nullable(),
   hospitalId: z.string().uuid('รหัสลูกค้าไม่ถูกต้อง').optional().nullable(),
-  contractType: z.enum(['LEASE', 'PURCHASE_ORDER', 'SHORT_TERM']).default('LEASE'),
+  contractType: z.enum(['LEASE', 'PURCHASE_ORDER', 'SHORT_TERM', 'SALE']).default('LEASE'),
   title: z.string().optional().nullable(),
   startDate: dateStr.optional().nullable(),
   endDate: dateStr.optional().nullable(),
@@ -142,6 +144,38 @@ const mapContract = (c) => ({
   nextDueDate: c.next_due_date,
 });
 
+// เลขที่สัญญาถัดไป รันตามเดือนของวันที่สร้าง เช่น GD-CT69-12/001
+// ล็อกเลขของเดือนนั้นไว้ กันสองคนได้เลขเดียวกันพร้อมกัน
+function contractPrefix() {
+  const today = todayIso();
+  const year = Number(today.slice(0, 4));
+  return `GD-CT${String((year + 543) % 100).padStart(2, '0')}-${today.slice(5, 7)}/`;
+}
+
+// เลขที่สัญญาถัดไปที่จะได้ ใช้แสดงในหน้าจอก่อนบันทึก ไม่ล็อกเลข
+async function peekContractNo(client) {
+  const prefix = contractPrefix();
+  const { rows } = await client.query(
+    `SELECT COALESCE(MAX(substring(contract_no FROM length($1::text) + 1)::int), 0) AS n
+       FROM contracts
+      WHERE starts_with(contract_no, $1::text) AND substring(contract_no FROM length($1::text) + 1) ~ '^[0-9]{1,6}$'`,
+    [prefix],
+  );
+  return `${prefix}${String(Number(rows[0].n) + 1).padStart(3, '0')}`;
+}
+
+async function nextContractNo(client) {
+  const prefix = contractPrefix();
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [prefix]);
+  const { rows } = await client.query(
+    `SELECT COALESCE(MAX(substring(contract_no FROM length($1::text) + 1)::int), 0) AS n
+       FROM contracts
+      WHERE starts_with(contract_no, $1::text) AND substring(contract_no FROM length($1::text) + 1) ~ '^[0-9]{1,6}$'`,
+    [prefix],
+  );
+  return `${prefix}${String(Number(rows[0].n) + 1).padStart(3, '0')}`;
+}
+
 export default function contractRoutes(db) {
   const router = Router();
 
@@ -170,9 +204,20 @@ export default function contractRoutes(db) {
         params.push(req.query.status);
         where.push(`c.status = $${params.length}`);
       }
+      // กรองตามประเภทสัญญา เช่น สัญญาเช่า หรือสัญญาขาย
+      if (req.query.type) {
+        params.push(req.query.type);
+        where.push(`c.contract_type::text = $${params.length}`);
+      }
       if (req.query.search) {
         params.push(`%${req.query.search}%`);
-        where.push(`(c.contract_no ILIKE $${params.length} OR h.name ILIKE $${params.length})`);
+        // ค้นได้ทั้งเลขสัญญา เลขใบแจ้งหนี้ และเลขใบเสร็จของสัญญานั้น
+        const p = `$${params.length}`;
+        where.push(`(c.contract_no ILIKE ${p} OR h.name ILIKE ${p}
+          OR EXISTS (SELECT 1 FROM invoices i
+                      LEFT JOIN receipt_items ri ON ri.invoice_id = i.id
+                      LEFT JOIN receipts r ON r.id = ri.receipt_id
+                     WHERE i.contract_id = c.id AND (i.invoice_no ILIKE ${p} OR r.receipt_no ILIKE ${p})))`);
       }
 
       const { rows } = await db.query(
@@ -218,14 +263,24 @@ export default function contractRoutes(db) {
     }),
   );
 
+  /** เลขที่สัญญาถัดไป แสดงให้ดูก่อนบันทึก */
+  router.get(
+    '/next-number',
+    asyncHandler(async (_req, res) => {
+      res.json({ next: await peekContractNo(db) });
+    }),
+  );
+
   router.get(
     '/preview-periods',
     asyncHandler(async (req, res) => {
       const { start, end, cycle, term, mode, amount } = req.query;
-      if (!start || !end) throw ApiError.badRequest('ต้องระบุ start และ end');
+      if (!start) throw ApiError.badRequest('ต้องระบุ start');
+      // ไม่มีวันสิ้นสุด แสดงงวดถึงงวดปัจจุบัน
       const periods = buildPeriods({
         startDate: start,
-        endDate: end,
+        endDate: end || openEndDate(start, cycle || 'MONTHLY'),
+        noLimit: !end,
         billingCycle: cycle || 'MONTHLY',
         paymentTermDays: Number(term || 30),
         pricingMode: mode || 'FIXED',
@@ -334,7 +389,7 @@ export default function contractRoutes(db) {
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
            RETURNING *`,
           [
-            b.contractNo, b.hospitalId ?? null, b.contractType, b.title, b.startDate ?? null, b.endDate ?? null, b.billingCycle,
+            await nextContractNo(client), b.hospitalId ?? null, b.contractType, b.title, b.startDate ?? null, b.endDate ?? null, b.billingCycle,
             b.pricingMode, b.periodAmount ?? null, b.unitPrice ?? null, b.unitName ?? null,
             b.paymentTermDays, b.vatRate, b.status, b.renewalOfId ?? null, b.note ?? null, req.user.id,
             b.categoryCode || null,
@@ -358,11 +413,12 @@ export default function contractRoutes(db) {
         entityId: created.contract.id,
         payload: {
           ...Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'periodDueDates')),
+          contractNo: created.contract.contract_no,
           periods: created.periodCount,
           ...(b.periodDueDates?.length ? { billingDatesChanged: b.periodDueDates.length } : {}),
         },
       });
-      res.status(201).json({ id: created.contract.id, periodCount: created.periodCount });
+      res.status(201).json({ id: created.contract.id, contractNo: created.contract.contract_no, periodCount: created.periodCount });
     }),
   );
 
@@ -375,6 +431,11 @@ export default function contractRoutes(db) {
         const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1 FOR UPDATE', [req.params.id]);
         const current = rows[0];
         if (!current) throw ApiError.notFound('ไม่พบสัญญา');
+        // เลขที่สัญญาระบบเป็นคนออก บันทึกแล้วแก้ไม่ได้
+        if (b.contractNo !== undefined && b.contractNo !== current.contract_no) {
+          throw ApiError.badRequest('เลขที่สัญญาแก้ไขไม่ได้');
+        }
+        delete b.contractNo;
         if (b.categoryCode && b.categoryCode !== current.category_code) await assertActiveCategory(client, b.categoryCode);
 
         const sets = [];
@@ -398,7 +459,11 @@ export default function contractRoutes(db) {
         const contract = updated.rows[0];
 
         // เงื่อนไขที่กระทบยอดเงินหรืองวด ถ้าเปลี่ยนจริงต้องสร้างงวดใหม่และออกบิลใหม่
-        const termsChanged = TERM_FIELDS.some(([key, col]) => b[key] !== undefined && !sameValue(b[key], current[col]));
+        const changedTerms = TERM_FIELDS.filter(([key, col]) => b[key] !== undefined && !sameValue(b[key], current[col]));
+        // เปลี่ยนแค่วันสิ้นสุด เช่น ปิดสัญญาที่ไม่มีวันสิ้นสุด ปรับงวดท้ายโดยไม่ยกเลิกใบแจ้งหนี้เดิม
+        const onlyEndDate = changedTerms.length === 1 && changedTerms[0][0] === 'endDate' && !!contract.start_date;
+        const termsChanged = changedTerms.length > 0 && !onlyEndDate;
+        if (onlyEndDate) await syncPeriods(client, contract);
 
         let regenerated = false;
         let cancelledInvoices = [];
@@ -529,7 +594,6 @@ export default function contractRoutes(db) {
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const b = onlySent(parse(contractSchema.partial({ contractNo: true, hospitalId: true }).extend({
-        contractNo: z.string().min(1),
         startDate: dateStr,
         endDate: dateStr,
       }), req.body), req.body);
@@ -552,7 +616,7 @@ export default function contractRoutes(db) {
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'ACTIVE',$14,$15,$16,$17)
            RETURNING *`,
           [
-            b.contractNo, b.hospitalId || prev.hospital_id, b.contractType || prev.contract_type,
+            await nextContractNo(client), b.hospitalId || prev.hospital_id, b.contractType || prev.contract_type,
             b.title ?? prev.title, b.startDate, b.endDate, b.billingCycle || prev.billing_cycle,
             b.pricingMode || prev.pricing_mode, b.periodAmount ?? prev.period_amount,
             b.unitPrice ?? prev.unit_price, b.unitName ?? prev.unit_name,
@@ -574,9 +638,9 @@ export default function contractRoutes(db) {
         action: 'RENEW',
         entityType: 'CONTRACT',
         entityId: created.contract.id,
-        payload: { from: req.params.id, contractNo: b.contractNo, periods: created.periodCount },
+        payload: { from: req.params.id, contractNo: created.contract.contract_no, periods: created.periodCount },
       });
-      res.status(201).json({ id: created.contract.id, periodCount: created.periodCount });
+      res.status(201).json({ id: created.contract.id, contractNo: created.contract.contract_no, periodCount: created.periodCount });
     }),
   );
 

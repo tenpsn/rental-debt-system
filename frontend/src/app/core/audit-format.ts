@@ -1,6 +1,6 @@
 import {
   CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, DELIVERY_STATUS_LABEL,
-  BILLING_CYCLE_LABEL, DELIVERY_METHOD_LABEL, ROLE_LABEL, baht, fileSize, thaiDate,
+  BILLING_CYCLE_LABEL, DELIVERY_METHOD_LABEL, RECEIPT_TYPE_LABEL, ROLE_LABEL, baht, fileSize, thaiDate,
 } from './format';
 
 export interface AuditLine {
@@ -13,6 +13,7 @@ export interface AuditLine {
 export const ENTITY_LABEL: Record<string, string> = {
   INVOICE: 'ใบแจ้งหนี้',
   INVOICE_DELIVERY: 'ประวัติการจัดส่ง',
+  RECEIPT: 'ใบเสร็จ',
   CHEQUE: 'เช็ค',
   CONTRACT: 'สัญญา',
   HOSPITAL: 'โรงพยาบาล',
@@ -25,6 +26,7 @@ export const ENTITY_LABEL: Record<string, string> = {
 // ชื่อหัวข้อภาษาไทยของแต่ละช่อง
 const FIELD_LABEL: Record<string, string> = {
   invoiceNo: 'เลขที่ใบแจ้งหนี้', invoice_no: 'เลขที่ใบแจ้งหนี้',
+  receiptNo: 'เลขที่ใบเสร็จ', receiptType: 'แบบใบเสร็จ', invoiceNos: 'ใบแจ้งหนี้ในใบเสร็จ',
   contractNo: 'เลขที่สัญญา', contract_no: 'เลขที่สัญญา',
   chequeNo: 'เลขที่เช็ค', cheque_no: 'เลขที่เช็ค',
   bankName: 'ธนาคาร', bankBranch: 'สาขา',
@@ -73,6 +75,8 @@ function formatValue(key: string, value: unknown): string {
   }
   if (key === 'entityType') return ENTITY_LABEL[String(value)] ?? String(value);
   if (key === 'contractType') return CONTRACT_TYPE_LABEL[String(value)] ?? String(value);
+  if (key === 'receiptType') return RECEIPT_TYPE_LABEL[String(value)]?.text ?? String(value);
+  if (key === 'invoiceNos' && Array.isArray(value)) return value.join(', ');
   if (key === 'billingCycle') return BILLING_CYCLE_LABEL[String(value)] ?? String(value);
   if (key === 'pricingMode') return value === 'PAY_PER_USE' ? 'จ่ายตามใช้' : value === 'FIXED' ? 'เหมารายงวด' : String(value);
   if (key === 'role') return ROLE_LABEL[String(value)] ?? String(value);
@@ -85,7 +89,7 @@ function formatValue(key: string, value: unknown): string {
 
 // ลำดับการแสดงผล ฐานข้อมูลสลับลำดับช่องเอง จึงเรียงใหม่ให้อ่านง่าย
 const ORDER = [
-  'invoiceNo', 'invoice_no', 'contractNo', 'contract_no', 'chequeNo', 'cheque_no', 'name', 'fullName', 'code', 'email',
+  'receiptNo', 'receiptType', 'invoiceNos', 'invoiceNo', 'invoice_no', 'contractNo', 'contract_no', 'chequeNo', 'cheque_no', 'name', 'fullName', 'code', 'email',
   'fileName', 'entityType', 'sizeBytes',
   'delivered_on', 'deliveredOn', 'issueDate', 'chequeDate', 'receivedDate', 'companyReceivedDate', 'depositedDate', 'clearedDate', 'startDate', 'endDate', 'dueDate', 'billingDate',
   'contractType', 'billingCycle', 'pricingMode', 'periodAmount', 'unitPrice', 'unitName', 'paymentTermDays', 'vatRate', 'periods',
