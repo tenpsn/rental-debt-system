@@ -55,7 +55,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
           <div class="bar"></div>
           <div class="label">มูลค่าคงเหลือในสัญญา</div>
           <div class="value">{{ compactBaht(c.remainingValue) }}</div>
-          <div class="meta">รวม VAT {{ c.vatRate }}% {{ baht(withVat(c.remainingValue, c.vatRate)) }}</div>
+          <div class="meta">VAT {{ baht(withVat(c.remainingValue, c.vatRate) - (c.remainingValue || 0)) }} · รวม {{ baht(withVat(c.remainingValue, c.vatRate)) }}</div>
         </div>
         <div class="kpi green">
           <div class="bar"></div>

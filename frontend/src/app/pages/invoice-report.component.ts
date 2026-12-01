@@ -10,6 +10,7 @@ import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital, LedgerRow } from '../core/models';
 import { MonthInputComponent } from '../core/month-input.component';
 import { Pager, PagerComponent } from '../core/pager.component';
+import { EXCEL_FONT, autoFitColumns, createWorkbook, downloadWorkbook } from '../core/excel';
 import { PAYMENT_STATE_LABEL, thaiDate, thaiDateShort, todayIso } from '../core/format';
 
 type Column = 'date' | 'no' | 'customer' | 'desc' | 'contract' | 'period' | 'amount' | 'vat' | 'total'
@@ -60,6 +61,7 @@ const COLUMN_LABEL: Record<Column, string> = {
   period: 'งวดที่', amount: 'ก่อน VAT', vat: 'VAT 7%', total: 'Total with VAT', wht: 'หัก ณ ที่จ่าย',
   received: 'ได้รับแล้ว', balance: 'คงเหลือ', state: 'สถานะ', note: 'หมายเหตุ',
 };
+const GROUP_LABEL: Record<GroupBy, string> = { month: 'เดือน', customer: 'ลูกค้า', none: 'ไม่จัดกลุ่ม' };
 const MONEY_COLUMNS: Column[] = ['amount', 'vat', 'total', 'wht', 'received', 'balance'];
 const MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 
@@ -88,7 +90,9 @@ function addTotals(t: Totals, r: LedgerRow) {
         <p>รายงานแบบเดียวกับโปรแกรม Access เลือกรายงานสำเร็จรูป หรือปรับเงื่อนไขเองได้</p>
       </div>
       <div class="row wrap">
-        <button class="btn" (click)="exportCsv()" [disabled]="!rows().length">ส่งออก CSV</button>
+        <button class="btn" (click)="exportExcel()" [disabled]="!rows().length || exporting()">
+          {{ exporting() ? 'กำลังสร้างไฟล์…' : 'ส่งออก Excel' }}
+        </button>
         <button class="btn primary" (click)="print()" [disabled]="!rows().length">พิมพ์</button>
       </div>
     </div>
@@ -154,6 +158,7 @@ function addTotals(t: Totals, r: LedgerRow) {
         <div>
           <h2>{{ title() }}</h2>
           <div class="small muted">{{ rangeLabel() }} · {{ rows().length | number }} รายการ · พิมพ์ {{ thaiDate(today) }}</div>
+          @if (filterLabel()) { <div class="small muted">{{ filterLabel() }}</div> }
         </div>
       </div>
       <div class="table-wrap">
@@ -362,6 +367,28 @@ export class InvoiceReportComponent {
     return `${fmt(this.monthFrom) || 'เริ่มต้น'} ถึง ${fmt(this.monthTo) || 'ปัจจุบัน'}`;
   }
 
+  // สรุปตัวกรองที่เลือกไว้เป็นข้อความเดียว ตัวไหนไม่ได้เลือกไม่ต้องใส่
+  filterLabel() {
+    const parts: string[] = [];
+    if (this.category) {
+      const name = (code: string) => {
+        const c = this.categories().find((x) => x.code === code);
+        return c ? `${c.code} ${c.name}` : code;
+      };
+      if (this.category === 'NONE') parts.push('หมวดหมู่: ยังไม่ระบุหมวด');
+      else if (this.category.startsWith('NOT:')) parts.push(`หมวดหมู่: ทุกหมวดยกเว้น ${name(this.category.slice(4))}`);
+      else parts.push(`หมวดหมู่: ${name(this.category)}`);
+    }
+    if (this.paid) parts.push(`การชำระ: ${this.paid === 'unpaid' ? 'ยังไม่ชำระครบ' : 'ชำระครบแล้ว'}`);
+    if (this.hospitalId) {
+      const hospital = this.hospitals().find((h) => h.id === this.hospitalId);
+      parts.push(`ลูกค้า: ${hospital?.name ?? '-'}`);
+    }
+    parts.push(`จัดกลุ่มตาม: ${GROUP_LABEL[this.groupBy]}`);
+    if (this.search.trim()) parts.push(`ค้นหา: ${this.search.trim()}`);
+    return parts.join(' · ');
+  }
+
   applyPreset(p: Preset) {
     this.preset.set(p.key);
     this.category = p.category;
@@ -429,31 +456,95 @@ export class InvoiceReportComponent {
     });
   }
 
-  // ส่งออกเป็นไฟล์ CSV เปิดใน Excel ได้ ใส่ BOM ให้อ่านภาษาไทยถูก
-  exportCsv() {
-    const cols = this.columns();
-    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const value = (r: LedgerRow, c: Column) => {
-      switch (c) {
-        case 'date': return r.issueDate;
-        case 'no': return r.invoiceNo;
-        case 'customer': return r.hospitalName;
-        case 'desc': return r.description;
-        case 'contract': return r.contractTitle || r.contractNo;
-        case 'period': return r.periodLabel;
-        case 'state': return this.stateLabel(r.paymentState);
-        case 'note': return r.note;
-        default: return this.money(r, c).toFixed(c === 'amount' || c === 'vat' ? 4 : 2);
+  readonly exporting = signal(false);
+
+  // ส่งออกเป็นไฟล์ Excel หน้าตาเหมือนรายงานบนจอ มีหัวกลุ่ม ยอดรวมกลุ่ม และยอดรวมทั้งสิ้น
+  async exportExcel() {
+    this.exporting.set(true);
+    try {
+      const cols = this.columns();
+      const book = await createWorkbook();
+      const sheet = book.addWorksheet('รายงาน', { views: [{ state: 'frozen', ySplit: 4 }] });
+      const font = EXCEL_FONT;
+      const lastCol = cols.length;
+
+      sheet.mergeCells(1, 1, 1, lastCol);
+      sheet.getCell(1, 1).value = this.title();
+      sheet.getCell(1, 1).font = { ...font, size: 18, bold: true };
+      sheet.mergeCells(2, 1, 2, lastCol);
+      sheet.getCell(2, 1).value = `${this.rangeLabel()} · ${this.rows().length} รายการ · พิมพ์ ${thaiDate(this.today)}`;
+      sheet.getCell(2, 1).font = font;
+      // ตัวกรองที่เลือกไว้ ใส่ในแถวที่ 3 คนเปิดไฟล์จะรู้ว่ารายงานนี้ดึงข้อมูลแบบไหน
+      const filters = this.filterLabel();
+      if (filters) {
+        sheet.mergeCells(3, 1, 3, lastCol);
+        sheet.getCell(3, 1).value = filters;
+        sheet.getCell(3, 1).font = { ...font, color: { argb: 'FF5A6B80' } };
       }
-    };
-    const lines = [cols.map((c) => cell(this.label(c))).join(',')];
-    for (const r of this.rows()) lines.push(cols.map((c) => cell(value(r, c))).join(','));
-    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `invoice-report-${this.today}.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+
+      const header = sheet.getRow(4);
+      cols.forEach((c, i) => {
+        const cell = header.getCell(i + 1);
+        cell.value = this.label(c);
+        cell.font = { ...font, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE8F7' } };
+        cell.alignment = { horizontal: this.isMoney(c) ? 'right' : 'left', vertical: 'middle' };
+        cell.border = { bottom: { style: 'thin' } };
+      });
+
+      // ใส่แถวยอดรวม ช่องแรกเป็นข้อความ ช่องเงินเป็นตัวเลข
+      const addTotalRow = (text: string, t: Totals, argb: string) => {
+        const row = sheet.addRow(cols.map((c, i) => (this.isMoney(c) ? this.totalOf(t, c) : i === 0 ? text : null)));
+        row.font = { ...font, bold: true };
+        row.eachCell({ includeEmpty: true }, (cell) => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb } };
+          cell.border = { top: { style: 'thin' } };
+        });
+      };
+
+      for (const g of this.groups()) {
+        if (this.groupBy !== 'none') {
+          const head = sheet.addRow([g.label]);
+          sheet.mergeCells(head.number, 1, head.number, lastCol);
+          head.font = { ...font, bold: true, color: { argb: 'FF1D6FD6' } };
+        }
+        for (const r of g.rows) {
+          const row = sheet.addRow(cols.map((c) => this.excelValue(r, c)));
+          row.font = font;
+        }
+        if (this.groupBy !== 'none') addTotalRow(`รวม ${g.rows.length} รายการ`, g.totals, 'FFF4F7FB');
+      }
+      addTotalRow('รวมทั้งสิ้น', this.grand(), 'FFE3E8EF');
+
+      // รูปแบบตัวเลขและวันที่ แล้วปรับความกว้างคอลัมน์ให้พอดีกับข้อมูล
+      cols.forEach((c, i) => {
+        const col = sheet.getColumn(i + 1);
+        if (this.isMoney(c)) col.numFmt = c === 'amount' || c === 'vat' ? '#,##0.00##' : '#,##0.00';
+        if (c === 'date') col.numFmt = 'dd/mm/yyyy';
+      });
+      autoFitColumns(sheet);
+      sheet.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '4:4' };
+
+      await downloadWorkbook(book, `invoice-report-${this.today}.xlsx`);
+    } catch (e) {
+      alert('สร้างไฟล์ Excel ไม่สำเร็จ ' + errorMessage(e));
+    } finally {
+      this.exporting.set(false);
+    }
+  }
+
+  // ค่าของแต่ละช่องใน Excel วันที่เป็นวันที่จริง เงินเป็นตัวเลขจริง เอาไปบวกต่อได้
+  private excelValue(r: LedgerRow, c: Column): string | number | Date | null {
+    switch (c) {
+      case 'date': return r.issueDate ? new Date(r.issueDate.slice(0, 10) + 'T00:00:00Z') : null;
+      case 'no': return r.invoiceNo;
+      case 'customer': return r.hospitalName;
+      case 'desc': return r.description || '';
+      case 'contract': return r.contractTitle || r.contractNo || '';
+      case 'period': return r.periodLabel || '';
+      case 'state': return this.stateLabel(r.paymentState);
+      case 'note': return r.note || '';
+      default: return this.money(r, c);
+    }
   }
 }

@@ -11,7 +11,6 @@
  */
 
 import { todayIso } from '../lib/dates.js';
-import { clampLimit } from '../lib/validate.js';
 
 const num = (v) => (v === null || v === undefined ? 0 : Number(v));
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -45,6 +44,19 @@ function scopeClause(p, { repId, regionId, hospitalId, contractId, category } = 
   if (hospitalId) parts.push(`${prefix}.id = ${p.add(hospitalId)}`);
   if (contractId) parts.push(`c.id = ${p.add(contractId)}`);
   return parts.length ? ` AND ${parts.join(' AND ')}` : '';
+}
+
+// จำกัดจำนวนแถวเฉพาะเมื่อขอมา ถ้าไม่ส่งจำนวนมา ส่งกลับครบทุกแถว
+function limitClause(p, value) {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n > 0 ? `LIMIT ${p.add(n)}` : '';
+}
+
+// กรองช่วงวันที่ออกใบแจ้งหนี้ ใบที่ไม่มีวันที่ออกนับรวมทุกครั้ง
+// เพราะเป็นหนี้จริงที่ไม่รู้ว่าอยู่เดือนไหน จะได้ไม่หายจากรายงาน
+function issueDateClause(p, column, filters) {
+  const inner = dateClause(p, column, filters);
+  return inner ? ` AND (${column} IS NULL OR (${inner.replace(/^ AND /, '')}))` : '';
 }
 
 function dateClause(p, column, { dateFrom, dateTo } = {}) {
@@ -172,7 +184,7 @@ export function createReportsService(db) {
   async function invoiceMetrics(filters = {}) {
     const p = new Params();
     const filter = scopeClause(p, filters, 'h', 'v.category_code');
-    const dates = dateClause(p, 'v.issue_date', filters);
+    const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
 
     const sql = `
@@ -222,7 +234,7 @@ export function createReportsService(db) {
   async function aging(filters = {}) {
     const p = new Params();
     const filter = scopeClause(p, filters, 'h', 'v.category_code');
-    const dates = dateClause(p, 'v.issue_date', filters);
+    const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
@@ -299,7 +311,7 @@ export function createReportsService(db) {
     // --- 1) ตัวชี้วัดจากใบแจ้งหนี้ ---
     const p1 = new Params();
     const filter1 = scopeClause(p1, filters, 'h', 'v.category_code');
-    const dates1 = dateClause(p1, 'v.issue_date', filters);
+    const dates1 = issueDateClause(p1, 'v.issue_date', filters);
     const asOf1 = p1.add(asOf);
     const invSql = `
       WITH ${invoicesAsOfCte(asOf1)}
@@ -324,9 +336,11 @@ export function createReportsService(db) {
     // --- 2) ตัวชี้วัดจากงวดสัญญา ---
     const p2 = new Params();
     const filter2 = scopeClause(p2, filters, 'h', 'c.category_code');
+    // เลือกช่วงเดือนแล้ว นับเฉพาะงวดที่เริ่มในช่วงนั้น เหมือนตัวชี้วัดงวดในหน้าภาพรวม
+    const dates2 = dateClause(p2, 'cp.period_start', filters);
     const asOfRef = p2.add(asOf);
     const perSql = `
-      WITH ${periodsCte(asOfRef)} ${filter2}
+      WITH ${periodsCte(asOfRef)} ${filter2} ${dates2}
       )
       SELECT ${groupExpr} AS group_id,
              ${isRep ? "COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน')" : 'h.name'} AS group_name,
@@ -404,7 +418,7 @@ export function createReportsService(db) {
   async function pendingCheques(filters = {}) {
     const p = new Params();
     const filter = scopeClause(p, filters, 'h', 'i.category_code');
-    const dates = dateClause(p, 'i.issue_date', filters);
+    const dates = issueDateClause(p, 'i.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const { rows } = await db.query(
       `SELECT COUNT(DISTINCT ch.id)::int AS cheque_count
@@ -426,7 +440,7 @@ export function createReportsService(db) {
   async function byCategory(filters = {}) {
     const p = new Params();
     const filter = scopeClause(p, filters, 'h', 'v.category_code');
-    const dates = dateClause(p, 'v.issue_date', filters);
+    const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const { rows } = await db.query(
       `WITH ${invoicesAsOfCte(asOf)}
@@ -512,7 +526,7 @@ export function createReportsService(db) {
         LEFT JOIN regions r ON r.id = h.region_id
        WHERE b.invoice_id IS NULL AND b.period_start <= ${asOf}
        ORDER BY b.due_date ASC
-       LIMIT ${p.add(clampLimit(filters.limit, 500))}`;
+       ${limitClause(p, filters.limit)}`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
       id: r.id,
@@ -539,7 +553,7 @@ export function createReportsService(db) {
   async function unpaidInvoices(filters = {}) {
     const p = new Params();
     const filter = scopeClause(p, filters, 'h', 'v.category_code');
-    const dates = dateClause(p, 'v.issue_date', filters);
+    const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
@@ -555,7 +569,7 @@ export function createReportsService(db) {
        WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0 ${filter} ${dates}
          ${filters.needsCheque ? 'AND v.unallocated_amount > 0' : ''}
        ORDER BY v.due_date ASC
-       LIMIT ${p.add(clampLimit(filters.limit, 200))}`;
+       ${limitClause(p, filters.limit)}`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
       id: r.id,
@@ -579,6 +593,8 @@ export function createReportsService(db) {
   async function deliveryCoverage(filters = {}) {
     const p = new Params();
     const filter = scopeClause(p, filters, 'h', 'c.category_code');
+    // เลือกช่วงเดือนแล้ว นับเฉพาะใบแจ้งหนี้ที่ออกในช่วงนั้น
+    const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
@@ -590,7 +606,7 @@ export function createReportsService(db) {
         FROM contracts c
         JOIN hospitals h ON h.id = c.hospital_id
         LEFT JOIN users u ON u.id = h.rep_id
-        LEFT JOIN inv v ON v.contract_id = c.id AND v.status <> 'CANCELLED'
+        LEFT JOIN inv v ON v.contract_id = c.id AND v.status <> 'CANCELLED' ${dates}
        WHERE c.status <> 'CANCELLED' ${filter}
        GROUP BY 1,2,3,4
       -- แสดงเฉพาะสัญญาที่ยังมีใบแจ้งหนี้ที่ยังไม่ได้บันทึกการส่ง
@@ -708,7 +724,7 @@ export function createReportsService(db) {
   async function invoiceLedger(filters = {}) {
     const p = new Params();
     const filter = scopeClause(p, filters);
-    const dates = dateClause(p, 'v.issue_date', filters);
+    const dates = issueDateClause(p, 'v.issue_date', filters);
     const parts = [];
     const category = filters.category || '';
     if (category === 'NONE') parts.push('v.category_code IS NULL');
@@ -730,7 +746,7 @@ export function createReportsService(db) {
         LEFT JOIN contracts c ON c.id = v.contract_id
        WHERE v.status <> 'CANCELLED' ${filter} ${dates} ${extra}
        ORDER BY v.issue_date, v.invoice_no
-       LIMIT ${p.add(clampLimit(filters.limit, 5000, 20000))}`;
+       ${limitClause(p, filters.limit)}`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
       id: r.id,

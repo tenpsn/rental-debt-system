@@ -404,7 +404,7 @@ export class ChequesComponent {
       return;
     }
     // ขอเฉพาะใบที่ยังรับเช็คเพิ่มได้ ใบที่ได้เช็คครบแล้วแต่รอเงินเข้าจะไม่แสดง
-    this.api.unpaidInvoices({ hospital_id: this.form.hospitalId, needs_cheque: true, limit: 50 }).subscribe((rows) => this.unpaid.set(rows));
+    this.api.unpaidInvoices({ hospital_id: this.form.hospitalId, needs_cheque: true }).subscribe((rows) => this.unpaid.set(rows));
   }
 
   // ติ๊กแล้วใส่ยอดให้เท่ากับยอดเช็คที่เหลือ แต่ไม่เกินยอดค้างของใบนั้น

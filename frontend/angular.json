@@ -42,6 +42,7 @@
           "builder": "@angular/build:application",
           "options": {
             "browser": "src/main.ts",
+            "allowedCommonJsDependencies": ["exceljs"],
             "polyfills": [
               "zone.js"
             ],

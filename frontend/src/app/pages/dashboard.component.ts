@@ -368,8 +368,8 @@ export class DashboardComponent {
     const params = { region_id: this.regionId, rep_id: this.repId, category: this.category, ...this.monthRange() };
     forkJoin({
       overview: this.api.overview(params),
-      uninvoiced: this.api.uninvoicedPeriods({ ...params, limit: 50 }),
-      unpaid: this.api.unpaidInvoices({ ...params, limit: 50 }),
+      uninvoiced: this.api.uninvoicedPeriods(params),
+      unpaid: this.api.unpaidInvoices(params),
     }).subscribe({
       next: (res) => {
         this.overview.set(res.overview);

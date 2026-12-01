@@ -2,25 +2,35 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { Observable } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import {
   AgingRow, DeliveryCoverageRow, GroupRow, Region, UninvoicedPeriod, UnpaidInvoice, User,
 } from '../core/models';
 import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
-import { DateInputComponent } from '../core/date-input.component';
+import { MonthInputComponent } from '../core/month-input.component';
+import type { Workbook } from 'exceljs';
+import { EXCEL_COUNT, EXCEL_DATE, EXCEL_MONEY, ExcelColumn, addTableSheet, createWorkbook, downloadWorkbook, excelDate } from '../core/excel';
+import { errorMessage } from '../core/auth.interceptor';
 import { Pager, PagerComponent } from '../core/pager.component';
 
 type Tab = 'rep' | 'hospital' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
+type LoadKey = 'groups' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
 
-// จำนวนรายการสูงสุดที่ดึงมาแสดงในแท็บรายการ ตรงกับเพดานของระบบหลังบ้าน
-const LIST_LIMIT = 1000;
+const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 
 @Component({
   selector: 'app-reports',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent],
   template: `
+    <ng-template #excelButton>
+      <button class="btn sm" (click)="exportExcel()" [disabled]="!canExport() || exporting()">
+        {{ exporting() ? 'กำลังสร้างไฟล์…' : 'ดาวน์โหลด Excel' }}
+      </button>
+    </ng-template>
+
     <div class="page-head">
       <div>
         <h1>รายงานสรุปหนี้</h1>
@@ -31,9 +41,13 @@ const LIST_LIMIT = 1000;
     <div class="card" style="margin-bottom:14px">
       <div class="card-body">
         <div class="filters">
-          <div class="field">
-            <label>ณ วันที่</label>
-            <app-date-input [(ngModel)]="asOf" (ngModelChange)="loadAll()" />
+          <div class="field" style="flex:0 0 170px">
+            <label>ตั้งแต่เดือน</label>
+            <app-month-input ariaLabel="ตั้งแต่เดือน" placeholder="ตั้งแต่เริ่มต้น" [(ngModel)]="monthFrom" (ngModelChange)="loadAll()" />
+          </div>
+          <div class="field" style="flex:0 0 170px">
+            <label>ถึงเดือน</label>
+            <app-month-input ariaLabel="ถึงเดือน" placeholder="ถึงปัจจุบัน" [(ngModel)]="monthTo" (ngModelChange)="loadAll()" />
           </div>
           @if (!auth.isRep()) {
           <div class="field">
@@ -69,7 +83,7 @@ const LIST_LIMIT = 1000;
       <div class="card">
         <div class="card-head">
           <h2>{{ tab() === 'rep' ? 'สรุปตามผู้แทน' : 'สรุปตามโรงพยาบาล' }}</h2>
-          <button class="btn sm" (click)="exportCsv()">ดาวน์โหลด CSV</button>
+          <ng-container *ngTemplateOutlet="excelButton" />
         </div>
         <div class="table-wrap">
           <table>
@@ -105,7 +119,7 @@ const LIST_LIMIT = 1000;
                   <td class="num">{{ percent(g.collectionRate) }}</td>
                 </tr>
               } @empty {
-                <tr><td colspan="10" class="empty">ไม่มีข้อมูล</td></tr>
+                <tr><td colspan="10" class="empty">{{ isLoading('groups') ? 'กำลังโหลด…' : 'ไม่มีข้อมูล' }}</td></tr>
               }
             </tbody>
           </table>
@@ -131,7 +145,10 @@ const LIST_LIMIT = 1000;
           </div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>ใบแจ้งหนี้ที่ยังไม่ได้รับเงิน (เรียงตามอายุหนี้)</h2></div>
+          <div class="card-head">
+            <h2>ใบแจ้งหนี้ที่ยังไม่ได้รับเงิน (เรียงตามอายุหนี้)</h2>
+            <ng-container *ngTemplateOutlet="excelButton" />
+          </div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>เลขที่</th><th>โรงพยาบาล</th><th>วันที่ออก</th><th class="num">คงค้าง</th><th class="num">อายุ (เดือน)</th></tr></thead>
@@ -143,12 +160,12 @@ const LIST_LIMIT = 1000;
                     <td class="small">{{ thaiDateShort(u.issueDate) }}</td>
                     <td class="num">{{ baht(u.outstandingAmount) }}</td>
                     <td class="num">
-                      <span class="age-dot" [style.background]="bucketColor(bucketOfMonths(monthsOld(u)))"></span>
-                      {{ monthsOld(u) }}
+                      <span class="age-dot" [style.background]="ageColor(u)"></span>
+                      {{ monthsOld(u) ?? '—' }}
                     </td>
                   </tr>
                 } @empty {
-                  <tr><td colspan="5" class="empty">ไม่มีหนี้ค้าง</td></tr>
+                  <tr><td colspan="5" class="empty">{{ isLoading('unpaid') ? 'กำลังโหลด…' : 'ไม่มีหนี้ค้าง' }}</td></tr>
                 }
               </tbody>
             </table>
@@ -162,7 +179,10 @@ const LIST_LIMIT = 1000;
       <div class="card">
         <div class="card-head">
           <h2>ความครบถ้วนของการจัดส่งใบแจ้งหนี้</h2>
-          <span class="small muted">สัญญาที่มีใบแจ้งหนี้แต่ยังไม่ได้บันทึกการส่ง</span>
+          <div class="row wrap" style="gap:10px">
+            <span class="small muted">สัญญาที่มีใบแจ้งหนี้แต่ยังไม่ได้บันทึกการส่ง</span>
+            <ng-container *ngTemplateOutlet="excelButton" />
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -179,7 +199,7 @@ const LIST_LIMIT = 1000;
                   <td><a class="btn sm" [routerLink]="['/contracts', d.contractId]">ดูสัญญา</a></td>
                 </tr>
               } @empty {
-                <tr><td colspan="7" class="empty">ทุกใบแจ้งหนี้บันทึกการส่งแล้ว</td></tr>
+                <tr><td colspan="7" class="empty">{{ isLoading('delivery') ? 'กำลังโหลด…' : 'ทุกใบแจ้งหนี้บันทึกการส่งแล้ว' }}</td></tr>
               }
             </tbody>
           </table>
@@ -192,7 +212,10 @@ const LIST_LIMIT = 1000;
       <div class="card">
         <div class="card-head">
           <h2>งวดที่ถึงรอบแล้วแต่ยังไม่ได้ส่งใบแจ้งหนี้</h2>
-          <span class="chip amber">{{ countLabel(uninvoiced().length) }} งวด</span>
+          <div class="row wrap" style="gap:10px">
+            <span class="chip amber">{{ isLoading('uninvoiced') ? '…' : (uninvoiced().length | number) }} งวด</span>
+            <ng-container *ngTemplateOutlet="excelButton" />
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -210,7 +233,7 @@ const LIST_LIMIT = 1000;
                   <td><a class="btn sm" [routerLink]="['/contracts', p.contractId]">เปิดสัญญา</a></td>
                 </tr>
               } @empty {
-                <tr><td colspan="8" class="empty">ไม่มีงวดค้างแจ้งหนี้</td></tr>
+                <tr><td colspan="8" class="empty">{{ isLoading('uninvoiced') ? 'กำลังโหลด…' : 'ไม่มีงวดค้างแจ้งหนี้' }}</td></tr>
               }
             </tbody>
           </table>
@@ -223,7 +246,10 @@ const LIST_LIMIT = 1000;
       <div class="card">
         <div class="card-head">
           <h2>ใบแจ้งหนี้ที่ออกแล้วแต่ยังไม่ได้รับเงิน</h2>
-          <span class="chip amber">{{ countLabel(unpaid().length) }} ใบ</span>
+          <div class="row wrap" style="gap:10px">
+            <span class="chip amber">{{ isLoading('unpaid') ? '…' : (unpaid().length | number) }} ใบ</span>
+            <ng-container *ngTemplateOutlet="excelButton" />
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -241,7 +267,7 @@ const LIST_LIMIT = 1000;
                   <td class="small">{{ u.lastDeliveredOn ? thaiDateShort(u.lastDeliveredOn) : 'ยังไม่ส่ง' }}</td>
                 </tr>
               } @empty {
-                <tr><td colspan="8" class="empty">ไม่มีใบแจ้งหนี้ค้างรับ</td></tr>
+                <tr><td colspan="8" class="empty">{{ isLoading('unpaid') ? 'กำลังโหลด…' : 'ไม่มีใบแจ้งหนี้ค้างรับ' }}</td></tr>
               }
             </tbody>
           </table>
@@ -270,14 +296,21 @@ export class ReportsComponent {
   // ตัวแบ่งหน้าของแต่ละตาราง หน้าละ 10 รายการ
   readonly groupPager = new Pager(this.groups, 10);
   // ใบที่ยังไม่ได้รับเงินในแท็บอายุหนี้ เรียงจากใบที่ออกนานที่สุดก่อน
-  readonly agingList = computed(() => [...this.unpaid()].sort((a, b) => a.issueDate.localeCompare(b.issueDate)));
+  // ใบที่ไม่มีวันที่ออกขึ้นก่อน เพราะต้องตามแก้ข้อมูล
+  readonly agingList = computed(() =>
+    [...this.unpaid()].sort((a, b) => (a.issueDate ?? '').localeCompare(b.issueDate ?? '')),
+  );
   readonly agingPager = new Pager(this.agingList, 10);
   readonly deliveryPager = new Pager(this.delivery, 10);
   readonly uninvoicedPager = new Pager(this.uninvoiced, 10);
   readonly unpaidPager = new Pager(this.unpaid, 10);
 
-  private groupRequestNo = 0;
-  asOf = todayIso();
+  // ชุดข้อมูลที่กำลังโหลดอยู่ และเลขคำขอล่าสุดของแต่ละชุด
+  private readonly loadingKeys = signal(new Set<LoadKey>());
+  private readonly requestNo: Partial<Record<LoadKey, number>> = {};
+  // ค่าเริ่มต้นตั้งแต่มกราคมของปีปัจจุบันถึงเดือนนี้ เหมือนรายงานใบแจ้งหนี้
+  monthFrom = todayIso().slice(0, 4) + '-01';
+  monthTo = todayIso().slice(0, 7);
   regionId: number | null = null;
   repId: string | null = null;
 
@@ -293,8 +326,33 @@ export class ReportsComponent {
     this.loadAll();
   }
 
+  // วันสุดท้ายของเดือนที่เลือก
+  private endOfMonth(month: string) {
+    const [y, m] = month.split('-').map(Number);
+    return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+  }
+
+  // ยอดคงค้างคิด ณ วันสิ้นเดือนที่เลือก ถ้าเป็นเดือนนี้หรือเดือนหน้าให้คิดถึงวันนี้
+  get asOf() {
+    const today = todayIso();
+    if (!this.monthTo) return today;
+    const end = this.endOfMonth(this.monthTo);
+    return end < today ? end : today;
+  }
+
+  rangeLabel() {
+    const fmt = (m: string) => `${MONTH_NAMES[Number(m.slice(5, 7)) - 1]} ${Number(m.slice(0, 4)) + 543}`;
+    return `${this.monthFrom ? fmt(this.monthFrom) : 'เริ่มต้น'} ถึง ${this.monthTo ? fmt(this.monthTo) : 'ปัจจุบัน'}`;
+  }
+
   private filters() {
-    return { as_of: this.asOf, region_id: this.regionId, rep_id: this.repId };
+    return {
+      as_of: this.asOf,
+      date_from: this.monthFrom ? `${this.monthFrom}-01` : '',
+      date_to: this.monthTo ? this.endOfMonth(this.monthTo) : '',
+      region_id: this.regionId,
+      rep_id: this.repId,
+    };
   }
 
   setTab(t: Tab) {
@@ -303,14 +361,41 @@ export class ReportsComponent {
     if (t === 'rep' || t === 'hospital') this.loadGroups();
   }
 
+  isLoading(key: LoadKey) {
+    return this.loadingKeys().has(key);
+  }
+
+  // โหลดข้อมูลหนึ่งชุด ระหว่างรอให้ตารางขึ้นว่ากำลังโหลด
+  // ถ้าผลของคำขอเก่ากลับมาทีหลังคำขอใหม่ จะไม่เอามาทับ
+  private fetch<T>(key: LoadKey, request: Observable<T>, apply: (value: T) => void) {
+    const requestNo = (this.requestNo[key] = (this.requestNo[key] ?? 0) + 1);
+    const setLoading = (on: boolean) =>
+      this.loadingKeys.update((s) => {
+        const next = new Set(s);
+        if (on) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+    setLoading(true);
+    request.subscribe({
+      next: (value) => {
+        if (requestNo === this.requestNo[key]) apply(value);
+      },
+      complete: () => {
+        if (requestNo === this.requestNo[key]) setLoading(false);
+      },
+      error: () => {
+        if (requestNo === this.requestNo[key]) setLoading(false);
+      },
+    });
+  }
+
   private loadGroups() {
     const f = this.filters();
-    // จำเลขคำขอล่าสุดไว้ ถ้าผลของคำขอเก่ากลับมาทีหลังจะไม่เอามาทับ
-    const requestNo = ++this.groupRequestNo;
+    // ล้างข้อมูลเดิมก่อน สลับแท็บแล้วจะได้ไม่เห็นข้อมูลของอีกแท็บค้างอยู่
+    this.groups.set([]);
     const req = this.tab() === 'hospital' ? this.api.byHospital(f) : this.api.byRep(f);
-    req.subscribe((r) => {
-      if (requestNo === this.groupRequestNo) this.groups.set(r);
-    });
+    this.fetch('groups', req, (r) => this.groups.set(r));
   }
 
   loadAll() {
@@ -320,21 +405,29 @@ export class ReportsComponent {
       pager.reset();
     }
     this.loadGroups();
-    this.api.aging(f).subscribe((r) => this.aging.set(r));
-    this.api.deliveryCoverage(f).subscribe((r) => this.delivery.set(r));
-    this.api.uninvoicedPeriods({ ...f, limit: LIST_LIMIT }).subscribe((r) => this.uninvoiced.set(r));
-    this.api.unpaidInvoices({ ...f, limit: LIST_LIMIT }).subscribe((r) => this.unpaid.set(r));
-  }
-
-  // ถ้าได้รายการเท่ากับจำนวนสูงสุดที่ขอ แปลว่าอาจมีมากกว่านั้น จึงต่อท้ายด้วยเครื่องหมายบวก
-  countLabel(count: number) {
-    return count >= LIST_LIMIT ? `${count.toLocaleString()}+` : count.toLocaleString();
+    this.fetch('aging', this.api.aging(f), (r) => this.aging.set(r));
+    this.fetch('delivery', this.api.deliveryCoverage(f), (r) => this.delivery.set(r));
+    this.fetch('uninvoiced', this.api.uninvoicedPeriods(f), (r) => this.uninvoiced.set(r));
+    this.fetch('unpaid', this.api.unpaidInvoices(f), (r) => this.unpaid.set(r));
   }
 
   // จำนวนเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนของวันที่ดูรายงาน
-  monthsOld(u: UnpaidInvoice) {
+  // ใบที่ไม่มีวันที่ออก นับอายุไม่ได้
+  monthsOld(u: UnpaidInvoice): number | null {
+    if (!u.issueDate) return null;
     const toIndex = (iso: string) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
     return Math.max(0, toIndex(this.asOf) - toIndex(u.issueDate));
+  }
+
+  ageColor(u: UnpaidInvoice) {
+    const months = this.monthsOld(u);
+    return months === null ? '#8fa6c2' : this.bucketColor(this.bucketOfMonths(months));
+  }
+
+  ageLabel(u: UnpaidInvoice) {
+    const months = this.monthsOld(u);
+    if (months === null) return 'ไม่มีวันที่ออก';
+    return this.aging().find((a) => a.bucket === this.bucketOfMonths(months))?.label ?? '';
   }
 
   bucketOfMonths(months: number): MonthBucket {
@@ -354,32 +447,127 @@ export class ReportsComponent {
     return (a.amount / max) * 100;
   }
 
-  exportCsv() {
-    const rows = this.groups();
-    if (!rows.length) return;
-    const isRep = this.tab() === 'rep';
-    const header = ['ชื่อ', 'รายละเอียด', isRep ? 'จำนวน รพ.' : 'ใบแจ้งหนี้', 'งวดทั้งหมด', 'แจ้งแล้ว', 'ค้างแจ้ง(งวด)', 'มูลค่าคงเหลือ', 'แจ้งหนี้รวม', 'รับชำระแล้ว', 'ค้างรับ', 'อัตราเก็บ(%)'];
-    const body = rows.map((g) => [
-      g.name, g.subLabel, isRep ? g.hospitalCount : g.invoiceCount, g.totalPeriods, g.invoicedPeriods, g.dueNotInvoicedPeriods,
-      g.remainingValue, g.invoiceAmount, g.chequeAmount, g.awaitingAmount, g.collectionRate,
-    ]);
-    const csv = [header, ...body].map((r) => r.map(csvCell).join(',')).join('\r\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `report-${this.tab()}-${this.asOf}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-}
+  readonly exporting = signal(false);
 
-// แปลงค่าหนึ่งช่องให้ปลอดภัยใน CSV ครอบข้อความด้วยเครื่องหมายคำพูด ชื่อที่มีจุลภาคจะได้ไม่ทำให้คอลัมน์เลื่อน
-// ข้อความที่ขึ้นต้นด้วยเครื่องหมายสูตร ใส่ขีดหน้า เพื่อไม่ให้ Excel รันเป็นสูตร
-function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'number') return String(value);
-  let text = String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
+  // แท็บนี้มีข้อมูลให้ดาวน์โหลดหรือยัง
+  canExport(): boolean {
+    switch (this.tab()) {
+      case 'rep':
+      case 'hospital':
+        return !this.isLoading('groups') && this.groups().length > 0;
+      case 'aging':
+        return !this.isLoading('aging') && !this.isLoading('unpaid') && this.aging().length > 0;
+      case 'delivery':
+        return !this.isLoading('delivery') && this.delivery().length > 0;
+      case 'uninvoiced':
+        return !this.isLoading('uninvoiced') && this.uninvoiced().length > 0;
+      case 'unpaid':
+        return !this.isLoading('unpaid') && this.unpaid().length > 0;
+    }
+  }
+
+  // ส่งออกข้อมูลของแท็บที่เปิดอยู่เป็นไฟล์ Excel ได้ครบทุกรายการ ไม่ใช่แค่หน้าที่เห็น
+  async exportExcel() {
+    if (!this.canExport()) return;
+    this.exporting.set(true);
+    try {
+      const book = await createWorkbook();
+      const tab = this.tab();
+      // บอกตัวกรองภาคและผู้แทนที่เลือกไว้ต่อท้ายช่วงเดือน
+      const parts = [this.rangeLabel(), `ยอดคงค้าง ณ ${thaiDate(this.asOf)}`];
+      const region = this.regions().find((r) => r.id === this.regionId);
+      const rep = this.reps().find((u) => u.id === this.repId);
+      if (region) parts.push(`ภาค: ${region.name}`);
+      if (rep) parts.push(`ผู้แทน: ${rep.fullName}`);
+      const range = parts.join(' · ');
+      if (tab === 'rep' || tab === 'hospital') this.addGroupSheet(book, range);
+      else if (tab === 'aging') this.addAgingSheets(book, range);
+      else if (tab === 'delivery') this.addDeliverySheet(book, range);
+      else if (tab === 'uninvoiced') this.addUninvoicedSheet(book, range);
+      else this.addUnpaidSheet(book, range);
+      await downloadWorkbook(book, `report-${tab}-${this.asOf}.xlsx`);
+    } catch (e) {
+      alert('สร้างไฟล์ Excel ไม่สำเร็จ ' + errorMessage(e));
+    } finally {
+      this.exporting.set(false);
+    }
+  }
+
+  private addGroupSheet(book: Workbook, range: string) {
+    const isRep = this.tab() === 'rep';
+    const title = isRep ? 'สรุปตามผู้แทน' : 'สรุปตามโรงพยาบาล';
+    const rows = this.groups();
+    const columns: ExcelColumn<GroupRow>[] = [
+      { label: isRep ? 'ผู้แทน' : 'โรงพยาบาล', value: (g) => g.name },
+      { label: 'รายละเอียด', value: (g) => g.subLabel || '' },
+      { label: isRep ? 'จำนวน รพ.' : 'ใบแจ้งหนี้', format: EXCEL_COUNT, sum: true, value: (g) => (isRep ? g.hospitalCount : g.invoiceCount) },
+      { label: 'งวดทั้งหมด', format: EXCEL_COUNT, sum: true, value: (g) => g.totalPeriods },
+      { label: 'แจ้งแล้ว', format: EXCEL_COUNT, sum: true, value: (g) => g.invoicedPeriods },
+      { label: 'ค้างแจ้ง (งวด)', format: EXCEL_COUNT, sum: true, value: (g) => g.dueNotInvoicedPeriods },
+      { label: 'มูลค่าค้างแจ้ง', format: EXCEL_MONEY, sum: true, value: (g) => g.dueNotInvoicedAmount },
+      { label: 'มูลค่าคงเหลือ', format: EXCEL_MONEY, sum: true, value: (g) => g.remainingValue },
+      { label: 'แจ้งหนี้รวม', format: EXCEL_MONEY, sum: true, value: (g) => g.invoiceAmount },
+      { label: 'รับชำระแล้ว', format: EXCEL_MONEY, sum: true, value: (g) => g.chequeAmount },
+      { label: 'ค้างรับ', format: EXCEL_MONEY, sum: true, value: (g) => g.awaitingAmount },
+      { label: 'อัตราเก็บ', format: '0.0%', value: (g) => (g.collectionRate ?? 0) / 100 },
+    ];
+    const sheet = addTableSheet(book, title, title, range, columns, rows);
+    // อัตราเก็บของแถวรวม คิดจากยอดรับชำระหารยอดแจ้งหนี้รวม
+    const totalRow = 5 + rows.length;
+    sheet.getCell(totalRow, 12).value = { formula: `IF(I${totalRow}=0,0,J${totalRow}/I${totalRow})` };
+  }
+
+  private addAgingSheets(book: Workbook, range: string) {
+    addTableSheet(book, 'ช่วงอายุหนี้', 'ช่วงอายุหนี้', range, [
+      { label: 'ช่วงอายุหนี้', value: (a: AgingRow) => a.label },
+      { label: 'จำนวนใบ', format: EXCEL_COUNT, sum: true, value: (a) => a.count },
+      { label: 'ยอดคงค้าง', format: EXCEL_MONEY, sum: true, value: (a) => a.amount },
+    ], this.aging());
+    addTableSheet(book, 'รายการค้าง', 'ใบแจ้งหนี้ที่ยังไม่ได้รับเงิน เรียงตามอายุหนี้', range, [
+      { label: 'เลขที่', value: (u: UnpaidInvoice) => u.invoiceNo },
+      { label: 'โรงพยาบาล', value: (u) => u.hospitalName },
+      { label: 'ผู้แทน', value: (u) => u.repName },
+      { label: 'วันที่ออก', format: EXCEL_DATE, value: (u) => excelDate(u.issueDate) },
+      { label: 'คงค้าง', format: EXCEL_MONEY, sum: true, value: (u) => u.outstandingAmount },
+      { label: 'อายุ (เดือน)', format: EXCEL_COUNT, value: (u) => this.monthsOld(u) },
+      { label: 'ช่วงอายุหนี้', value: (u) => this.ageLabel(u) },
+    ], this.agingList());
+  }
+
+  private addDeliverySheet(book: Workbook, range: string) {
+    addTableSheet(book, 'การส่งใบแจ้งหนี้', 'สัญญาที่มีใบแจ้งหนี้ยังไม่ได้บันทึกการส่ง', range, [
+      { label: 'สัญญา', value: (d: DeliveryCoverageRow) => d.contractNo },
+      { label: 'โรงพยาบาล', value: (d) => d.hospitalName },
+      { label: 'ผู้แทน', value: (d) => d.repName },
+      { label: 'ใบแจ้งหนี้', format: EXCEL_COUNT, sum: true, value: (d) => d.invoiceCount },
+      { label: 'ส่งแล้ว', format: EXCEL_COUNT, sum: true, value: (d) => d.deliveredCount },
+      { label: 'ยังไม่ส่ง', format: EXCEL_COUNT, sum: true, value: (d) => d.undeliveredCount },
+    ], this.delivery());
+  }
+
+  private addUninvoicedSheet(book: Workbook, range: string) {
+    addTableSheet(book, 'ยังไม่แจ้งหนี้', 'งวดที่ถึงรอบแล้วแต่ยังไม่ได้ส่งใบแจ้งหนี้', range, [
+      { label: 'สัญญา', value: (p: UninvoicedPeriod) => p.contractNo },
+      { label: 'โรงพยาบาล', value: (p) => p.hospitalName },
+      { label: 'งวด', format: EXCEL_COUNT, value: (p) => p.periodNo },
+      { label: 'เริ่มงวด', format: EXCEL_DATE, value: (p) => excelDate(p.periodStart) },
+      { label: 'สิ้นงวด', format: EXCEL_DATE, value: (p) => excelDate(p.periodEnd) },
+      { label: 'มูลค่าโดยประมาณ', format: EXCEL_MONEY, sum: true, value: (p) => p.estimatedAmount },
+      { label: 'เลยกำหนดวางบิล (วัน)', format: EXCEL_COUNT, value: (p) => (p.daysOverdue > 0 ? p.daysOverdue : null) },
+      { label: 'ผู้แทน', value: (p) => p.repName },
+    ], this.uninvoiced());
+  }
+
+  private addUnpaidSheet(book: Workbook, range: string) {
+    addTableSheet(book, 'ยังไม่ได้รับเงิน', 'ใบแจ้งหนี้ที่ออกแล้วแต่ยังไม่ได้รับเงิน', range, [
+      { label: 'เลขที่', value: (u: UnpaidInvoice) => u.invoiceNo },
+      { label: 'โรงพยาบาล', value: (u) => u.hospitalName },
+      { label: 'ผู้แทน', value: (u) => u.repName },
+      { label: 'วันที่ออก', format: EXCEL_DATE, value: (u) => excelDate(u.issueDate) },
+      { label: 'ครบกำหนด', format: EXCEL_DATE, value: (u) => excelDate(u.dueDate) },
+      { label: 'ยอดรวม', format: EXCEL_MONEY, sum: true, value: (u) => u.totalAmount },
+      { label: 'คงค้าง', format: EXCEL_MONEY, sum: true, value: (u) => u.outstandingAmount },
+      { label: 'ส่งล่าสุด', format: EXCEL_DATE, value: (u) => excelDate(u.lastDeliveredOn) },
+    ], this.unpaid());
+  }
 }

@@ -98,7 +98,7 @@ export class AuditComponent {
 
   load() {
     this.pager.reset();
-    this.api.auditLogs({ action: this.action, entity_type: this.entityType, limit: 200 }).subscribe((rows) => this.logs.set(rows));
+    this.api.auditLogs({ action: this.action, entity_type: this.entityType }).subscribe((rows) => this.logs.set(rows));
   }
 
   readonly entityLabel = (t: string) => ENTITY_LABEL[t] ?? t;

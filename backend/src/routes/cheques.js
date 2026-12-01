@@ -115,8 +115,7 @@ export default function chequeRoutes(db) {
              SELECT COUNT(*) AS n FROM attachments WHERE entity_type = 'CHEQUE' AND entity_id = ch.id
            ) att ON TRUE
           WHERE ${where.join(' AND ')}
-          ORDER BY ch.received_date DESC, ch.created_at DESC
-          LIMIT 1000`,
+          ORDER BY ch.received_date DESC, ch.created_at DESC`,
         params,
       );
       res.json(rows.map(mapCheque));

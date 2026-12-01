@@ -394,8 +394,7 @@ export default function invoiceRoutes(db) {
         `SELECT v.* FROM v_invoice_receivable v
            JOIN hospitals h ON h.id = v.hospital_id
           WHERE ${where.join(' AND ')}
-          ORDER BY v.issue_date DESC NULLS LAST, v.invoice_no DESC
-          LIMIT 1000`,
+          ORDER BY v.issue_date DESC NULLS LAST, v.invoice_no DESC`,
         params,
       );
       res.json(rows.map(mapInvoice));
@@ -457,8 +456,7 @@ export default function invoiceRoutes(db) {
            LEFT JOIN users u ON u.id = h.rep_id
            LEFT JOIN users rb ON rb.id = p.recorded_by
           WHERE ${where.join(' AND ')}
-          ORDER BY p.paid_on DESC NULLS LAST, p.created_at DESC
-          LIMIT ${clampLimit(req.query.limit, 1000)}`,
+          ORDER BY p.paid_on DESC NULLS LAST, p.created_at DESC`,
         params,
       );
       res.json(
