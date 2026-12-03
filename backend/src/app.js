@@ -39,7 +39,10 @@ export function createApp(db) {
   // เชื่อ IP จาก proxy เฉพาะที่ตั้งไว้ ถ้าเชื่อทุกตัว ใครก็ปลอม IP ในบันทึกการใช้งานได้
   app.set('trust proxy', config.trustProxy);
   app.use(helmet({ crossOriginResourcePolicy: false }));
-  app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
+  // เปิดให้เว็บอื่นเรียก API เฉพาะที่อยู่ที่ตั้งไว้ ถ้าไม่ตั้งจะไม่เปิดเลย
+  if (config.corsOrigin) {
+    app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin.split(',').map((o) => o.trim()) }));
+  }
   app.use(express.json({ limit: '2mb' }));
 
   // ---- request log ----

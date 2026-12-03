@@ -1,11 +1,10 @@
 import { Component, inject, signal } from '@angular/core';
-import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { ToastService } from '../core/toast.service';
-import { errorMessage } from '../core/auth.interceptor';
+import { RequestService } from '../core/request.service';
 import { Region, User } from '../core/models';
 import { ROLE_LABEL, ROLE_TONE, thaiDateTime } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
@@ -166,6 +165,7 @@ export class UsersComponent {
   readonly busy = signal(false);
   private api = inject(ApiService);
   private toast = inject(ToastService);
+  private request = inject(RequestService);
 
   readonly users = signal<User[]>([]);
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
@@ -218,13 +218,12 @@ export class UsersComponent {
   // สร้างลิงก์ใหม่ ลิงก์เก่าของผู้ใช้คนนี้จะใช้ไม่ได้
   requestLink(u: User) {
     if (this.busy()) return;
-    this.busy.set(true);
-    this.api.createInviteLink(u.id).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: (res) => {
+    this.request.run(this.api.createInviteLink(u.id), {
+      busy: this.busy,
+      done: (res) => {
         const url = `${location.origin}/set-password/${res.token}`;
         this.inviteLink.set({ url, email: u.email, fullName: u.fullName, expiresAt: res.expiresAt });
       },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 
@@ -254,14 +253,13 @@ export class UsersComponent {
 
     const req = id ? this.api.updateUser(id, body) : this.api.createUser(body);
     if (this.busy()) return;
-    this.busy.set(true);
-    req.pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('บันทึกผู้ใช้แล้ว');
+    this.request.run(req, {
+      busy: this.busy,
+      success: 'บันทึกผู้ใช้แล้ว',
+      done: () => {
         this.formOpen.set(false);
         this.load();
       },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 }

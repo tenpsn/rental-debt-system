@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { asyncHandler, ApiError } from '../lib/errors.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
+import { lookupDocRef } from '../lib/doc-ref.js';
 import { config } from '../config.js';
 import { todayIso } from '../lib/dates.js';
 
@@ -95,11 +96,13 @@ export default function attachmentRoutes(db) {
         [entityType, entityId, original, relativePath, req.file.mimetype, req.file.size, req.user.id],
       );
 
+      // เก็บเลขที่เอกสารไว้ด้วย จะได้รู้ว่าไฟล์นี้แนบกับใบไหน
+      const docNo = await lookupDocRef(db, entityType, entityId);
       await audit(db, req, {
         action: 'UPLOAD',
         entityType: 'ATTACHMENT',
         entityId: rows[0].id,
-        payload: { entityType, entityId, fileName: original, size: req.file.size },
+        payload: { entityType, entityId, docNo, fileName: original, size: req.file.size },
       });
       res.status(201).json({ id: rows[0].id, fileName: original, sizeBytes: req.file.size });
     }),
@@ -129,6 +132,8 @@ export default function attachmentRoutes(db) {
     asyncHandler(async (req, res) => {
       const { rows } = await db.query('DELETE FROM attachments WHERE id = $1 RETURNING stored_name, file_name, entity_type, entity_id, size_bytes', [req.params.id]);
       if (!rows.length) throw ApiError.notFound('ไม่พบไฟล์');
+      // เก็บเลขที่เอกสารไว้ด้วย จะได้รู้ว่าไฟล์นี้แนบกับใบไหน
+      const docNo = await lookupDocRef(db, rows[0].entity_type, rows[0].entity_id);
       const full = path.join(config.uploadDir, rows[0].stored_name);
       if (fs.existsSync(full)) fs.unlinkSync(full);
       // เก็บว่าลบไฟล์อะไร ของเอกสารไหน ไว้ตรวจย้อนหลัง
@@ -136,7 +141,7 @@ export default function attachmentRoutes(db) {
         action: 'DELETE',
         entityType: 'ATTACHMENT',
         entityId: req.params.id,
-        payload: { fileName: rows[0].file_name, sizeBytes: rows[0].size_bytes, entityType: rows[0].entity_type, entityId: rows[0].entity_id },
+        payload: { fileName: rows[0].file_name, sizeBytes: rows[0].size_bytes, entityType: rows[0].entity_type, entityId: rows[0].entity_id, docNo },
       });
       res.json({ ok: true });
     }),

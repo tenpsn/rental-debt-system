@@ -11,6 +11,7 @@
  */
 
 import { todayIso } from '../lib/dates.js';
+import { ilikeAny } from '../lib/query.js';
 
 const num = (v) => (v === null || v === undefined ? 0 : Number(v));
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -736,7 +737,7 @@ export function createReportsService(db) {
     if (filters.sellerId) parts.push(`COALESCE(v.seller_id, v.rep_id) = ${p.add(filters.sellerId)}`);
     if (filters.search) {
       const ref = p.add(`%${filters.search}%`);
-      parts.push(`(v.invoice_no ILIKE ${ref} OR h.name ILIKE ${ref} OR v.description ILIKE ${ref} OR c.contract_no ILIKE ${ref})`);
+      parts.push(ilikeAny(ref, ['v.invoice_no', 'h.name', 'v.description', 'c.contract_no']));
     }
     const extra = parts.length ? ` AND ${parts.join(' AND ')}` : '';
     const sql = `

@@ -86,7 +86,7 @@ export class AuditComponent {
   entityType = '';
 
   readonly actions = ['LOGIN', 'CREATE', 'UPDATE', 'DELETE', 'CANCEL', 'UPLOAD', 'BULK_CREATE', 'RENEW', 'CHANGE_PASSWORD'];
-  readonly entityTypes = ['INVOICE', 'INVOICE_DELIVERY', 'CHEQUE', 'CONTRACT', 'HOSPITAL', 'ATTACHMENT', 'USER', 'AUTH'];
+  readonly entityTypes = ['INVOICE', 'INVOICE_DELIVERY', 'CHEQUE', 'PAYMENT', 'RECEIPT', 'CONTRACT', 'HOSPITAL', 'ATTACHMENT', 'USER', 'AUTH'];
 
   readonly thaiDateTime = thaiDateTime;
   readonly actionLabel = (a: string) => ACTION_LABEL[a] ?? a;

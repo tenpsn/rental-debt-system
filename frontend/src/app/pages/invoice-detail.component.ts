@@ -1,5 +1,4 @@
 import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
-import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -7,13 +6,15 @@ import { ApiService } from '../core/api.service';
 import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
+import { RequestService } from '../core/request.service';
+import { AttachmentActions, AttachmentCardComponent } from '../core/attachment-card.component';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
 import {
   CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL,
   CONTRACT_TYPE_LABEL,
-  baht, baht4, fileIcon, fileSize, percent, thaiDate, thaiDateShort, thaiDateTime,
+  baht, baht4, fileIcon, percent, thaiDate, thaiDateShort,
   todayIso,
 } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
@@ -21,7 +22,7 @@ import { ModalDirective } from '../core/modal.directive';
 @Component({
   selector: 'app-invoice-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, SearchSelectComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, SearchSelectComponent, AttachmentCardComponent],
   template: `
     @if (inv(); as i) {
       <div class="page-head">
@@ -190,17 +191,17 @@ import { ModalDirective } from '../core/modal.directive';
                           <div class="slip-list">
                             @for (f of p.files; track f.id) {
                               <span class="slip">
-                                <a href="#" [title]="f.fileName" (click)="openFile($event, f.id)">{{ fileIcon(f.mimeType) }} สลิป</a>
+                                <a href="#" [title]="f.fileName" (click)="files.open($event, f.id)">{{ fileIcon(f.mimeType) }} สลิป</a>
                                 @if (auth.canDeleteAttachment()) {
                                   <button type="button" class="slip-del" title="ลบสลิป" [attr.aria-label]="'ลบสลิป ' + f.fileName"
-                                          [disabled]="deletingFile()" (click)="deleteFile(f.id, f.fileName)">✕</button>
+                                          [disabled]="files.deleting()" (click)="files.remove(f.id, f.fileName)">✕</button>
                                 }
                               </span>
                             }
                             @if (auth.canInvoice() || auth.isRep()) {
                               <label class="slip-add" title="แนบรูปสลิปโอนเงิน">
                                 + แนบสลิป
-                                <input type="file" accept=".pdf,image/*" hidden (change)="uploadSlip(p.paymentId, $event)" />
+                                <input type="file" accept=".pdf,image/*" hidden (change)="files.upload('PAYMENT', p.paymentId, $event, 'แนบสลิปแล้ว')" />
                               </label>
                             }
                           </div>
@@ -242,38 +243,9 @@ import { ModalDirective } from '../core/modal.directive';
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-head">
-          <h2>ไฟล์แนบ (PDF ใบแจ้งหนี้)</h2>
-          <label class="btn sm primary" style="cursor:pointer">
-            + อัปโหลดไฟล์
-            <input type="file" accept=".pdf,image/*" hidden (change)="upload(i.id, $event)" />
-          </label>
-        </div>
-        <div class="card-body">
-          <div class="file-list">
-            @for (f of i.attachments; track f.id) {
-              <div class="file-item">
-                <a class="file-pill" href="#" [title]="f.fileName" (click)="openFile($event, f.id)">
-                  <span class="file-ico">{{ fileIcon(f.mimeType) }}</span>
-                  <span>
-                    <b>{{ f.fileName }}</b>
-                    <small class="muted">{{ fileSize(f.sizeBytes) }} · {{ thaiDateTime(f.createdAt) }}</small>
-                  </span>
-                </a>
-                @if (auth.canDeleteAttachment()) {
-                  <button type="button" class="file-del" title="ลบไฟล์" [attr.aria-label]="'ลบไฟล์ ' + f.fileName"
-                          [disabled]="deletingFile()" (click)="deleteFile(f.id, f.fileName)">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" /></svg>
-                  </button>
-                }
-              </div>
-            } @empty {
-              <div class="small muted">ยังไม่มีไฟล์แนบ — แนบ PDF ใบแจ้งหนี้เพื่อให้ตรวจสอบย้อนหลังได้</div>
-            }
-          </div>
-        </div>
-      </div>
+      <app-attachment-card title="ไฟล์แนบ (PDF ใบแจ้งหนี้)" entityType="INVOICE" [entityId]="i.id" [files]="i.attachments"
+                           uploadLabel="+ อัปโหลดไฟล์" emptyText="ยังไม่มีไฟล์แนบ — แนบ PDF ใบแจ้งหนี้เพื่อให้ตรวจสอบย้อนหลังได้"
+                           (changed)="load()" />
     } @else {
       @if (loadError()) {
         <div class="card"><div class="empty">
@@ -432,8 +404,8 @@ import { ModalDirective } from '../core/modal.directive';
   `],
 })
 export class InvoiceDetailComponent {
-  // กันกดลบไฟล์ซ้ำระหว่างรอผล
-  readonly deletingFile = signal(false);
+  // คำสั่งไฟล์แนบของสลิป ทำเสร็จแล้วโหลดหน้าใหม่
+  readonly files = new AttachmentActions(() => this.load());
   readonly deletingDelivery = signal(false);
   // ข้อความเมื่อโหลดข้อมูลหลักของหน้าไม่สำเร็จ
   readonly loadError = signal('');
@@ -444,6 +416,7 @@ export class InvoiceDetailComponent {
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
   private toast = inject(ToastService);
+  private request = inject(RequestService);
 
   readonly inv = signal<InvoiceDetail | null>(null);
   readonly deliveryOpen = signal(false);
@@ -491,8 +464,6 @@ export class InvoiceDetailComponent {
   readonly baht4 = baht4;
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
-  readonly thaiDateTime = thaiDateTime;
-  readonly fileSize = fileSize;
   readonly fileIcon = fileIcon;
   readonly percent = percent;
   readonly stateLabel = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
@@ -546,38 +517,15 @@ export class InvoiceDetailComponent {
     });
   }
 
-  // เปิดไฟล์แนบในแท็บใหม่ ถ้าเปิดไม่ได้ให้แจ้งผู้ใช้
   // ลบประวัติการจัดส่งที่บันทึกผิด ถามยืนยันก่อน เพราะเป็นหลักฐานการส่งเอกสาร
   deleteDelivery(deliveryId: string, deliveredOn: string) {
     if (this.deletingDelivery()) return;
     if (!confirm(`ลบประวัติการจัดส่งวันที่ ${thaiDate(deliveredOn)} หรือไม่ ลบแล้วกู้คืนไม่ได้`)) return;
-    this.deletingDelivery.set(true);
-    this.api.deleteDelivery(this.id(), deliveryId).pipe(finalize(() => this.deletingDelivery.set(false))).subscribe({
-      next: () => {
-        this.toast.success('ลบประวัติการจัดส่งแล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    this.request.run(this.api.deleteDelivery(this.id(), deliveryId), {
+      busy: this.deletingDelivery,
+      success: 'ลบประวัติการจัดส่งแล้ว',
+      done: () => this.load(),
     });
-  }
-
-  // ลบไฟล์แนบ ถามยืนยันก่อนเพราะลบแล้วกู้คืนไม่ได้
-  deleteFile(attachmentId: string, fileName: string) {
-    if (this.deletingFile()) return;
-    if (!confirm(`ลบไฟล์ "${fileName}" หรือไม่ ลบแล้วกู้คืนไม่ได้`)) return;
-    this.deletingFile.set(true);
-    this.api.deleteAttachment(attachmentId).pipe(finalize(() => this.deletingFile.set(false))).subscribe({
-      next: () => {
-        this.toast.success('ลบไฟล์แล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  openFile(event: Event, attachmentId: string) {
-    event.preventDefault();
-    this.api.openAttachment(attachmentId).subscribe();
   }
 
   openDelivery() {
@@ -587,29 +535,13 @@ export class InvoiceDetailComponent {
 
   saveDelivery() {
     if (this.busy()) return;
-    this.busy.set(true);
-    this.api.addDelivery(this.id(), this.delivery).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('บันทึกการจัดส่งแล้ว');
+    this.request.run(this.api.addDelivery(this.id(), this.delivery), {
+      busy: this.busy,
+      success: 'บันทึกการจัดส่งแล้ว',
+      done: () => {
         this.deliveryOpen.set(false);
         this.load();
       },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  upload(invoiceId: string, ev: Event) {
-    const input = ev.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    // ล้างช่องเลือกไฟล์ทันที ไม่ว่าอัปโหลดสำเร็จหรือไม่ จะได้เลือกไฟล์เดิมซ้ำได้
-    input.value = '';
-    this.api.uploadAttachment('INVOICE', invoiceId, file).subscribe({
-      next: () => {
-        this.toast.success('อัปโหลดไฟล์แล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 
@@ -694,40 +626,21 @@ export class InvoiceDetailComponent {
   }
 
   private sendEdit(i: InvoiceDetail, body: Record<string, unknown>) {
-    this.busy.set(true);
-    this.api.updateInvoice(i.id, body).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('แก้ไขใบแจ้งหนี้แล้ว');
+    this.request.run(this.api.updateInvoice(i.id, body), {
+      busy: this.busy,
+      success: 'แก้ไขใบแจ้งหนี้แล้ว',
+      done: () => {
         this.editOpen.set(false);
         this.load();
       },
-      error: (err) => this.toast.error(errorMessage(err)),
-    });
-  }
-
-  // แนบสลิปเพิ่มให้รายการรับชำระที่บันทึกไว้แล้ว
-  uploadSlip(paymentId: string, ev: Event) {
-    const input = ev.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    input.value = '';
-    this.api.uploadAttachment('PAYMENT', paymentId, file).subscribe({
-      next: () => {
-        this.toast.success('แนบสลิปแล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 
   cancel() {
     if (!confirm('ยืนยันการยกเลิกใบแจ้งหนี้ใบนี้')) return;
-    this.api.cancelInvoice(this.id()).subscribe({
-      next: () => {
-        this.toast.success('ยกเลิกใบแจ้งหนี้แล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    this.request.run(this.api.cancelInvoice(this.id()), {
+      success: 'ยกเลิกใบแจ้งหนี้แล้ว',
+      done: () => this.load(),
     });
   }
 }

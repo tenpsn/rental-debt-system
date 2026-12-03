@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { clampLimit, dateStr, isoDate, nonNegativeMoney, parse } from '../lib/validate.js';
+import { dateStr, isoDate, nonNegativeMoney, parse } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { todayIso } from '../lib/dates.js';
+import { paginate, searchClause } from '../lib/query.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
@@ -346,13 +347,14 @@ export default function invoiceRoutes(db) {
       // ค้างชำระ คือยังมียอดคงค้าง ไม่ว่าจะส่งแล้วหรือยัง
       if (req.query.outstanding === 'true') where.push('v.outstanding_amount > 0');
       if (req.query.search) {
-        params.push(`%${req.query.search}%`);
         // ค้นได้ทั้งเลขใบแจ้งหนี้ เลข PO หรือสัญญา และเลขใบเสร็จที่ออกให้ใบนั้น
-        const p = `$${params.length}`;
-        where.push(`(v.invoice_no ILIKE ${p} OR h.name ILIKE ${p} OR v.description ILIKE ${p}
-          OR v.contract_no ILIKE ${p} OR v.contract_name_text ILIKE ${p}
-          OR EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
-                      WHERE ri.invoice_id = v.id AND r.receipt_no ILIKE ${p}))`);
+        where.push(searchClause(
+          params,
+          req.query.search,
+          ['v.invoice_no', 'h.name', 'v.description', 'v.contract_no', 'v.contract_name_text'],
+          (p) => [`EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
+                      WHERE ri.invoice_id = v.id AND r.receipt_no ILIKE ${p})`],
+        ));
       }
       if (req.query.date_from) {
         params.push(req.query.date_from);
@@ -366,19 +368,14 @@ export default function invoiceRoutes(db) {
       // ส่งทีละหน้า เมื่อขอด้วย page_size จะได้จำนวนทั้งหมดกลับไปด้วย ข้อมูลมากแค่ไหนก็ดูได้ครบ
       // ถ้าไม่ส่ง page_size ใช้แบบเดิม คือส่งรายการล่าสุดไม่เกิน 1000 ใบ
       if (req.query.page_size) {
-        const pageSize = clampLimit(req.query.page_size, 10, 200);
-        const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
         const filterSql = `FROM v_invoice_receivable v JOIN hospitals h ON h.id = v.hospital_id WHERE ${where.join(' AND ')}`;
-        const [list, count] = await Promise.all([
-          db.query(
-            `SELECT v.* ${filterSql}
-              ORDER BY v.issue_date DESC NULLS LAST, v.invoice_no DESC
-              LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
-            params,
-          ),
-          db.query(`SELECT count(*)::int AS n ${filterSql}`, params),
-        ]);
-        return res.json({ rows: list.rows.map(mapInvoice), total: count.rows[0].n, page, pageSize });
+        return res.json(await paginate(db, {
+          selectSql: `SELECT v.* ${filterSql} ORDER BY v.issue_date DESC NULLS LAST, v.invoice_no DESC`,
+          countSql: `SELECT count(*)::int AS n ${filterSql}`,
+          params,
+          query: req.query,
+          mapRow: mapInvoice,
+        }));
       }
 
       const { rows } = await db.query(

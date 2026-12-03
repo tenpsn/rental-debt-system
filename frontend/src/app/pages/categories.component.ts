@@ -1,11 +1,9 @@
 import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { ToastService } from '../core/toast.service';
-import { errorMessage } from '../core/auth.interceptor';
+import { RequestService } from '../core/request.service';
 import { Category } from '../core/models';
 import { ModalDirective } from '../core/modal.directive';
 
@@ -93,7 +91,7 @@ import { ModalDirective } from '../core/modal.directive';
 })
 export class CategoriesComponent {
   private api = inject(ApiService);
-  private toast = inject(ToastService);
+  private request = inject(RequestService);
   readonly auth = inject(AuthService);
 
   readonly categories = signal<Category[]>([]);
@@ -109,10 +107,7 @@ export class CategoriesComponent {
   }
 
   load() {
-    this.api.categories().pipe(finalize(() => this.loading.set(false))).subscribe({
-      next: (list) => this.categories.set(list),
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
+    this.request.run(this.api.categories(), { busy: this.loading, done: (list) => this.categories.set(list) });
   }
 
   openNew() {
@@ -135,15 +130,14 @@ export class CategoriesComponent {
       sortOrder: Number(this.form.sortOrder) || 0,
       ...(this.editingCode ? { isActive: this.form.isActive } : {}),
     };
-    this.busy.set(true);
     const req = this.editingCode ? this.api.updateCategory(this.editingCode, body) : this.api.createCategory(body);
-    req.pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('บันทึกหมวดหมู่แล้ว');
+    this.request.run(req, {
+      busy: this.busy,
+      success: 'บันทึกหมวดหมู่แล้ว',
+      done: () => {
         this.formOpen.set(false);
         this.load();
       },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 }

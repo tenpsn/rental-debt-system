@@ -1,9 +1,7 @@
 import { Component, ElementRef, Injector, OnDestroy, afterNextRender, computed, forwardRef, inject, input, signal, viewChild } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
-import { todayIso } from './format';
+import { THAI_MONTHS_LONG, THAI_MONTHS_SHORT, todayIso } from './format';
 
-const MONTHS_LONG = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
-const MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 const WEEKDAYS = ['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'];
 const PANEL_MIN_WIDTH = 209;
 const GAP = 6;
@@ -210,7 +208,7 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
   private panel = viewChild<ElementRef<HTMLDivElement>>('panel');
 
   readonly weekdays = WEEKDAYS;
-  readonly monthsShort = MONTHS_SHORT;
+  readonly monthsShort = THAI_MONTHS_SHORT;
 
   readonly value = signal('');
   readonly disabled = signal(false);
@@ -225,12 +223,12 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
   readonly displayText = computed(() => {
     const date = parseIso(this.value());
     if (!date) return this.placeholder();
-    return `${date.getDate()} ${MONTHS_SHORT[date.getMonth()]} ${date.getFullYear() + 543}`;
+    return `${date.getDate()} ${THAI_MONTHS_SHORT[date.getMonth()]} ${date.getFullYear() + 543}`;
   });
 
   readonly title = computed(() =>
     this.view() === 'days'
-      ? `${MONTHS_LONG[this.viewMonth()]} ${this.viewYear() + 543}`
+      ? `${THAI_MONTHS_LONG[this.viewMonth()]} ${this.viewYear() + 543}`
       : `พ.ศ. ${this.viewYear() + 543}`,
   );
 
@@ -383,7 +381,7 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
 
   longLabel(iso: string): string {
     const date = parseIso(iso)!;
-    return `${date.getDate()} ${MONTHS_LONG[date.getMonth()]} ${date.getFullYear() + 543}`;
+    return `${date.getDate()} ${THAI_MONTHS_LONG[date.getMonth()]} ${date.getFullYear() + 543}`;
   }
 
   // ใช้ลูกศรเลื่อนวัน PageUp PageDown เลื่อนเดือน Esc ปิดปฏิทิน

@@ -1,11 +1,11 @@
 import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
-import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
+import { RequestService } from '../core/request.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { ContractDetail, Period } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
@@ -325,6 +325,7 @@ export class ContractDetailComponent {
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
   private toast = inject(ToastService);
+  private request = inject(RequestService);
   private router = inject(Router);
 
   readonly contract = signal<ContractDetail | null>(null);
@@ -440,17 +441,12 @@ export class ContractDetailComponent {
       body['usageQty'] = this.usageQty();
     }
 
-    this.saving.set(true);
-    this.api.createInvoice(body).subscribe({
-      next: (res) => {
-        this.saving.set(false);
+    this.request.run(this.api.createInvoice(body), {
+      busy: this.saving,
+      success: (res) => `ออกใบแจ้งหนี้ ${res.invoiceNo} แล้ว`,
+      done: () => {
         this.issuePeriod.set(null);
-        this.toast.success(`ออกใบแจ้งหนี้ ${res.invoiceNo} แล้ว`);
         this.load();
-      },
-      error: (e) => {
-        this.saving.set(false);
-        this.toast.error(errorMessage(e));
       },
     });
   }
@@ -464,14 +460,13 @@ export class ContractDetailComponent {
   saveDueDate() {
     const p = this.dueEditPeriod();
     if (!p || !this.dueEditDate) return;
-    this.saving.set(true);
-    this.api.updatePeriodDueDate(this.id(), p.id, this.dueEditDate).pipe(finalize(() => this.saving.set(false))).subscribe({
-      next: () => {
+    this.request.run(this.api.updatePeriodDueDate(this.id(), p.id, this.dueEditDate), {
+      busy: this.saving,
+      success: `แก้วันควรวางบิลงวดที่ ${p.periodNo} แล้ว`,
+      done: () => {
         this.dueEditPeriod.set(null);
-        this.toast.success(`แก้วันควรวางบิลงวดที่ ${p.periodNo} แล้ว`);
         this.load();
       },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 
@@ -479,13 +474,10 @@ export class ContractDetailComponent {
   cancelContract() {
     const contractNo = this.contract()?.contractNo ?? '';
     if (!confirm(`ยืนยันการยกเลิกสัญญา ${contractNo}\nสถานะจะเปลี่ยนเป็นยกเลิก ข้อมูลเดิมยังเก็บไว้ครบ`)) return;
-    this.saving.set(true);
-    this.api.cancelContract(this.id()).pipe(finalize(() => this.saving.set(false))).subscribe({
-      next: () => {
-        this.toast.success(`ยกเลิกสัญญา ${contractNo} แล้ว`);
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    this.request.run(this.api.cancelContract(this.id()), {
+      busy: this.saving,
+      success: `ยกเลิกสัญญา ${contractNo} แล้ว`,
+      done: () => this.load(),
     });
   }
 
@@ -506,14 +498,13 @@ export class ContractDetailComponent {
       return;
     }
     if (this.saving()) return;
-    this.saving.set(true);
-    this.api.renewContract(this.id(), this.renewForm).pipe(finalize(() => this.saving.set(false))).subscribe({
-      next: (res) => {
-        this.toast.success(`สร้างสัญญาต่อเนื่อง ${res.contractNo} แล้ว`);
+    this.request.run(this.api.renewContract(this.id(), this.renewForm), {
+      busy: this.saving,
+      success: (res) => `สร้างสัญญาต่อเนื่อง ${res.contractNo} แล้ว`,
+      done: (res) => {
         this.renewOpen.set(false);
         this.router.navigate(['/contracts', res.id]);
       },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 }

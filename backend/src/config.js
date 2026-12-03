@@ -31,7 +31,8 @@ export const config = {
   uploadDir: process.env.UPLOAD_DIR || path.join(ROOT_DIR, 'uploads'),
   logDir: process.env.LOG_DIR || path.join(ROOT_DIR, 'logs'),
   maxUploadMb: Number(process.env.MAX_UPLOAD_MB || 10),
-  corsOrigin: process.env.CORS_ORIGIN || '*',
+  // ว่างไว้คือไม่เปิดให้เว็บอื่นเรียก API หน้าเว็บของระบบเรียกผ่าน nginx ที่เดียวกันอยู่แล้ว
+  corsOrigin: process.env.CORS_ORIGIN || '',
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
 };
 

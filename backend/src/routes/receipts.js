@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { clampLimit, dateStr, isoDate as isoDateRe, parse } from '../lib/validate.js';
+import { dateStr, isoDate as isoDateRe, parse } from '../lib/validate.js';
 import { todayIso } from '../lib/dates.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
+import { ilikeAny, paginate, searchClause } from '../lib/query.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
@@ -123,27 +124,21 @@ export default function receiptRoutes(db) {
         where.push(`r.issue_date <= $${params.length}`);
       }
       if (req.query.search) {
-        params.push(`%${req.query.search}%`);
-        const p = `$${params.length}`;
-        where.push(`(r.receipt_no ILIKE ${p} OR h.name ILIKE ${p} OR EXISTS (
-          SELECT 1 FROM receipt_items ri JOIN invoices i ON i.id = ri.invoice_id
-            LEFT JOIN contracts c ON c.id = i.contract_id
-           WHERE ri.receipt_id = r.id
-             AND (i.invoice_no ILIKE ${p} OR c.contract_no ILIKE ${p} OR i.contract_name ILIKE ${p})))`);
+        where.push(searchClause(params, req.query.search, ['r.receipt_no', 'h.name'], (p) => [
+          `EXISTS (SELECT 1 FROM receipt_items ri JOIN invoices i ON i.id = ri.invoice_id
+                     LEFT JOIN contracts c ON c.id = i.contract_id
+                    WHERE ri.receipt_id = r.id
+                      AND ${ilikeAny(p, ['i.invoice_no', 'c.contract_no', 'i.contract_name'])})`,
+        ]));
       }
-      const pageSize = clampLimit(req.query.page_size, 10, 200);
-      const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
       const whereSql = where.join(' AND ');
-      const [list, count] = await Promise.all([
-        db.query(
-          `${RECEIPT_SELECT} WHERE ${whereSql}
-            ORDER BY r.issue_date DESC, r.receipt_no DESC
-            LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
-          params,
-        ),
-        db.query(`SELECT count(*)::int AS n FROM receipts r JOIN hospitals h ON h.id = r.hospital_id WHERE ${whereSql}`, params),
-      ]);
-      res.json({ rows: list.rows.map(mapReceipt), total: count.rows[0].n, page, pageSize });
+      res.json(await paginate(db, {
+        selectSql: `${RECEIPT_SELECT} WHERE ${whereSql} ORDER BY r.issue_date DESC, r.receipt_no DESC`,
+        countSql: `SELECT count(*)::int AS n FROM receipts r JOIN hospitals h ON h.id = r.hospital_id WHERE ${whereSql}`,
+        params,
+        query: req.query,
+        mapRow: mapReceipt,
+      }));
     }),
   );
 

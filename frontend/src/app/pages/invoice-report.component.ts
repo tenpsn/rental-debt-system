@@ -11,7 +11,8 @@ import { Category, Hospital, LedgerRow } from '../core/models';
 import { MonthInputComponent } from '../core/month-input.component';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { EXCEL_FONT, EXCEL_TITLE_FONT, autoFitColumns, createWorkbook, downloadWorkbook } from '../core/excel';
-import { PAYMENT_STATE_LABEL, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { PAYMENT_STATE_LABEL, endOfMonth, monthRangeLabel, thaiDate, thaiDateShort, thaiMonth, todayIso } from '../core/format';
+import { debounce, createPrinter } from '../core/page-helpers';
 
 type Column = 'date' | 'no' | 'customer' | 'desc' | 'contract' | 'period' | 'amount' | 'vat' | 'total'
   | 'wht' | 'received' | 'balance' | 'state' | 'note';
@@ -63,7 +64,6 @@ const COLUMN_LABEL: Record<Column, string> = {
 };
 const GROUP_LABEL: Record<GroupBy, string> = { month: 'เดือน', customer: 'ลูกค้า', none: 'ไม่จัดกลุ่ม' };
 const MONEY_COLUMNS: Column[] = ['amount', 'vat', 'total', 'wht', 'received', 'balance'];
-const MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 
 interface Totals { amount: number; vat: number; total: number; wht: number; received: number; balance: number }
 interface Group { key: string; label: string; rows: LedgerRow[]; totals: Totals }
@@ -285,7 +285,8 @@ export class InvoiceReportComponent {
   hospitalId: string | null = null;
   groupBy: GroupBy = 'month';
   search = '';
-  private timer?: ReturnType<typeof setTimeout>;
+  // รอพิมพ์เสร็จก่อนค่อยค้นหา
+  readonly debouncedLoad = debounce(() => this.load());
 
   readonly groups = computed<Group[]>(() => {
     this.groupVersion();
@@ -298,7 +299,7 @@ export class InvoiceReportComponent {
         label = 'ไม่มีวันที่';
       } else if (this.groupBy === 'month') {
         key = r.issueDate!.slice(0, 7);
-        label = `${MONTHS[Number(key.slice(5, 7)) - 1]} ${Number(key.slice(0, 4)) + 543}`;
+        label = thaiMonth(key);
       } else if (this.groupBy === 'customer') {
         key = r.hospitalId;
         label = r.hospitalName;
@@ -386,9 +387,7 @@ export class InvoiceReportComponent {
   }
 
   rangeLabel() {
-    const fmt = (m: string) => (m ? `${MONTHS[Number(m.slice(5, 7)) - 1]} ${Number(m.slice(0, 4)) + 543}` : '');
-    if (!this.monthFrom && !this.monthTo) return 'ทุกเดือน';
-    return `${fmt(this.monthFrom) || 'เริ่มต้น'} ถึง ${fmt(this.monthTo) || 'ปัจจุบัน'}`;
+    return monthRangeLabel(this.monthFrom, this.monthTo, 'ทุกเดือน');
   }
 
   // สรุปตัวกรองที่เลือกไว้เป็นข้อความเดียว ตัวไหนไม่ได้เลือกไม่ต้องใส่
@@ -431,20 +430,12 @@ export class InvoiceReportComponent {
     this.pager.reset();
   }
 
-  debouncedLoad() {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.load(), 350);
-  }
-
   // แปลงเดือนที่เลือกเป็นช่วงวันที่ ตั้งแต่วันแรกถึงวันสุดท้ายของเดือน
   private monthRange() {
-    let dateTo = '';
-    if (this.monthTo) {
-      const [y, m] = this.monthTo.split('-').map(Number);
-      const last = new Date(y, m, 0).getDate();
-      dateTo = `${this.monthTo}-${String(last).padStart(2, '0')}`;
-    }
-    return { date_from: this.monthFrom ? `${this.monthFrom}-01` : '', date_to: dateTo };
+    return {
+      date_from: this.monthFrom ? `${this.monthFrom}-01` : '',
+      date_to: this.monthTo ? endOfMonth(this.monthTo) : '',
+    };
   }
 
   load() {
@@ -472,13 +463,7 @@ export class InvoiceReportComponent {
   }
 
   // แสดงทุกแถวก่อนพิมพ์ พิมพ์เสร็จแล้วกลับไปแบ่งหน้าเหมือนเดิม
-  print() {
-    this.printing.set(true);
-    setTimeout(() => {
-      window.print();
-      this.printing.set(false);
-    });
-  }
+  readonly print = createPrinter(this.printing);
 
   readonly exporting = signal(false);
 

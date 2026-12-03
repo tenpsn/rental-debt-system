@@ -1,21 +1,21 @@
 import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
-import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { ToastService } from '../core/toast.service';
+import { RequestService } from '../core/request.service';
+import { AttachmentCardComponent } from '../core/attachment-card.component';
 import { errorMessage } from '../core/auth.interceptor';
 import { PaymentDetail } from '../core/models';
 import {
-  PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL, baht, fileIcon, fileSize, thaiDate, thaiDateShort, thaiDateTime,
+  PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL, baht, thaiDate, thaiDateShort, thaiDateTime,
 } from '../core/format';
 
 // หน้ารายละเอียดการรับชำระแบบโอนหรือเงินสด หน้าตาเหมือนหน้ารายละเอียดเช็ค
 @Component({
   selector: 'app-payment-detail',
   standalone: true,
-  imports: [CommonModule, RouterLink],
+  imports: [CommonModule, RouterLink, AttachmentCardComponent],
   template: `
     @if (pay(); as p) {
       <div class="page-head">
@@ -116,40 +116,9 @@ import {
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <h2>สลิปโอนเงิน</h2>
-              @if ((auth.canInvoice() || auth.isRep()) && !cancelled()) {
-                <label class="btn sm primary" style="cursor:pointer">
-                  + อัปโหลด
-                  <input type="file" accept=".pdf,image/*" hidden (change)="upload(p.id, $event)" />
-                </label>
-              }
-            </div>
-            <div class="card-body">
-              <div class="file-list">
-                @for (f of p.attachments; track f.id) {
-                  <div class="file-item">
-                    <a class="file-pill" href="#" [title]="f.fileName" (click)="openFile($event, f.id)">
-                      <span class="file-ico">{{ fileIcon(f.mimeType) }}</span>
-                      <span>
-                        <b>{{ f.fileName }}</b>
-                        <small class="muted">{{ fileSize(f.sizeBytes) }} · {{ thaiDateTime(f.createdAt) }}</small>
-                      </span>
-                    </a>
-                    @if (auth.canDeleteAttachment()) {
-                      <button type="button" class="file-del" title="ลบไฟล์" [attr.aria-label]="'ลบไฟล์ ' + f.fileName"
-                              [disabled]="deletingFile()" (click)="deleteFile(f.id, f.fileName)">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" /></svg>
-                      </button>
-                    }
-                  </div>
-                } @empty {
-                  <div class="small muted">ยังไม่มีสลิป</div>
-                }
-              </div>
-            </div>
-          </div>
+          <app-attachment-card title="สลิปโอนเงิน" entityType="PAYMENT" [entityId]="p.id" [files]="p.attachments"
+                               [canUpload]="(auth.canInvoice() || auth.isRep()) && !cancelled()"
+                               uploadSuccess="อัปโหลดสลิปแล้ว" emptyText="ยังไม่มีสลิป" (changed)="load()" />
         </div>
       </div>
     } @else {
@@ -169,21 +138,18 @@ export class PaymentDetailComponent {
 
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
-  private toast = inject(ToastService);
+  private request = inject(RequestService);
 
   readonly pay = signal<PaymentDetail | null>(null);
   readonly loadError = signal('');
   // กันกดปุ่มซ้ำระหว่างรอผล
   readonly busy = signal(false);
-  readonly deletingFile = signal(false);
   readonly cancelled = computed(() => this.pay()?.status === 'CANCELLED');
 
   readonly baht = baht;
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
   readonly thaiDateTime = thaiDateTime;
-  readonly fileSize = fileSize;
-  readonly fileIcon = fileIcon;
   readonly methodLabel = (m: string | null) => (m ? PAYMENT_METHOD_LABEL[m] ?? m : 'ไม่ระบุ');
   readonly paymentState = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
   readonly paymentTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
@@ -222,47 +188,10 @@ export class PaymentDetailComponent {
       '',
     );
     if (reason === null) return;
-    this.busy.set(true);
-    this.api.cancelPayment(p.id, reason.trim()).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('ยกเลิกรายการรับชำระแล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    this.request.run(this.api.cancelPayment(p.id, reason.trim()), {
+      busy: this.busy,
+      success: 'ยกเลิกรายการรับชำระแล้ว',
+      done: () => this.load(),
     });
-  }
-
-  upload(paymentId: string, ev: Event) {
-    const input = ev.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    // ล้างช่องเลือกไฟล์ทันที จะได้เลือกไฟล์เดิมซ้ำได้
-    input.value = '';
-    this.api.uploadAttachment('PAYMENT', paymentId, file).subscribe({
-      next: () => {
-        this.toast.success('อัปโหลดสลิปแล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  // ลบสลิป ถามยืนยันก่อนเพราะลบแล้วกู้คืนไม่ได้
-  deleteFile(attachmentId: string, fileName: string) {
-    if (this.deletingFile()) return;
-    if (!confirm(`ลบไฟล์ "${fileName}" หรือไม่ ลบแล้วกู้คืนไม่ได้`)) return;
-    this.deletingFile.set(true);
-    this.api.deleteAttachment(attachmentId).pipe(finalize(() => this.deletingFile.set(false))).subscribe({
-      next: () => {
-        this.toast.success('ลบไฟล์แล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  openFile(event: Event, attachmentId: string) {
-    event.preventDefault();
-    this.api.openAttachment(attachmentId).subscribe();
   }
 }

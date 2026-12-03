@@ -10,6 +10,7 @@ import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital, Invoice, User } from '../core/models';
 import { PAYMENT_STATE_LABEL, baht, thaiDate, thaiDateShort } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
+import { debounce } from '../core/page-helpers';
 
 @Component({
   selector: 'app-invoices',
@@ -177,18 +178,14 @@ export class InvoicesComponent {
   readonly stateLabel = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
   readonly stateTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
 
-  private timer?: ReturnType<typeof setTimeout>;
+  // รอพิมพ์เสร็จก่อนค่อยค้นหา
+  readonly debouncedLoad = debounce(() => this.load());
 
   constructor() {
     this.api.hospitals().subscribe((r) => this.hospitals.set(r));
     this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.api.categories().subscribe((c) => this.categories.set(c));
     this.load();
-  }
-
-  debouncedLoad() {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.load(), 350);
   }
 
   // เปลี่ยนตัวกรองแล้ว กลับไปหน้าแรก

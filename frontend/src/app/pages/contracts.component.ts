@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -8,6 +8,7 @@ import { AuthService } from '../core/auth.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Contract, Region, User } from '../core/models';
 import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRACT_TYPE_TONE, baht, compactBaht, percent, thaiDate } from '../core/format';
+import { debounce } from '../core/page-helpers';
 
 @Component({
   selector: 'app-contracts',
@@ -183,19 +184,13 @@ export class ContractsComponent {
     return Math.round((Number(amount) || 0) * (100 + (Number(rate) || 0))) / 100;
   }
 
-  private timer?: ReturnType<typeof setTimeout>;
-  // ออกจากหน้านี้แล้วยกเลิกการค้นหาที่รออยู่
-  private readonly clearTimer = inject(DestroyRef).onDestroy(() => clearTimeout(this.timer));
+  // รอพิมพ์เสร็จก่อนค่อยค้นหา
+  readonly debouncedLoad = debounce(() => this.load());
 
   constructor() {
     this.api.regions().subscribe((r) => this.regions.set(r));
     this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.load();
-  }
-
-  debouncedLoad() {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.load(), 350);
   }
 
   load() {

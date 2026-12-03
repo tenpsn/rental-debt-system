@@ -2,17 +2,18 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
+import { RequestService } from '../core/request.service';
 import { PagerComponent, ServerPager } from '../core/pager.component';
 import { errorMessage } from '../core/auth.interceptor';
 import { EligibleInvoice, Hospital, Receipt, ReceiptType } from '../core/models';
 import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDateShort, todayIso } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 import { ModalDirective } from '../core/modal.directive';
+import { debounce } from '../core/page-helpers';
 
 @Component({
   selector: 'app-receipts',
@@ -200,6 +201,7 @@ import { ModalDirective } from '../core/modal.directive';
 export class ReceiptsComponent {
   private api = inject(ApiService);
   private toast = inject(ToastService);
+  private request = inject(RequestService);
   private router = inject(Router);
   private route = inject(ActivatedRoute);
   readonly auth = inject(AuthService);
@@ -242,7 +244,8 @@ export class ReceiptsComponent {
   readonly typeLabel = (t: string) => RECEIPT_TYPE_LABEL[t]?.text ?? t;
   readonly typeTone = (t: string) => RECEIPT_TYPE_LABEL[t]?.tone ?? '';
 
-  private timer?: ReturnType<typeof setTimeout>;
+  // รอพิมพ์เสร็จก่อนค่อยค้นหา
+  readonly debouncedLoad = debounce(() => this.load());
 
   constructor() {
     this.api.hospitals().subscribe((r) => this.hospitals.set(r));
@@ -254,11 +257,6 @@ export class ReceiptsComponent {
 
   private blankForm() {
     return { hospitalId: null as string | null, receiptType: 'TAX_INVOICE' as ReceiptType, issueDate: todayIso() as string | null, note: '' };
-  }
-
-  debouncedLoad() {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.load(), 350);
   }
 
   load() {
@@ -323,14 +321,13 @@ export class ReceiptsComponent {
     this.eligible.set([]);
     this.picked.set(new Set());
     if (!hospitalId) return;
-    this.eligibleLoading.set(true);
-    this.api.eligibleInvoices(hospitalId).pipe(finalize(() => this.eligibleLoading.set(false))).subscribe({
-      next: (rows) => {
+    this.request.run(this.api.eligibleInvoices(hospitalId), {
+      busy: this.eligibleLoading,
+      done: (rows) => {
         if (hospitalId !== this.form.hospitalId) return;
         this.eligible.set(rows);
         if (preselect && rows.some((r) => r.id === preselect)) this.picked.set(new Set([preselect]));
       },
-      error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 
@@ -350,23 +347,20 @@ export class ReceiptsComponent {
     if (!this.form.issueDate) return this.toast.error('กรุณาระบุวันที่ออก');
     if (!this.picked().size) return this.toast.error('กรุณาเลือกใบแจ้งหนี้อย่างน้อย 1 ใบ');
     if (this.busy()) return;
-    this.busy.set(true);
-    this.api
-      .createReceipt({
-        hospitalId: this.form.hospitalId,
-        receiptType: this.form.receiptType,
-        issueDate: this.form.issueDate,
-        invoiceIds: [...this.picked()],
-        note: this.form.note || null,
-      })
-      .pipe(finalize(() => this.busy.set(false)))
-      .subscribe({
-        next: (res) => {
-          this.toast.success(`ออกใบเสร็จ ${res.receiptNo} แล้ว`);
-          this.createOpen.set(false);
-          this.router.navigate(['/receipts', res.id]);
-        },
-        error: (e) => this.toast.error(errorMessage(e)),
-      });
+    const body = {
+      hospitalId: this.form.hospitalId,
+      receiptType: this.form.receiptType,
+      issueDate: this.form.issueDate,
+      invoiceIds: [...this.picked()],
+      note: this.form.note || null,
+    };
+    this.request.run(this.api.createReceipt(body), {
+      busy: this.busy,
+      success: (res) => `ออกใบเสร็จ ${res.receiptNo} แล้ว`,
+      done: (res) => {
+        this.createOpen.set(false);
+        this.router.navigate(['/receipts', res.id]);
+      },
+    });
   }
 }

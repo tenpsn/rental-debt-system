@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { asyncHandler } from '../lib/errors.js';
 import { authorize } from '../middleware/auth.js';
 import { createReportsService } from '../services/reports.js';
+import { docKey, lookupDocRefs } from '../lib/doc-ref.js';
+import { searchClause } from '../lib/query.js';
 
 function filtersFrom(req) {
   const f = {
@@ -88,8 +90,7 @@ export default function reportRoutes(db) {
         where.push(`action = $${params.length}`);
       }
       if (req.query.search) {
-        params.push(`%${req.query.search}%`);
-        where.push(`(actor_email ILIKE $${params.length} OR entity_id ILIKE $${params.length})`);
+        where.push(searchClause(params, req.query.search, ['actor_email', 'entity_id']));
       }
       const { rows } = await db.query(
         `SELECT id, actor_email, action, entity_type, entity_id, payload, ip_address, created_at
@@ -97,6 +98,16 @@ export default function reportRoutes(db) {
           ORDER BY created_at DESC`,
         params,
       );
+      // บันทึกไฟล์แนบรุ่นเก่าไม่ได้เก็บเลขที่เอกสาร ให้หาจากเอกสารที่ยังอยู่
+      const missing = rows
+        .filter((r) => r.entity_type === 'ATTACHMENT' && r.payload?.entityId && !r.payload.docNo)
+        .map((r) => ({ entityType: r.payload.entityType, entityId: r.payload.entityId }));
+      const refs = missing.length ? await lookupDocRefs(db, missing) : new Map();
+      for (const r of rows) {
+        if (r.entity_type !== 'ATTACHMENT' || !r.payload?.entityId || r.payload.docNo) continue;
+        const ref = refs.get(docKey(r.payload.entityType, r.payload.entityId));
+        if (ref) r.payload = { ...r.payload, docNo: ref };
+      }
       res.json(
         rows.map((r) => ({
           id: Number(r.id),

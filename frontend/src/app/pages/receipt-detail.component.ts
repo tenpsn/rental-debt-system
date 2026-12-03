@@ -1,10 +1,9 @@
 import { Component, effect, inject, input, signal, untracked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
-import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { ToastService } from '../core/toast.service';
+import { RequestService } from '../core/request.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { ReceiptDetail } from '../core/models';
 import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDate, thaiDateShort, thaiDateTime } from '../core/format';
@@ -108,7 +107,7 @@ import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDate, thaiDateShort, thaiDateTime 
 export class ReceiptDetailComponent {
   readonly id = input.required<string>();
   private api = inject(ApiService);
-  private toast = inject(ToastService);
+  private request = inject(RequestService);
   readonly auth = inject(AuthService);
 
   readonly receipt = signal<ReceiptDetail | null>(null);
@@ -152,13 +151,10 @@ export class ReceiptDetailComponent {
     if (this.busy()) return;
     const reason = prompt(`ยกเลิกใบเสร็จ ${r.receiptNo} หรือไม่ ระบุเหตุผล (ไม่บังคับ)`, '');
     if (reason === null) return;
-    this.busy.set(true);
-    this.api.cancelReceipt(r.id, reason.trim()).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('ยกเลิกใบเสร็จแล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    this.request.run(this.api.cancelReceipt(r.id, reason.trim()), {
+      busy: this.busy,
+      success: 'ยกเลิกใบเสร็จแล้ว',
+      done: () => this.load(),
     });
   }
 }

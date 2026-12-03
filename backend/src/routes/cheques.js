@@ -5,6 +5,7 @@ import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
+import { searchClause } from '../lib/query.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 
@@ -100,8 +101,7 @@ export default function chequeRoutes(db) {
       }
       if (req.query.not_at_company === 'true') where.push('ch.company_received_date IS NULL');
       if (req.query.search) {
-        params.push(`%${req.query.search}%`);
-        where.push(`(ch.cheque_no ILIKE $${params.length} OR ch.bank_name ILIKE $${params.length} OR h.name ILIKE $${params.length})`);
+        where.push(searchClause(params, req.query.search, ['ch.cheque_no', 'ch.bank_name', 'h.name']));
       }
 
       const { rows } = await db.query(

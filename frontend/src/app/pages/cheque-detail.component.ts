@@ -1,23 +1,24 @@
 import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
-import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
+import { RequestService } from '../core/request.service';
+import { AttachmentCardComponent } from '../core/attachment-card.component';
 import { errorMessage } from '../core/auth.interceptor';
 import { ChequeDetail } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
 import {
   CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, NEXT_CHEQUE_STATUS, PAYMENT_STATE_LABEL,
-  baht, fileIcon, fileSize, thaiDate, thaiDateShort, thaiDateTime,
+  baht, thaiDate, thaiDateShort, thaiDateTime,
 } from '../core/format';
 
 @Component({
   selector: 'app-cheque-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, AttachmentCardComponent],
   template: `
     @if (ch(); as c) {
       <div class="page-head">
@@ -133,40 +134,8 @@ import {
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <h2>ไฟล์ scan เช็ค</h2>
-              @if (c.status !== 'CANCELLED') {
-                <label class="btn sm primary" style="cursor:pointer">
-                  + อัปโหลด
-                  <input type="file" accept=".pdf,image/*" hidden (change)="upload(c.id, $event)" />
-                </label>
-              }
-            </div>
-            <div class="card-body">
-              <div class="file-list">
-                @for (f of c.attachments; track f.id) {
-                  <div class="file-item">
-                    <a class="file-pill" href="#" [title]="f.fileName" (click)="openFile($event, f.id)">
-                      <span class="file-ico">{{ fileIcon(f.mimeType) }}</span>
-                      <span>
-                        <b>{{ f.fileName }}</b>
-                        <small class="muted">{{ fileSize(f.sizeBytes) }} · {{ thaiDateTime(f.createdAt) }}</small>
-                      </span>
-                    </a>
-                    @if (auth.canDeleteAttachment()) {
-                      <button type="button" class="file-del" title="ลบไฟล์" [attr.aria-label]="'ลบไฟล์ ' + f.fileName"
-                              [disabled]="deletingFile()" (click)="deleteFile(f.id, f.fileName)">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" /></svg>
-                      </button>
-                    }
-                  </div>
-                } @empty {
-                  <div class="small muted">ยังไม่มีไฟล์ scan เช็ค</div>
-                }
-              </div>
-            </div>
-          </div>
+          <app-attachment-card title="ไฟล์ scan เช็ค" entityType="CHEQUE" [entityId]="c.id" [files]="c.attachments"
+                               [canUpload]="c.status !== 'CANCELLED'" emptyText="ยังไม่มีไฟล์ scan เช็ค" (changed)="load()" />
         </div>
       </div>
     } @else {
@@ -182,8 +151,6 @@ import {
   `,
 })
 export class ChequeDetailComponent {
-  // กันกดลบไฟล์ซ้ำระหว่างรอผล
-  readonly deletingFile = signal(false);
   // ข้อความเมื่อโหลดข้อมูลหลักของหน้าไม่สำเร็จ
   readonly loadError = signal('');
   // กันกดปุ่มบันทึกซ้ำระหว่างรอผล
@@ -193,6 +160,7 @@ export class ChequeDetailComponent {
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
   private toast = inject(ToastService);
+  private request = inject(RequestService);
 
   readonly ch = signal<ChequeDetail | null>(null);
   newStatus = 'RECEIVED';
@@ -216,8 +184,6 @@ export class ChequeDetailComponent {
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
   readonly thaiDateTime = thaiDateTime;
-  readonly fileSize = fileSize;
-  readonly fileIcon = fileIcon;
   readonly statusLabel = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
   readonly deliveryLabel = (m: string) => CHEQUE_DELIVERY_LABEL[m] ?? m;
   readonly paymentState = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
@@ -241,13 +207,10 @@ export class ChequeDetailComponent {
       '',
     );
     if (reason === null) return;
-    this.busy.set(true);
-    this.api.cancelCheque(c.id, reason.trim()).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success(`ยกเลิกเช็คเลขที่ ${c.chequeNo} แล้ว`);
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    this.request.run(this.api.cancelCheque(c.id, reason.trim()), {
+      busy: this.busy,
+      success: `ยกเลิกเช็คเลขที่ ${c.chequeNo} แล้ว`,
+      done: () => this.load(),
     });
   }
 
@@ -279,26 +242,6 @@ export class ChequeDetailComponent {
     });
   }
 
-  // ลบไฟล์แนบ ถามยืนยันก่อนเพราะลบแล้วกู้คืนไม่ได้
-  deleteFile(attachmentId: string, fileName: string) {
-    if (this.deletingFile()) return;
-    if (!confirm(`ลบไฟล์ "${fileName}" หรือไม่ ลบแล้วกู้คืนไม่ได้`)) return;
-    this.deletingFile.set(true);
-    this.api.deleteAttachment(attachmentId).pipe(finalize(() => this.deletingFile.set(false))).subscribe({
-      next: () => {
-        this.toast.success('ลบไฟล์แล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  // เปิดไฟล์แนบในแท็บใหม่ ถ้าเปิดไม่ได้ให้แจ้งผู้ใช้
-  openFile(event: Event, attachmentId: string) {
-    event.preventDefault();
-    this.api.openAttachment(attachmentId).subscribe();
-  }
-
   updateStatus() {
     if (this.busy()) return;
     const c = this.ch();
@@ -308,31 +251,13 @@ export class ChequeDetailComponent {
       this.toast.error(`กรุณาเลือก${label}ก่อนอัปเดตสถานะ`);
       return;
     }
-    this.busy.set(true);
     const body: Record<string, string> = { status: this.newStatus };
     if (this.newStatus === 'DEPOSITED' && this.statusDate) body['depositedDate'] = this.statusDate;
     if (this.newStatus === 'CLEARED' && this.statusDate) body['clearedDate'] = this.statusDate;
-    this.api.updateCheque(this.id(), body).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('อัปเดตสถานะเช็คแล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  upload(chequeId: string, ev: Event) {
-    const input = ev.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    // ล้างช่องเลือกไฟล์ทันที ไม่ว่าอัปโหลดสำเร็จหรือไม่ จะได้เลือกไฟล์เดิมซ้ำได้
-    input.value = '';
-    this.api.uploadAttachment('CHEQUE', chequeId, file).subscribe({
-      next: () => {
-        this.toast.success('อัปโหลดไฟล์แล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    this.request.run(this.api.updateCheque(this.id(), body), {
+      busy: this.busy,
+      success: 'อัปเดตสถานะเช็คแล้ว',
+      done: () => this.load(),
     });
   }
 }

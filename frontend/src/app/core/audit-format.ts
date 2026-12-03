@@ -14,6 +14,8 @@ export const ENTITY_LABEL: Record<string, string> = {
   INVOICE: 'ใบแจ้งหนี้',
   INVOICE_DELIVERY: 'ประวัติการจัดส่ง',
   RECEIPT: 'ใบเสร็จ',
+  PAYMENT: 'รับชำระ',
+  INVOICE_PAYMENT: 'รับชำระ',
   CHEQUE: 'เช็ค',
   CONTRACT: 'สัญญา',
   HOSPITAL: 'โรงพยาบาล',
@@ -54,7 +56,7 @@ const FIELD_LABEL: Record<string, string> = {
 const HIDDEN = new Set([
   'id', 'invoiceId', 'invoice_id', 'entityId', 'entity_id', 'hospitalId', 'hospital_id', 'contractId', 'contract_id',
   'periodId', 'period_id', 'periodIds', 'recorded_by', 'created_at', 'updated_at', 'uploaded_by', 'receivedBy',
-  'password', 'stored_name', 'regionId', 'repId', 'equipment', 'invoices', 'allocations', 'deleted', 'before', 'after',
+  'password', 'stored_name', 'docNo', 'regionId', 'repId', 'equipment', 'invoices', 'allocations', 'deleted', 'before', 'after',
 ]);
 
 const MONEY = new Set(['amount', 'vat', 'total', 'totalAmount', 'allocatedTotal', 'outstandingBefore', 'periodAmount', 'unitPrice']);
@@ -109,8 +111,10 @@ function flatLines(data: Record<string, unknown>): AuditLine[] {
   const entries = Object.entries(data).sort(([a], [b]) => rank(a) - rank(b));
   for (const [key, raw] of entries) {
     if (HIDDEN.has(key)) continue;
-    const value = formatValue(key, raw);
+    let value = formatValue(key, raw);
     if (!value) continue;
+    // ไฟล์แนบ บอกเลขที่เอกสารต่อท้ายประเภท เช่น ใบแจ้งหนี้ GD-IV69-12/001
+    if (key === 'entityType' && data['docNo']) value += ' ' + String(data['docNo']);
     lines.push({ label: FIELD_LABEL[key] ?? key, value });
   }
   return lines;

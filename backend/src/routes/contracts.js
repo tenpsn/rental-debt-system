@@ -5,6 +5,7 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
+import { ilikeAny, searchClause } from '../lib/query.js';
 import { regeneratePeriods, buildPeriods, openEndDate, syncPeriods } from '../services/periods.js';
 
 
@@ -211,14 +212,13 @@ export default function contractRoutes(db) {
         where.push(`c.contract_type::text = $${params.length}`);
       }
       if (req.query.search) {
-        params.push(`%${req.query.search}%`);
         // ค้นได้ทั้งเลขสัญญา เลขใบแจ้งหนี้ และเลขใบเสร็จของสัญญานั้น
-        const p = `$${params.length}`;
-        where.push(`(c.contract_no ILIKE ${p} OR h.name ILIKE ${p}
-          OR EXISTS (SELECT 1 FROM invoices i
-                      LEFT JOIN receipt_items ri ON ri.invoice_id = i.id
-                      LEFT JOIN receipts r ON r.id = ri.receipt_id
-                     WHERE i.contract_id = c.id AND (i.invoice_no ILIKE ${p} OR r.receipt_no ILIKE ${p})))`);
+        where.push(searchClause(params, req.query.search, ['c.contract_no', 'h.name'], (p) => [
+          `EXISTS (SELECT 1 FROM invoices i
+                    LEFT JOIN receipt_items ri ON ri.invoice_id = i.id
+                    LEFT JOIN receipts r ON r.id = ri.receipt_id
+                   WHERE i.contract_id = c.id AND ${ilikeAny(p, ['i.invoice_no', 'r.receipt_no'])})`,
+        ]));
       }
 
       const { rows } = await db.query(

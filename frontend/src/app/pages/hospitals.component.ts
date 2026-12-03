@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
@@ -6,6 +6,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { Hospital, Region, User } from '../core/models';
 import { HospitalFormComponent } from '../core/hospital-form.component';
+import { debounce } from '../core/page-helpers';
 
 @Component({
   selector: 'app-hospitals',
@@ -105,22 +106,16 @@ export class HospitalsComponent {
   regionId: number | null = null;
   repId: string | null = null;
 
-  private timer?: ReturnType<typeof setTimeout>;
-  // ออกจากหน้านี้แล้วยกเลิกการค้นหาที่รออยู่
-  private readonly clearTimer = inject(DestroyRef).onDestroy(() => clearTimeout(this.timer));
+  // รอพิมพ์เสร็จก่อนค่อยค้นหา
+  readonly debouncedLoad = debounce(() => {
+    this.pager.reset();
+    this.load();
+  });
 
   constructor() {
     this.api.regions().subscribe((r) => this.regions.set(r));
     this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.load();
-  }
-
-  debouncedLoad() {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.pager.reset();
-      this.load();
-    }, 350);
   }
 
   load() {

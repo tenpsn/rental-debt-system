@@ -5,6 +5,7 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { parse } from '../lib/validate.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
+import { searchClause } from '../lib/query.js';
 import { INVITE_DAYS, newInviteToken, hashInviteToken, unusablePassword } from '../lib/invite.js';
 
 const hospitalSchema = z.object({
@@ -81,8 +82,7 @@ export default function masterRoutes(db) {
         where.push(`h.region_id = $${params.length}`);
       }
       if (req.query.search) {
-        params.push(`%${req.query.search}%`);
-        where.push(`(h.name ILIKE $${params.length} OR h.code ILIKE $${params.length})`);
+        where.push(searchClause(params, req.query.search, ['h.name', 'h.code']));
       }
       const { rows } = await db.query(
         `SELECT h.*, r.name AS region_name, u.full_name AS rep_name,

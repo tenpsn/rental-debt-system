@@ -11,8 +11,26 @@ export function todayIso(): string {
   return TODAY_FORMATTER.format(new Date());
 }
 
-const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
-const THAI_MONTHS_LONG = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+export const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+export const THAI_MONTHS_LONG = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+
+// ชื่อเดือนเต็มกับปี พ.ศ. จากค่าแบบ 2026-01 เช่น มกราคม 2569
+export function thaiMonth(month: string): string {
+  return `${THAI_MONTHS_LONG[Number(month.slice(5, 7)) - 1]} ${Number(month.slice(0, 4)) + 543}`;
+}
+
+// วันสุดท้ายของเดือน จากค่าแบบ 2026-02 ได้ 2026-02-28
+export function endOfMonth(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+}
+
+// ข้อความช่วงเดือน เช่น มกราคม 2569 ถึง ปัจจุบัน
+// ถ้าไม่ได้เลือกทั้งสองช่องและส่ง whenEmpty มา จะใช้ข้อความนั้นแทน
+export function monthRangeLabel(monthFrom: string, monthTo: string, whenEmpty?: string): string {
+  if (!monthFrom && !monthTo && whenEmpty) return whenEmpty;
+  return `${monthFrom ? thaiMonth(monthFrom) : 'เริ่มต้น'} ถึง ${monthTo ? thaiMonth(monthTo) : 'ปัจจุบัน'}`;
+}
 
 /** 20 พ.ย. 2569 */
 export function thaiDate(value?: string | null, long = false): string {

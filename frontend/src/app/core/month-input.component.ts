@@ -1,9 +1,7 @@
 import { Component, ElementRef, Injector, OnDestroy, afterNextRender, computed, forwardRef, inject, input, signal, viewChild } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
-import { todayIso } from './format';
+import { THAI_MONTHS_LONG, THAI_MONTHS_SHORT, todayIso } from './format';
 
-const MONTHS_LONG = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
-const MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 const PANEL_MIN_WIDTH = 209;
 const GAP = 6;
 
@@ -148,8 +146,8 @@ export class MonthInputComponent implements ControlValueAccessor, OnDestroy {
   private trigger = viewChild<ElementRef<HTMLButtonElement>>('trigger');
   private panel = viewChild<ElementRef<HTMLDivElement>>('panel');
 
-  readonly monthsShort = MONTHS_SHORT;
-  readonly monthsLong = MONTHS_LONG;
+  readonly monthsShort = THAI_MONTHS_SHORT;
+  readonly monthsLong = THAI_MONTHS_LONG;
 
   readonly value = signal('');
   readonly disabled = signal(false);
@@ -160,7 +158,7 @@ export class MonthInputComponent implements ControlValueAccessor, OnDestroy {
   readonly displayText = computed(() => {
     const parsed = parseMonth(this.value());
     if (!parsed) return this.placeholder();
-    return `${MONTHS_LONG[parsed.month]} ${parsed.year + 543}`;
+    return `${THAI_MONTHS_LONG[parsed.month]} ${parsed.year + 543}`;
   });
 
   private onChange: (value: string) => void = () => {};

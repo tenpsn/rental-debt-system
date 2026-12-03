@@ -8,17 +8,17 @@ import { AuthService } from '../core/auth.service';
 import {
   AgingRow, DeliveryCoverageRow, GroupRow, Region, UninvoicedPeriod, UnpaidInvoice, User,
 } from '../core/models';
-import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, endOfMonth, monthRangeLabel, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
 import { MonthInputComponent } from '../core/month-input.component';
 import type { Workbook } from 'exceljs';
 import { EXCEL_COUNT, EXCEL_DATE, EXCEL_MONEY, ExcelColumn, addTableSheet, createWorkbook, downloadWorkbook, excelDate } from '../core/excel';
 import { errorMessage } from '../core/auth.interceptor';
 import { Pager, PagerComponent } from '../core/pager.component';
+import { createPrinter } from '../core/page-helpers';
 
 type Tab = 'rep' | 'hospital' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
 type LoadKey = 'groups' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
 
-const MONTH_NAMES = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 
 @Component({
   selector: 'app-reports',
@@ -353,30 +353,23 @@ export class ReportsComponent {
     this.loadAll();
   }
 
-  // วันสุดท้ายของเดือนที่เลือก
-  private endOfMonth(month: string) {
-    const [y, m] = month.split('-').map(Number);
-    return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
-  }
-
   // ยอดคงค้างคิด ณ วันสิ้นเดือนที่เลือก ถ้าเป็นเดือนนี้หรือเดือนหน้าให้คิดถึงวันนี้
   get asOf() {
     const today = todayIso();
     if (!this.monthTo) return today;
-    const end = this.endOfMonth(this.monthTo);
+    const end = endOfMonth(this.monthTo);
     return end < today ? end : today;
   }
 
   rangeLabel() {
-    const fmt = (m: string) => `${MONTH_NAMES[Number(m.slice(5, 7)) - 1]} ${Number(m.slice(0, 4)) + 543}`;
-    return `${this.monthFrom ? fmt(this.monthFrom) : 'เริ่มต้น'} ถึง ${this.monthTo ? fmt(this.monthTo) : 'ปัจจุบัน'}`;
+    return monthRangeLabel(this.monthFrom, this.monthTo);
   }
 
   private filters() {
     return {
       as_of: this.asOf,
       date_from: this.monthFrom ? `${this.monthFrom}-01` : '',
-      date_to: this.monthTo ? this.endOfMonth(this.monthTo) : '',
+      date_to: this.monthTo ? endOfMonth(this.monthTo) : '',
       region_id: this.regionId,
       rep_id: this.repId,
     };
@@ -487,13 +480,7 @@ export class ReportsComponent {
   }
 
   // แสดงทุกแถวก่อนพิมพ์ พิมพ์เสร็จแล้วกลับไปแบ่งหน้าเหมือนเดิม
-  print() {
-    this.printing.set(true);
-    setTimeout(() => {
-      window.print();
-      this.printing.set(false);
-    });
-  }
+  readonly print = createPrinter(this.printing);
 
   tabTitle() {
     const titles: Record<Tab, string> = {
