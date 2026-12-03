@@ -32,6 +32,7 @@ export interface Hospital {
   repId: string | null;
   repName: string | null;
   address?: string | null;
+  taxId?: string | null;
   contactName?: string | null;
   contactPhone?: string | null;
   contactEmail?: string | null;
@@ -90,6 +91,9 @@ export interface Period {
 }
 
 export interface ContractDetail extends Contract {
+  hospitalAddress: string | null;
+  hospitalTaxId: string | null;
+  hospitalContactName: string | null;
   periods: Period[];
   equipment: { id: string; name: string; model: string | null; serialNo: string | null; qty: number; note: string | null }[];
 }
@@ -147,6 +151,8 @@ export interface Invoice {
 
 export interface InvoicePayment {
   id: string;
+  // รหัสการรับเงินครั้งนั้น ใช้เปิดหน้ารายละเอียดและแนบสลิป
+  paymentId: string;
   paidOn: string | null;
   method: 'TRANSFER' | 'CASH' | 'OTHER' | null;
   amount: number;
@@ -159,10 +165,11 @@ export interface InvoicePayment {
 }
 
 // รายการรับชำระแบบโอนหรือเงินสด ใช้ในหน้ารวมการรับชำระ
+// การรับชำระแบบโอนหรือเงินสด 1 ครั้ง ตัดชำระได้หลายใบแจ้งหนี้
 export interface PaymentListRow {
   id: string;
-  invoiceId: string;
-  invoiceNo: string;
+  invoiceCount: number;
+  invoiceNos: string;
   hospitalId: string;
   hospitalName: string;
   repName: string | null;
@@ -174,6 +181,10 @@ export interface PaymentListRow {
   recordedByName: string | null;
   slipCount: number;
   createdAt: string;
+  status: 'ACTIVE' | 'CANCELLED';
+  cancelReason: string | null;
+  cancelledAt: string | null;
+  cancelledByName: string | null;
 }
 
 // หมวดหมู่สินค้า เหมือนตารางหมวดหมู่สินค้าใน Access
@@ -234,6 +245,12 @@ export interface Attachment {
 }
 
 export interface InvoiceDetail extends Invoice {
+  // ใช้พิมพ์ใบแจ้งหนี้
+  hospitalAddress: string | null;
+  hospitalTaxId: string | null;
+  hospitalContactName: string | null;
+  unitName: string | null;
+  equipmentNames: string | null;
   deliveries: Delivery[];
   cheques: { id: string; chequeNo: string; bankName: string; amount: number; allocatedAmount: number; receivedDate: string; status: string; receivedByName: string | null }[];
   attachments: Attachment[];
@@ -275,6 +292,11 @@ export interface Receipt {
 }
 
 export interface ReceiptDetail extends Receipt {
+  // ข้อมูลลูกค้าที่ใช้พิมพ์ใบเสร็จ
+  hospitalCode: string | null;
+  hospitalAddress: string | null;
+  hospitalTaxId: string | null;
+  hospitalContactName: string | null;
   items: {
     invoiceId: string;
     invoiceNo: string;
@@ -284,6 +306,13 @@ export interface ReceiptDetail extends Receipt {
     amount: number;
     vatAmount: number;
     totalAmount: number;
+    // ใช้พิมพ์ใบเสร็จ
+    usageQty: number | null;
+    pricingMode: string | null;
+    unitName: string | null;
+    contractTitle: string | null;
+    paymentTermDays: number | null;
+    equipmentNames: string | null;
   }[];
 }
 
@@ -323,6 +352,15 @@ export interface Cheque {
   invoiceCount: number;
   attachmentCount: number;
   atCompany: boolean;
+  cancelReason: string | null;
+  cancelledAt: string | null;
+  cancelledByName: string | null;
+}
+
+export interface PaymentDetail extends PaymentListRow {
+  allocatedAmount: number;
+  allocations: { id: string; invoiceId: string; invoiceNo: string; invoiceTotal: number; issueDate: string; dueDate: string; paymentState: string; amount: number }[];
+  attachments: Attachment[];
 }
 
 export interface ChequeDetail extends Cheque {

@@ -14,6 +14,7 @@ import chequeRoutes from './routes/cheques.js';
 import attachmentRoutes from './routes/attachments.js';
 import reportRoutes from './routes/reports.js';
 import receiptRoutes from './routes/receipts.js';
+import paymentRoutes from './routes/payments.js';
 
 // ข้อความภาษาไทยเมื่อข้อมูลซ้ำ แยกตามข้อมูลที่ซ้ำ
 const DUPLICATE_MESSAGES = {
@@ -81,6 +82,7 @@ export function createApp(db) {
   protectedApi.use('/attachments', attachmentRoutes(db));
   protectedApi.use('/reports', reportRoutes(db));
   protectedApi.use('/receipts', receiptRoutes(db));
+  protectedApi.use('/payments', paymentRoutes(db));
   app.use('/api', protectedApi);
 
   // ---- 404 + error handler ----

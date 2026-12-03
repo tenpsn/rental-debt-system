@@ -34,7 +34,7 @@ export class AuthService {
   readonly canEdit = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
   readonly canInvoice = computed(() => ['ADMIN', 'MANAGER', 'ACCOUNTING'].includes(this._user()?.role ?? ''));
   readonly canCancelInvoice = computed(() => ['ADMIN', 'MANAGER', 'ACCOUNTING'].includes(this._user()?.role ?? ''));
-  readonly canDeleteAttachment = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
+  readonly canDeleteAttachment = computed(() => ['ADMIN', 'ACCOUNTING', 'MANAGER'].includes(this._user()?.role ?? ''));
   readonly canDeleteDelivery = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
 
   constructor(private http: HttpClient, private router: Router) {}

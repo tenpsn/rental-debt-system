@@ -26,8 +26,8 @@ const ENTITIES = {
   CHEQUE: { table: 'cheques', folder: 'cheque' },
   CONTRACT: { table: 'contracts', folder: 'contract' },
   HOSPITAL: { table: 'hospitals', folder: 'hospital' },
-  // สลิปโอนเงินของรายการรับชำระ
-  PAYMENT: { table: 'invoice_payments', folder: 'payment' },
+  // สลิปโอนเงินของการรับชำระ แนบกับการรับเงินแต่ละครั้ง
+  PAYMENT: { table: 'payments', folder: 'payment' },
 };
 
 const storage = multer.diskStorage({
@@ -125,7 +125,7 @@ export default function attachmentRoutes(db) {
 
   router.delete(
     '/:id',
-    authorize('ADMIN', 'MANAGER'),
+    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const { rows } = await db.query('DELETE FROM attachments WHERE id = $1 RETURNING stored_name, file_name, entity_type, entity_id, size_bytes', [req.params.id]);
       if (!rows.length) throw ApiError.notFound('ไม่พบไฟล์');

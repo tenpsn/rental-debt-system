@@ -3,7 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { tap } from 'rxjs';
 import { NextNumber } from './invoice-number';
 import {
-  AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
+  AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
   GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, UninvoicedPeriod,
   UnpaidInvoice, User,
   PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail,
@@ -133,14 +133,18 @@ export class ApiService {
   updateInvoice(id: string, body: unknown) {
     return this.http.patch<{ ok: boolean }>(`/api/invoices/${id}`, body);
   }
-  addPayment(invoiceId: string, body: unknown) {
-    return this.http.post<{ id: string }>(`/api/invoices/${invoiceId}/payments`, body);
+  // การรับชำระแบบโอนหรือเงินสด แต่ละครั้งตัดชำระได้หลายใบแจ้งหนี้
+  createPayment(body: unknown) {
+    return this.http.post<{ id: string }>('/api/payments', body);
   }
   payments(params?: Params) {
-    return this.http.get<PaymentListRow[]>('/api/invoices/payments', { params: toParams(params) });
+    return this.http.get<PaymentListRow[]>('/api/payments', { params: toParams(params) });
   }
-  deletePayment(invoiceId: string, paymentId: string) {
-    return this.http.delete<{ ok: boolean }>(`/api/invoices/${invoiceId}/payments/${paymentId}`);
+  payment(id: string) {
+    return this.http.get<PaymentDetail>(`/api/payments/${id}`);
+  }
+  cancelPayment(id: string, reason: string) {
+    return this.http.post<{ ok: boolean }>(`/api/payments/${id}/cancel`, { reason });
   }
   cancelInvoice(id: string) {
     return this.http.post(`/api/invoices/${id}/cancel`, {});
@@ -159,8 +163,8 @@ export class ApiService {
   createCheque(body: unknown) {
     return this.http.post<{ id: string }>('/api/cheques', body);
   }
-  deleteCheque(id: string) {
-    return this.http.delete<{ ok: boolean }>(`/api/cheques/${id}`);
+  cancelCheque(id: string, reason: string) {
+    return this.http.post<{ ok: boolean }>(`/api/cheques/${id}/cancel`, { reason });
   }
   updateCheque(id: string, body: unknown) {
     return this.http.patch(`/api/cheques/${id}`, body);

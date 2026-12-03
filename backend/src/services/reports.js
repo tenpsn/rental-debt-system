@@ -121,7 +121,7 @@ function invoicesAsOfCte(asOfRef) {
                SUM(CASE WHEN ch.status = 'CLEARED' AND COALESCE(ch.cleared_date, ch.received_date) <= ${asOfRef}::date
                         THEN a.amount ELSE 0 END) AS cleared
           FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
-         WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED')
+         WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED', 'CANCELLED')
            AND ch.received_date <= ${asOfRef}::date
       ) paid ON TRUE
       LEFT JOIN LATERAL (

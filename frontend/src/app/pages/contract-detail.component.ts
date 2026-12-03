@@ -38,6 +38,9 @@ import { Pager, PagerComponent } from '../core/pager.component';
             <a class="btn" [routerLink]="['/contracts', c.id, 'edit']">แก้ไขสัญญา</a>
             <button class="btn" (click)="openRenew()">ต่อสัญญาใหม่</button>
           }
+          @if (c.status !== 'CANCELLED') {
+            <a class="btn" target="_blank" rel="noopener" [routerLink]="['/print/contract', c.id]">พิมพ์ใบสั่งซื้อ</a>
+          }
           @if (auth.canManage() && c.status !== 'CANCELLED') {
             <button class="btn danger" (click)="cancelContract()" [disabled]="saving()">ยกเลิกสัญญา</button>
           }
@@ -201,6 +204,8 @@ import { Pager, PagerComponent } from '../core/pager.component';
                     }
                     @if (p.invoiceId) {
                       <a class="btn sm" [routerLink]="['/invoices', p.invoiceId]">ดูใบแจ้งหนี้</a>
+                      <a class="btn sm" style="margin-left:4px" target="_blank" rel="noopener"
+                         [routerLink]="['/print/invoice', p.invoiceId]">พิมพ์ใบแจ้งหนี้</a>
                     }
                   </td>
                 </tr>

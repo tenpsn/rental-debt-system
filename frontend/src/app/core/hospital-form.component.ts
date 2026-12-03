@@ -45,6 +45,7 @@ import { ModalDirective } from './modal.directive';
             <div class="field"><label>อีเมล</label><input [(ngModel)]="form.contactEmail" /></div>
           </div>
           <div class="field"><label>ที่อยู่</label><textarea rows="2" [(ngModel)]="form.address"></textarea></div>
+          <div class="field"><label>เลขประจำตัวผู้เสียภาษี</label><input [(ngModel)]="form.taxId" (input)="keepDigits($event)" inputmode="numeric" placeholder="13 หลัก" /></div>
         </div>
         <div class="modal-foot">
           <button class="btn" (click)="closed.emit()">ยกเลิก</button>
@@ -71,7 +72,7 @@ export class HospitalFormComponent implements OnInit {
   form = {
     code: '', name: '', hospitalType: '', province: '',
     regionId: null as number | null, repId: null as string | null,
-    contactName: '', contactPhone: '', contactEmail: '', address: '',
+    contactName: '', contactPhone: '', contactEmail: '', address: '', taxId: '',
   };
 
   ngOnInit(): void {
@@ -83,15 +84,24 @@ export class HospitalFormComponent implements OnInit {
         code: h.code ?? '', name: h.name, hospitalType: h.hospitalType ?? '', province: h.province ?? '',
         regionId: h.regionId, repId: h.repId,
         contactName: h.contactName ?? '', contactPhone: h.contactPhone ?? '', contactEmail: h.contactEmail ?? '',
-        address: h.address ?? '',
+        address: h.address ?? '', taxId: h.taxId ?? '',
       };
     } else {
       this.form.name = this.initialName();
     }
   }
 
+  // เก็บเฉพาะตัวเลข และไม่เกิน 13 หลัก
+  keepDigits(event: Event): void {
+    const field = event.target as HTMLInputElement;
+    const digits = field.value.replace(/\D/g, '').slice(0, 13);
+    if (field.value !== digits) field.value = digits;
+    this.form.taxId = digits;
+  }
+
   save(): void {
     if (!this.form.name.trim()) return this.toast.error('กรุณากรอกชื่อโรงพยาบาล');
+    if (this.form.taxId && this.form.taxId.length !== 13) return this.toast.error('เลขประจำตัวผู้เสียภาษีต้องมี 13 หลัก');
     if (this.busy()) return;
     const h = this.hospital();
     const body = { ...this.form, name: this.form.name.trim() };

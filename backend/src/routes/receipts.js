@@ -5,6 +5,7 @@ import { clampLimit, dateStr, isoDate as isoDateRe, parse } from '../lib/validat
 import { todayIso } from '../lib/dates.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
+import { lockInvoices } from '../lib/locks.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
@@ -199,13 +200,30 @@ export default function receiptRoutes(db) {
         if (!own.rowCount) throw ApiError.notFound('ไม่พบใบเสร็จ');
       }
       const items = await db.query(
-        `SELECT ri.*, i.invoice_no, i.issue_date, i.description, i.period_label
+        `SELECT ri.*, i.invoice_no, i.issue_date, i.description, i.period_label, i.usage_qty,
+                c.pricing_mode, c.unit_name, c.title AS contract_title, c.payment_term_days,
+                (SELECT string_agg(e.name
+                                   || COALESCE(' รุ่น ' || NULLIF(e.model, ''), '')
+                                   || COALESCE(' S/N ' || NULLIF(e.serial_no, ''), '')
+                                   || CASE WHEN e.qty > 1 THEN ' จำนวน ' || e.qty || ' เครื่อง' ELSE '' END,
+                                 chr(10) ORDER BY e.name)
+                   FROM equipment e WHERE e.contract_id = i.contract_id) AS equipment_names
            FROM receipt_items ri JOIN invoices i ON i.id = ri.invoice_id
+           LEFT JOIN contracts c ON c.id = i.contract_id
           WHERE ri.receipt_id = $1 ORDER BY i.invoice_no`,
         [req.params.id],
       );
+      // ข้อมูลลูกค้าที่ใช้พิมพ์ใบเสร็จ
+      const hospital = await db.query('SELECT code, address, tax_id, contact_name FROM hospitals WHERE id = $1', [
+        receipt.hospital_id,
+      ]);
+      const h = hospital.rows[0] || {};
       res.json({
         ...mapReceipt(receipt),
+        hospitalCode: h.code ?? null,
+        hospitalAddress: h.address ?? null,
+        hospitalTaxId: h.tax_id ?? null,
+        hospitalContactName: h.contact_name ?? null,
         items: items.rows.map((it) => ({
           invoiceId: it.invoice_id,
           invoiceNo: it.invoice_no,
@@ -215,6 +233,12 @@ export default function receiptRoutes(db) {
           amount: it.amount,
           vatAmount: it.vat_amount,
           totalAmount: it.total_amount,
+          usageQty: it.usage_qty,
+          pricingMode: it.pricing_mode,
+          unitName: it.unit_name,
+          contractTitle: it.contract_title,
+          paymentTermDays: it.payment_term_days,
+          equipmentNames: it.equipment_names,
         })),
       });
     }),
@@ -230,7 +254,7 @@ export default function receiptRoutes(db) {
 
       const created = await db.tx(async (client) => {
         // ล็อกใบแจ้งหนี้ที่เลือกไว้ กันสองคนออกใบเสร็จให้ใบเดียวกันพร้อมกัน
-        await client.query('SELECT id FROM invoices WHERE id = ANY($1::uuid[]) FOR UPDATE', [invoiceIds]);
+        await lockInvoices(client, invoiceIds);
         const { rows: invoices } = await client.query(
           `SELECT v.id, v.invoice_no, v.hospital_id, v.payment_state, v.amount, v.vat_amount, v.total_amount,
                   (SELECT r.receipt_no FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id

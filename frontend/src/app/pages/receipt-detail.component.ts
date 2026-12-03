@@ -25,11 +25,14 @@ import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDate, thaiDateShort, thaiDateTime 
             @if (r.status === 'CANCELLED') { <span class="chip red" style="margin-left:6px">ยกเลิกแล้ว</span> }
           </p>
         </div>
-        @if (auth.canInvoice() && r.status !== 'CANCELLED') {
-          <div class="row wrap">
+        <div class="row wrap">
+          @if (r.status !== 'CANCELLED') {
+            <a class="btn" target="_blank" rel="noopener" [routerLink]="['/print/receipt', r.id]">พิมพ์ใบเสร็จ</a>
+          }
+          @if (auth.canInvoice() && r.status !== 'CANCELLED') {
             <button class="btn danger" (click)="cancel(r)" [disabled]="busy()">ยกเลิกใบเสร็จ</button>
-          </div>
-        }
+          }
+        </div>
       </div>
 
       <div class="grid grid-3" style="margin-bottom:14px">

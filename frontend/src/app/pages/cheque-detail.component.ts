@@ -2,7 +2,7 @@ import { Component, computed, inject, input, signal, effect, untracked } from '@
 import { finalize } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
@@ -23,11 +23,14 @@ import {
       <div class="page-head">
         <div>
           <a routerLink="/cheques" class="small">← กลับไปรายการเช็ค</a>
-          <h1 class="mono">เช็ค {{ c.chequeNo }}</h1>
+          <h1 class="mono">
+            เช็ค {{ c.chequeNo }}
+            @if (c.status === 'CANCELLED') { <span class="chip red" style="vertical-align:middle;font-size:13px">ยกเลิกแล้ว</span> }
+          </h1>
           <p>{{ c.hospitalName }} · {{ c.bankName }}{{ c.bankBranch ? ' สาขา' + c.bankBranch : '' }}</p>
         </div>
         <div class="row wrap">
-          @if (auth.canInvoice() && statusChoices().length > 1) {
+          @if ((auth.canInvoice() || auth.isRep()) && c.status !== 'CANCELLED' && statusChoices().length > 1) {
             <select [(ngModel)]="newStatus" (ngModelChange)="onStatusPicked(c)" style="width:170px">
               @for (s of statusChoices(); track s) { <option [value]="s">{{ statusLabel(s) }}</option> }
             </select>
@@ -38,11 +41,22 @@ import {
             }
             <button class="btn primary" (click)="updateStatus()" [disabled]="busy() || newStatus === c.status">อัปเดตสถานะ</button>
           }
-          @if (auth.canManage() && c.status !== 'CLEARED') {
-            <button class="btn danger" (click)="deleteCheque(c)" [disabled]="busy()">ลบเช็ค</button>
+          @if (auth.canInvoice() && c.status !== 'CANCELLED') {
+            <button class="btn danger" (click)="cancelCheque(c)" [disabled]="busy()">ยกเลิกเช็ค</button>
           }
         </div>
       </div>
+
+      @if (c.status === 'CANCELLED') {
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-body small">
+            <span class="chip red">ยกเลิกแล้ว</span>
+            ยอดที่ตัดชำระคืนกลับไปที่ใบแจ้งหนี้แล้ว
+            · ยกเลิกเมื่อ {{ c.cancelledAt ? thaiDateTime(c.cancelledAt) : '—' }} โดย {{ c.cancelledByName || '—' }}
+            @if (c.cancelReason) { <div style="margin-top:6px">เหตุผล {{ c.cancelReason }}</div> }
+          </div>
+        </div>
+      }
 
       <div class="grid grid-4" style="margin-bottom:14px">
         <div class="kpi">
@@ -76,7 +90,7 @@ import {
           <div class="card-head">
             <h2>รายการตัดชำระ</h2>
             <span class="chip" [class.green]="c.status === 'CLEARED'" [class.blue]="c.status === 'RECEIVED'"
-                  [class.violet]="c.status === 'DEPOSITED'" [class.red]="c.status === 'BOUNCED' || c.status === 'RETURNED'">
+                  [class.violet]="c.status === 'DEPOSITED'" [class.red]="c.status === 'BOUNCED' || c.status === 'RETURNED' || c.status === 'CANCELLED'">
               {{ statusLabel(c.status) }}
             </span>
           </div>
@@ -122,10 +136,12 @@ import {
           <div class="card">
             <div class="card-head">
               <h2>ไฟล์ scan เช็ค</h2>
-              <label class="btn sm primary" style="cursor:pointer">
-                + อัปโหลด
-                <input type="file" accept=".pdf,image/*" hidden (change)="upload(c.id, $event)" />
-              </label>
+              @if (c.status !== 'CANCELLED') {
+                <label class="btn sm primary" style="cursor:pointer">
+                  + อัปโหลด
+                  <input type="file" accept=".pdf,image/*" hidden (change)="upload(c.id, $event)" />
+                </label>
+              }
             </div>
             <div class="card-body">
               <div class="file-list">
@@ -177,7 +193,6 @@ export class ChequeDetailComponent {
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
   private toast = inject(ToastService);
-  private router = inject(Router);
 
   readonly ch = signal<ChequeDetail | null>(null);
   newStatus = 'RECEIVED';
@@ -212,27 +227,31 @@ export class ChequeDetailComponent {
   readonly statusChoices = computed(() => {
     const current = this.ch()?.status;
     if (!current) return [];
-    if (this.auth.canManage()) return Object.keys(CHEQUE_STATUS_LABEL);
+    // ยกเลิกเช็คต้องกดปุ่มยกเลิก ไม่ให้เลือกจากช่องสถานะ
+    if (this.auth.canManage()) return Object.keys(CHEQUE_STATUS_LABEL).filter((s) => s !== 'CANCELLED');
     return [current, ...(NEXT_CHEQUE_STATUS[current] ?? [])];
   });
 
-  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
-  // ลบเช็คที่บันทึกผิด ถามยืนยันก่อน เพราะลบแล้วกู้คืนไม่ได้
-  deleteCheque(c: ChequeDetail) {
+  // ยกเลิกเช็คที่บันทึกผิด ยังเก็บประวัติไว้ ยอดที่ตัดชำระคืนกลับไปที่ใบแจ้งหนี้
+  cancelCheque(c: ChequeDetail) {
     if (this.busy()) return;
-    const msg = `ลบเช็คเลขที่ ${c.chequeNo} ยอด ${baht(c.amount)} หรือไม่\n`
-      + 'ยอดที่ตัดชำระใบแจ้งหนี้จะถูกคืนกลับ และไฟล์ scan เช็คจะถูกลบด้วย ลบแล้วกู้คืนไม่ได้';
-    if (!confirm(msg)) return;
+    const reason = prompt(
+      `ยกเลิกเช็คเลขที่ ${c.chequeNo} ยอด ${baht(c.amount)} หรือไม่\n`
+      + 'ยอดที่ตัดชำระใบแจ้งหนี้จะคืนกลับ ระบุเหตุผล (ไม่บังคับ)',
+      '',
+    );
+    if (reason === null) return;
     this.busy.set(true);
-    this.api.deleteCheque(c.id).pipe(finalize(() => this.busy.set(false))).subscribe({
+    this.api.cancelCheque(c.id, reason.trim()).pipe(finalize(() => this.busy.set(false))).subscribe({
       next: () => {
-        this.toast.success(`ลบเช็คเลขที่ ${c.chequeNo} แล้ว`);
-        this.router.navigate(['/cheques']);
+        this.toast.success(`ยกเลิกเช็คเลขที่ ${c.chequeNo} แล้ว`);
+        this.load();
       },
       error: (e) => this.toast.error(errorMessage(e)),
     });
   }
 
+  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
   constructor() {
     effect(() => {
       this.id();
@@ -260,7 +279,6 @@ export class ChequeDetailComponent {
     });
   }
 
-  // เปิดไฟล์แนบในแท็บใหม่ ถ้าเปิดไม่ได้ให้แจ้งผู้ใช้
   // ลบไฟล์แนบ ถามยืนยันก่อนเพราะลบแล้วกู้คืนไม่ได้
   deleteFile(attachmentId: string, fileName: string) {
     if (this.deletingFile()) return;
@@ -275,6 +293,7 @@ export class ChequeDetailComponent {
     });
   }
 
+  // เปิดไฟล์แนบในแท็บใหม่ ถ้าเปิดไม่ได้ให้แจ้งผู้ใช้
   openFile(event: Event, attachmentId: string) {
     event.preventDefault();
     this.api.openAttachment(attachmentId).subscribe();

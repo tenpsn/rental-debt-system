@@ -77,11 +77,12 @@ import { ModalDirective } from '../core/modal.directive';
               <th>ใบแจ้งหนี้</th>
               <th class="num">ยอดรวม</th>
               <th>สถานะ</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
             @if (loading() && !pager.rows().length) {
-              <tr><td colspan="6" class="empty">กำลังโหลด…</td></tr>
+              <tr><td colspan="7" class="empty">กำลังโหลด…</td></tr>
             }
             @for (r of pager.rows(); track r.id) {
               <tr class="clickable" [routerLink]="['/receipts', r.id]">
@@ -100,10 +101,16 @@ import { ModalDirective } from '../core/modal.directive';
                   @if (r.status === 'CANCELLED') { <span class="chip red">ยกเลิกแล้ว</span> }
                   @else { <span class="chip green">ใช้งาน</span> }
                 </td>
+                <td class="num">
+                  @if (r.status !== 'CANCELLED') {
+                    <a class="btn sm" target="_blank" rel="noopener" (click)="$event.stopPropagation()"
+                       [routerLink]="['/print/receipt', r.id]">พิมพ์ใบเสร็จ</a>
+                  }
+                </td>
               </tr>
             } @empty {
-              @if (loadError()) { <tr><td colspan="6" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
-              @else if (!loading()) { <tr><td colspan="6" class="empty">ยังไม่มีใบเสร็จ</td></tr> }
+              @if (loadError()) { <tr><td colspan="7" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
+              @else if (!loading()) { <tr><td colspan="7" class="empty">ยังไม่มีใบเสร็จ</td></tr> }
             }
           </tbody>
         </table>

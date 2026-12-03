@@ -65,6 +65,7 @@ import { DateInputComponent } from '../core/date-input.component';
               <option value="PARTIAL">ชำระบางส่วน</option>
               <option value="AWAITING_CLEARANCE">รับเช็คแล้ว รอเงินเข้า</option>
               <option value="PAID">ชำระครบ</option>
+              <option value="CANCELLED">ยกเลิก</option>
             </select>
           </div>
           <div class="field">
@@ -89,11 +90,12 @@ import { DateInputComponent } from '../core/date-input.component';
               <th>การส่ง</th>
               <th>สถานะ</th>
               <th class="num">อายุหนี้</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
             @if (loading() && !pager.rows().length) {
-              <tr><td colspan="9" class="empty">กำลังโหลด…</td></tr>
+              <tr><td colspan="10" class="empty">กำลังโหลด…</td></tr>
             }
             @for (i of pager.rows(); track i.id) {
               <tr class="clickable" [routerLink]="['/invoices', i.id]">
@@ -128,10 +130,16 @@ import { DateInputComponent } from '../core/date-input.component';
                 <td class="num small" [style.color]="i.daysOverdue > 0 ? 'var(--red)' : 'var(--muted)'">
                   {{ i.daysOverdue > 0 ? i.daysOverdue + ' วัน' : '—' }}
                 </td>
+                <td class="num">
+                  @if (i.status !== 'CANCELLED') {
+                    <a class="btn sm" target="_blank" rel="noopener" (click)="$event.stopPropagation()"
+                       [routerLink]="['/print/invoice', i.id]">พิมพ์ใบแจ้งหนี้</a>
+                  }
+                </td>
               </tr>
             } @empty {
-              @if (loadError()) { <tr><td colspan="9" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
-              @else if (!loading()) { <tr><td colspan="9" class="empty">ไม่พบใบแจ้งหนี้</td></tr> }
+              @if (loadError()) { <tr><td colspan="10" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
+              @else if (!loading()) { <tr><td colspan="10" class="empty">ไม่พบใบแจ้งหนี้</td></tr> }
             }
           </tbody>
         </table>
@@ -202,6 +210,8 @@ export class InvoicesComponent {
         // ยังไม่ชำระครบ ไม่ใช่สถานะเดียว ส่งเป็นเงื่อนไขยอดคงค้างแทน
         state: this.state === 'OUTSTANDING' ? '' : this.state,
         outstanding: this.state === 'OUTSTANDING' ? 'true' : '',
+        // เลือกทั้งหมด ให้เห็นใบที่ยกเลิกด้วย
+        include_cancelled: this.state ? '' : 'true',
         category: this.category,
         date_from: this.from,
       })

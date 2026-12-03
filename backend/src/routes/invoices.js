@@ -1,12 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { clampLimit, dateStr, isoDate, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
+import { clampLimit, dateStr, isoDate, nonNegativeMoney, parse } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import fs from 'node:fs';
-import path from 'node:path';
-import { config } from '../config.js';
 import { todayIso } from '../lib/dates.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
@@ -59,14 +56,6 @@ const updateSchema = z.object({
   // ผูกหรือย้ายไปสัญญาอื่นภายหลัง ส่ง null เพื่อถอดออกจากสัญญา
   contractId: z.string().uuid().optional().nullable(),
   periodId: z.string().uuid().optional().nullable(),
-});
-
-const paymentSchema = z.object({
-  paidOn: dateStr.optional().nullable(),
-  method: z.enum(['TRANSFER', 'CASH', 'OTHER']).optional().nullable(),
-  amount: positiveMoney,
-  reference: z.string().max(200).optional().nullable(),
-  note: z.string().max(1000).optional().nullable(),
 });
 
 const deliverySchema = z.object({
@@ -324,7 +313,9 @@ export default function invoiceRoutes(db) {
     '/',
     asyncHandler(async (req, res) => {
       const params = [];
-      const where = ["v.status <> 'CANCELLED'"];
+      // ปกติซ่อนใบที่ยกเลิก ถ้าเลือกดูใบที่ยกเลิก หรือขอดูทั้งหมดรวมที่ยกเลิก ก็แสดงด้วย
+      const showCancelled = req.query.state === 'CANCELLED' || req.query.include_cancelled === 'true';
+      const where = showCancelled ? ['TRUE'] : ["v.status <> 'CANCELLED'"];
       if (req.user.role === 'REP') {
         params.push(req.user.id);
         where.push(`h.rep_id = $${params.length}`);
@@ -417,69 +408,6 @@ export default function invoiceRoutes(db) {
     }),
   );
 
-  /** รายการรับชำระแบบโอนและเงินสดของทุกใบ ใช้ในหน้าเช็คและการรับชำระ */
-  router.get(
-    '/payments',
-    asyncHandler(async (req, res) => {
-      const params = [];
-      const where = ["i.status <> 'CANCELLED'"];
-      if (req.user.role === 'REP') {
-        params.push(req.user.id);
-        where.push(`h.rep_id = $${params.length}`);
-      } else if (req.query.rep_id) {
-        params.push(req.query.rep_id);
-        where.push(`h.rep_id = $${params.length}`);
-      }
-      if (req.query.hospital_id) {
-        params.push(req.query.hospital_id);
-        where.push(`i.hospital_id = $${params.length}`);
-      }
-      if (req.query.method) {
-        params.push(req.query.method);
-        where.push(`p.method::text = $${params.length}`);
-      }
-      if (req.query.date_from) {
-        params.push(req.query.date_from);
-        where.push(`p.paid_on >= $${params.length}`);
-      }
-      if (req.query.date_to) {
-        params.push(req.query.date_to);
-        where.push(`p.paid_on <= $${params.length}`);
-      }
-      const { rows } = await db.query(
-        `SELECT p.*, i.invoice_no, i.hospital_id, h.name AS hospital_name,
-                u.full_name AS rep_name, rb.full_name AS recorded_by_name,
-                (SELECT count(*) FROM attachments a WHERE a.entity_type = 'PAYMENT' AND a.entity_id = p.id)::int AS slip_count
-           FROM invoice_payments p
-           JOIN invoices i ON i.id = p.invoice_id
-           JOIN hospitals h ON h.id = i.hospital_id
-           LEFT JOIN users u ON u.id = h.rep_id
-           LEFT JOIN users rb ON rb.id = p.recorded_by
-          WHERE ${where.join(' AND ')}
-          ORDER BY p.paid_on DESC NULLS LAST, p.created_at DESC`,
-        params,
-      );
-      res.json(
-        rows.map((p) => ({
-          id: p.id,
-          invoiceId: p.invoice_id,
-          invoiceNo: p.invoice_no,
-          hospitalId: p.hospital_id,
-          hospitalName: p.hospital_name,
-          repName: p.rep_name,
-          paidOn: p.paid_on,
-          method: p.method,
-          amount: p.amount,
-          reference: p.reference,
-          note: p.note,
-          recordedByName: p.recorded_by_name,
-          slipCount: p.slip_count,
-          createdAt: p.created_at,
-        })),
-      );
-    }),
-  );
-
   router.get(
     '/:id',
     asyncHandler(async (req, res) => {
@@ -488,7 +416,7 @@ export default function invoiceRoutes(db) {
       const inv = rows[0];
       if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
 
-      const [deliveries, cheques, attachments, payments, receipts] = await Promise.all([
+      const [deliveries, cheques, attachments, payments, receipts, extra] = await Promise.all([
         db.query(
           `SELECT d.*, u.full_name AS recorded_by_name
              FROM invoice_deliveries d LEFT JOIN users u ON u.id = d.recorded_by
@@ -514,7 +442,7 @@ export default function invoiceRoutes(db) {
                   COALESCE((SELECT json_agg(json_build_object('id', a.id, 'fileName', a.file_name, 'mimeType', a.mime_type,
                                                               'sizeBytes', a.size_bytes, 'createdAt', a.created_at)
                                             ORDER BY a.created_at)
-                              FROM attachments a WHERE a.entity_type = 'PAYMENT' AND a.entity_id = p.id), '[]') AS files
+                              FROM attachments a WHERE a.entity_type = 'PAYMENT' AND a.entity_id = p.payment_id), '[]') AS files
              FROM invoice_payments p LEFT JOIN users u ON u.id = p.recorded_by
             WHERE p.invoice_id = $1 ORDER BY p.paid_on NULLS FIRST, p.created_at`,
           [req.params.id],
@@ -526,12 +454,34 @@ export default function invoiceRoutes(db) {
             WHERE ri.invoice_id = $1 ORDER BY r.created_at DESC`,
           [req.params.id],
         ),
+        // ข้อมูลที่ใช้พิมพ์ใบแจ้งหนี้ ที่อยู่ เลขภาษี ผู้ประสานงาน
+        // หน่วยของสัญญา และเครื่องของสัญญาบรรทัดละเครื่อง
+        db.query(
+          `SELECT h.address, h.tax_id, h.contact_name, c.unit_name,
+                  (SELECT string_agg(e.name
+                                     || COALESCE(' รุ่น ' || NULLIF(e.model, ''), '')
+                                     || COALESCE(' S/N ' || NULLIF(e.serial_no, ''), '')
+                                     || CASE WHEN e.qty > 1 THEN ' จำนวน ' || e.qty || ' เครื่อง' ELSE '' END,
+                                   chr(10) ORDER BY e.name)
+                     FROM equipment e WHERE e.contract_id = i.contract_id) AS equipment_names
+             FROM invoices i
+             LEFT JOIN hospitals h ON h.id = i.hospital_id
+             LEFT JOIN contracts c ON c.id = i.contract_id
+            WHERE i.id = $1`,
+          [req.params.id],
+        ),
       ]);
 
       res.json({
         ...mapInvoice(inv),
+        hospitalAddress: extra.rows[0]?.address ?? null,
+        hospitalTaxId: extra.rows[0]?.tax_id ?? null,
+        hospitalContactName: extra.rows[0]?.contact_name ?? null,
+        unitName: extra.rows[0]?.unit_name ?? null,
+        equipmentNames: extra.rows[0]?.equipment_names ?? null,
         payments: payments.rows.map((p) => ({
           id: p.id,
+          paymentId: p.payment_id,
           paidOn: p.paid_on,
           method: p.method,
           amount: p.amount,
@@ -657,7 +607,8 @@ export default function invoiceRoutes(db) {
         // ล็อกใบแจ้งหนี้ไว้ระหว่างแก้ ไม่ให้มีการตัดชำระแทรกเข้ามาพร้อมกัน
         const { rows } = await client.query(
           `SELECT i.*, c.pricing_mode, c.unit_price, c.vat_rate AS contract_vat_rate,
-                  (SELECT COALESCE(SUM(amount), 0) FROM cheque_allocations a WHERE a.invoice_id = i.id) AS allocated,
+                  (SELECT COALESCE(SUM(a.amount), 0) FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
+                    WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED', 'CANCELLED')) AS allocated,
                   (SELECT COALESCE(SUM(amount), 0) FROM invoice_payments p WHERE p.invoice_id = i.id) AS other_paid
              FROM invoices i LEFT JOIN contracts c ON c.id = i.contract_id
             WHERE i.id = $1 FOR UPDATE OF i`,
@@ -768,99 +719,30 @@ export default function invoiceRoutes(db) {
     '/:id/cancel',
     authorize('ADMIN', 'MANAGER', 'ACCOUNTING'),
     asyncHandler(async (req, res) => {
-      const { rows } = await db.query(
-        `SELECT (SELECT COALESCE(SUM(amount),0) FROM cheque_allocations WHERE invoice_id = $1)
-              + (SELECT COALESCE(SUM(amount),0) FROM invoice_payments WHERE invoice_id = $1) AS paid`,
-        [req.params.id],
-      );
-      if (Number(rows[0].paid) > 0) throw ApiError.conflict('ใบแจ้งหนี้นี้มีการรับชำระแล้ว ยกเลิกไม่ได้');
-      // ยกเลิกเฉพาะใบที่ยังไม่ถูกยกเลิก ใบที่ยกเลิกไปแล้วจะไม่ถูกต่อท้ายหมายเหตุซ้ำ
-      const upd = await db.query(
-        `UPDATE invoices SET status = 'CANCELLED', note = COALESCE(note,'') || ' [ยกเลิก]'
-          WHERE id = $1 AND status <> 'CANCELLED' RETURNING invoice_no, total_amount`,
-        [req.params.id],
-      );
-      if (!upd.rowCount) {
-        const exists = await db.query('SELECT 1 FROM invoices WHERE id = $1', [req.params.id]);
-        if (!exists.rowCount) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
-        throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกไปแล้ว');
-      }
+      const upd = await db.tx(async (client) => {
+        // ล็อกใบแจ้งหนี้ไว้ก่อน กันมีการรับเงินแทรกเข้ามาระหว่างยกเลิก
+        const lock = await client.query('SELECT status FROM invoices WHERE id = $1 FOR UPDATE', [req.params.id]);
+        if (!lock.rowCount) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
+        if (lock.rows[0].status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกไปแล้ว');
+        // นับเฉพาะเช็คที่ยังใช้ได้ เช็คที่เด้ง คืน หรือยกเลิกแล้วไม่นับ
+        const { rows } = await client.query(
+          `SELECT (SELECT COALESCE(SUM(a.amount),0) FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
+                    WHERE a.invoice_id = $1 AND ch.status NOT IN ('BOUNCED', 'RETURNED', 'CANCELLED'))
+                + (SELECT COALESCE(SUM(amount),0) FROM invoice_payments WHERE invoice_id = $1) AS paid`,
+          [req.params.id],
+        );
+        if (Number(rows[0].paid) > 0) throw ApiError.conflict('ใบแจ้งหนี้นี้มีการรับชำระแล้ว ยกเลิกไม่ได้');
+        return client.query(
+          `UPDATE invoices SET status = 'CANCELLED', note = COALESCE(note,'') || ' [ยกเลิก]'
+            WHERE id = $1 RETURNING invoice_no, total_amount`,
+          [req.params.id],
+        );
+      });
       await audit(db, req, {
         action: 'CANCEL',
         entityType: 'INVOICE',
         entityId: req.params.id,
         payload: { invoiceNo: upd.rows[0].invoice_no, total: upd.rows[0].total_amount },
-      });
-      res.json({ ok: true });
-    }),
-  );
-
-  /** บันทึกรับชำระแบบโอนเงิน เงินสด หรืออื่น ๆ ที่ไม่ใช่เช็ค */
-  router.post(
-    '/:id/payments',
-    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
-    asyncHandler(async (req, res) => {
-      const b = parse(paymentSchema, req.body);
-      const created = await db.tx(async (client) => {
-        // ล็อกใบแจ้งหนี้ไว้ กันบันทึกรับเงินซ้อนกันจนเกินยอด
-        const lock = await client.query('SELECT status FROM invoices WHERE id = $1 FOR UPDATE', [req.params.id]);
-        if (!lock.rowCount) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
-        if (lock.rows[0].status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกแล้ว');
-        const { rows } = await client.query(
-          'SELECT invoice_no, unallocated_amount FROM v_invoice_receivable WHERE id = $1',
-          [req.params.id],
-        );
-        const remaining = round2(rows[0].unallocated_amount);
-        if (round2(b.amount) > remaining + 0.01) {
-          throw ApiError.badRequest(`ยอดรับชำระเกินยอดคงเหลือ (คงเหลือ ${remaining.toLocaleString('th-TH')} บาท)`);
-        }
-        const ins = await client.query(
-          `INSERT INTO invoice_payments (invoice_id, paid_on, method, amount, reference, note, recorded_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-          [req.params.id, b.paidOn ?? null, b.method ?? null, b.amount, b.reference ?? null, b.note ?? null, req.user.id],
-        );
-        return { id: ins.rows[0].id, invoiceNo: rows[0].invoice_no };
-      });
-      await audit(db, req, {
-        action: 'CREATE',
-        entityType: 'INVOICE_PAYMENT',
-        entityId: created.id,
-        payload: { invoiceId: req.params.id, invoiceNo: created.invoiceNo, ...b },
-      });
-      res.status(201).json({ id: created.id });
-    }),
-  );
-
-  router.delete(
-    '/:invoiceId/payments/:paymentId',
-    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
-    asyncHandler(async (req, res) => {
-      // ลบรายการรับชำระพร้อมสลิปที่แนบไว้
-      const { rows, files } = await db.tx(async (client) => {
-        // ใบที่ออกใบเสร็จแล้ว ห้ามลบรายการรับชำระ ต้องยกเลิกใบเสร็จก่อน
-        const rc = await client.query(
-          `SELECT r.receipt_no FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
-            WHERE ri.invoice_id = $1 AND ri.is_active LIMIT 1`,
-          [req.params.invoiceId],
-        );
-        if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้นี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
-        const del = await client.query(
-          'DELETE FROM invoice_payments WHERE id = $1 AND invoice_id = $2 RETURNING *',
-          [req.params.paymentId, req.params.invoiceId],
-        );
-        if (!del.rows.length) throw ApiError.notFound('ไม่พบรายการรับชำระ');
-        const att = await client.query(
-          `DELETE FROM attachments WHERE entity_type = 'PAYMENT' AND entity_id = $1 RETURNING stored_name, file_name`,
-          [req.params.paymentId],
-        );
-        return { rows: del.rows, files: att.rows };
-      });
-      for (const f of files) fs.rmSync(path.join(config.uploadDir, f.stored_name), { force: true });
-      await audit(db, req, {
-        action: 'DELETE',
-        entityType: 'INVOICE_PAYMENT',
-        entityId: req.params.paymentId,
-        payload: { invoiceId: req.params.invoiceId, deleted: rows[0], files: files.map((f) => f.file_name) },
       });
       res.json({ ok: true });
     }),

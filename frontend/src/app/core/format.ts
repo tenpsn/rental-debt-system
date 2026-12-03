@@ -77,7 +77,7 @@ export const PAYMENT_STATE_LABEL: Record<string, { text: string; tone: string }>
   // ได้เช็คครบยอดแล้ว แต่เงินยังไม่เข้าบัญชี ยังนับเป็นหนี้ค้าง
   AWAITING_CLEARANCE: { text: 'รับเช็คแล้ว รอเงินเข้า', tone: 'violet' },
   PAID: { text: 'ชำระครบ', tone: 'green' },
-  CANCELLED: { text: 'ยกเลิก', tone: '' },
+  CANCELLED: { text: 'ยกเลิก', tone: 'red' },
 };
 
 // วิธีรับชำระที่ไม่ใช่เช็ค
@@ -100,6 +100,7 @@ export const CHEQUE_STATUS_LABEL: Record<string, { text: string; tone: string }>
   CLEARED: { text: 'เงินเข้าแล้ว', tone: 'green' },
   BOUNCED: { text: 'เช็คเด้ง', tone: 'red' },
   RETURNED: { text: 'คืนเช็ค', tone: 'red' },
+  CANCELLED: { text: 'ยกเลิก', tone: 'red' },
 };
 
 // สถานะเช็คที่เปลี่ยนต่อได้ ต้องตรงกับฝั่ง API
@@ -109,6 +110,7 @@ export const NEXT_CHEQUE_STATUS: Record<string, string[]> = {
   CLEARED: [],
   BOUNCED: [],
   RETURNED: [],
+  CANCELLED: [],
 };
 
 export const DELIVERY_METHOD_LABEL: Record<string, string> = {
@@ -229,3 +231,43 @@ export const MONTH_BUCKETS: Record<MonthBucket, { label: string; color: string }
   M9: { label: '9 เดือนขึ้นไป', color: '#c02b2b' },
 };
 export const MONTH_BUCKET_ORDER: MonthBucket[] = ['M0_2', 'M3_5', 'M6_8', 'M9'];
+
+const THAI_DIGITS = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
+const THAI_PLACES = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน'];
+
+// อ่านเลขจำนวนเต็มไม่เกินหกหลักเป็นคำไทย
+function readThaiChunk(digits: string): string {
+  let text = '';
+  const length = digits.length;
+  for (let i = 0; i < length; i++) {
+    const digit = Number(digits[i]);
+    const place = length - i - 1;
+    if (digit === 0) continue;
+    if (place === 1 && digit === 1) text += 'สิบ';
+    else if (place === 1 && digit === 2) text += 'ยี่สิบ';
+    else if (place === 0 && digit === 1 && length > 1) text += 'เอ็ด';
+    else text += THAI_DIGITS[digit] + THAI_PLACES[place];
+  }
+  return text;
+}
+
+// อ่านเลขจำนวนเต็มทุกขนาดเป็นคำไทย ตัดทีละหกหลักแล้วต่อด้วยคำว่าล้าน
+function readThaiNumber(digits: string): string {
+  digits = digits.replace(/^0+/, '');
+  if (!digits) return '';
+  if (digits.length <= 6) return readThaiChunk(digits);
+  const head = digits.slice(0, digits.length - 6);
+  const tail = digits.slice(-6);
+  return readThaiNumber(head) + 'ล้าน' + readThaiChunk(tail);
+}
+
+// แปลงยอดเงินเป็นคำอ่านภาษาไทย เช่น 473000 เป็น สี่แสนเจ็ดหมื่นสามพันบาทถ้วน
+export function thaiBahtText(value?: number | null): string {
+  const satangTotal = Math.round(Math.abs(Number(value) || 0) * 100);
+  const bahtPart = String(Math.floor(satangTotal / 100));
+  const satangPart = satangTotal % 100;
+  const bahtText = readThaiNumber(bahtPart);
+  if (!bahtText && !satangPart) return 'ศูนย์บาทถ้วน';
+  const prefix = bahtText ? bahtText + 'บาท' : '';
+  return satangPart ? prefix + readThaiNumber(String(satangPart)) + 'สตางค์' : prefix + 'ถ้วน';
+}

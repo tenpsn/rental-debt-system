@@ -183,8 +183,9 @@ export default function contractRoutes(db) {
     '/',
     asyncHandler(async (req, res) => {
       const params = [];
-      // ปกติซ่อนสัญญาที่ยกเลิก แต่ถ้าเลือกดูสถานะไหนก็แสดงสถานะนั้น
-      const where = req.query.status ? [] : ["c.status <> 'CANCELLED'"];
+      // ปกติซ่อนสัญญาที่ยกเลิก แต่ถ้าเลือกดูสถานะไหน หรือขอดูทั้งหมดรวมที่ยกเลิก ก็แสดงด้วย
+      const showCancelled = req.query.status || req.query.include_cancelled === 'true';
+      const where = showCancelled ? ['TRUE'] : ["c.status <> 'CANCELLED'"];
       if (req.user.role === 'REP') {
         params.push(req.user.id);
         where.push(`h.rep_id = $${params.length}`);
@@ -296,6 +297,7 @@ export default function contractRoutes(db) {
       await assertRepAccess(db, req.user, 'CONTRACT', req.params.id);
       const { rows } = await db.query(
         `SELECT c.*, h.name AS hospital_name, h.code AS hospital_code, h.province, h.rep_id,
+                h.address AS hospital_address, h.tax_id AS hospital_tax_id, h.contact_name AS hospital_contact_name,
                 u.full_name AS rep_name, r.name AS region_name
            FROM contracts c
            LEFT JOIN hospitals h ON h.id = c.hospital_id
@@ -339,6 +341,10 @@ export default function contractRoutes(db) {
 
       res.json({
         ...mapContract(contract),
+        // ข้อมูลโรงพยาบาลสำหรับพิมพ์ใบสั่งซื้อ
+        hospitalAddress: contract.hospital_address,
+        hospitalTaxId: contract.hospital_tax_id,
+        hospitalContactName: contract.hospital_contact_name,
         totalPeriods: periods.rowCount,
         invoicedPeriods: invoicedRows.length,
         invoicedAmount: sumBy(invoicedRows, 'total_amount'),
@@ -471,16 +477,32 @@ export default function contractRoutes(db) {
           const { rows: active } = await client.query(
             `SELECT i.id, i.invoice_no, i.total_amount,
                     (SELECT COUNT(*) FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
-                      WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED'))::int AS cheque_count
+                      WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED', 'CANCELLED'))::int AS cheque_count,
+                    (SELECT COUNT(*) FROM invoice_payments ip WHERE ip.invoice_id = i.id)::int AS payment_count,
+                    (SELECT r.receipt_no FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
+                      WHERE ri.invoice_id = i.id AND ri.is_active LIMIT 1) AS receipt_no
                FROM invoices i WHERE i.contract_id = $1 AND i.status <> 'CANCELLED'
               ORDER BY i.invoice_no FOR UPDATE OF i`,
             [contract.id],
           );
-          // บิลที่รับเช็คแล้ว ยกเลิกเองไม่ได้ ต้องจัดการเช็คก่อน
+          // บิลที่ออกใบเสร็จแล้ว ต้องยกเลิกใบเสร็จก่อน
+          const withReceipt = active.filter((i) => i.receipt_no).map((i) => `${i.invoice_no} (${i.receipt_no})`);
+          if (withReceipt.length) {
+            throw ApiError.conflict(
+              `แก้เงื่อนไขไม่ได้ เพราะใบแจ้งหนี้ ${withReceipt.join(', ')} ออกใบเสร็จแล้ว ต้องยกเลิกใบเสร็จก่อน`,
+            );
+          }
+          // บิลที่รับเช็คหรือรับเงินโอนเงินสดแล้ว ยกเลิกเองไม่ได้ ต้องยกเลิกรายการรับเงินก่อน
           const withCheque = active.filter((i) => i.cheque_count > 0).map((i) => i.invoice_no);
           if (withCheque.length) {
             throw ApiError.conflict(
-              `แก้เงื่อนไขไม่ได้ เพราะใบแจ้งหนี้ ${withCheque.join(', ')} รับเช็คแล้ว ต้องจัดการเช็คก่อน`,
+              `แก้เงื่อนไขไม่ได้ เพราะใบแจ้งหนี้ ${withCheque.join(', ')} รับเช็คแล้ว ต้องยกเลิกเช็คก่อน`,
+            );
+          }
+          const withPayment = active.filter((i) => i.payment_count > 0).map((i) => i.invoice_no);
+          if (withPayment.length) {
+            throw ApiError.conflict(
+              `แก้เงื่อนไขไม่ได้ เพราะใบแจ้งหนี้ ${withPayment.join(', ')} รับชำระแล้ว ต้องยกเลิกรายการรับชำระก่อน`,
             );
           }
           if (active.length && req.query.force !== 'true') {

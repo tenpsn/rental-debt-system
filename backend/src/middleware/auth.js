@@ -74,8 +74,7 @@ const OWNER_QUERY = {
   INVOICE: `SELECT h.rep_id, NULL::uuid AS received_by
               FROM invoices i JOIN hospitals h ON h.id = i.hospital_id WHERE i.id = $1`,
   PAYMENT: `SELECT h.rep_id, NULL::uuid AS received_by
-              FROM invoice_payments p JOIN invoices i ON i.id = p.invoice_id
-              JOIN hospitals h ON h.id = i.hospital_id WHERE p.id = $1`,
+              FROM payments p JOIN hospitals h ON h.id = p.hospital_id WHERE p.id = $1`,
   CHEQUE: `SELECT h.rep_id, ch.received_by
              FROM cheques ch JOIN hospitals h ON h.id = ch.hospital_id WHERE ch.id = $1`,
 };

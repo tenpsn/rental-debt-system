@@ -56,6 +56,8 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
   CREATE TYPE cheque_status AS ENUM ('RECEIVED', 'DEPOSITED', 'CLEARED', 'BOUNCED', 'RETURNED');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- ยกเลิกเช็คที่บันทึกผิดแทนการลบ เก็บประวัติไว้
+ALTER TYPE cheque_status ADD VALUE IF NOT EXISTS 'CANCELLED';
 
 DO $$ BEGIN
   CREATE TYPE cheque_delivery AS ENUM (
@@ -519,7 +521,7 @@ LEFT JOIN LATERAL (
     SUM(CASE WHEN ch.status = 'CLEARED' THEN a.amount ELSE 0 END) AS cleared
   FROM cheque_allocations a
   JOIN cheques ch ON ch.id = a.cheque_id
-  WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED')
+  WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED', 'CANCELLED')
 ) chq ON TRUE
 LEFT JOIN LATERAL (
   SELECT SUM(ip.amount) AS paid, MAX(ip.paid_on) AS last_paid_on
@@ -587,3 +589,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_receipt_item_active_invoice
 
 -- สัญญาขาย เครื่องเป็นของโรงพยาบาลตั้งแต่ส่งมอบ รันซ้ำได้
 ALTER TYPE contract_type ADD VALUE IF NOT EXISTS 'SALE';
+
+-- เลขประจำตัวผู้เสียภาษีของโรงพยาบาล ใช้พิมพ์บนใบเสร็จ
+ALTER TABLE hospitals ADD COLUMN IF NOT EXISTS tax_id TEXT;
+
+-- การรับชำระแบบโอนหรือเงินสด 1 ครั้ง ตัดชำระได้หลายใบแจ้งหนี้ เหมือนเช็ค รันซ้ำได้
+-- แถวใน invoice_payments คือยอดที่ตัดชำระแต่ละใบ
+CREATE TABLE IF NOT EXISTS payments (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  hospital_id   UUID REFERENCES hospitals(id) ON DELETE RESTRICT,
+  paid_on       DATE,
+  method        payment_method,
+  amount        NUMERIC(14,2) NOT NULL,
+  reference     TEXT,
+  note          TEXT,
+  recorded_by   UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  import_batch  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_payments_hospital ON payments(hospital_id);
+ALTER TABLE invoice_payments ADD COLUMN IF NOT EXISTS payment_id UUID REFERENCES payments(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_invoice_payments_payment ON invoice_payments(payment_id);
+-- รายการเก่าที่ยังไม่มีหัว สร้างหัวให้ทีละรายการ ใช้รหัสเดียวกัน สลิปที่แนบไว้เดิมจึงยังตรงกัน
+INSERT INTO payments (id, hospital_id, paid_on, method, amount, reference, note, recorded_by, created_at, import_batch)
+SELECT ip.id, i.hospital_id, ip.paid_on, ip.method, ip.amount, ip.reference, ip.note, ip.recorded_by, ip.created_at, ip.import_batch
+  FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id
+ WHERE ip.payment_id IS NULL
+ON CONFLICT (id) DO NOTHING;
+UPDATE invoice_payments SET payment_id = id WHERE payment_id IS NULL;
+
+-- ยกเลิกการรับชำระแทนการลบ เก็บประวัติไว้ ยอดที่เคยตัดชำระเก็บไว้ในหัวรายการ
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'CANCELLED'));
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cancelled_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cancelled_allocations JSONB;
+
+-- เหตุผล เวลา และผู้ยกเลิกเช็ค
+ALTER TABLE cheques ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
+ALTER TABLE cheques ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+ALTER TABLE cheques ADD COLUMN IF NOT EXISTS cancelled_by UUID REFERENCES users(id) ON DELETE SET NULL;

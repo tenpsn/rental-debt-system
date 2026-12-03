@@ -12,7 +12,7 @@ import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../co
 import { DateInputComponent } from '../core/date-input.component';
 import {
   CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL,
-  RECEIPT_TYPE_LABEL, CONTRACT_TYPE_LABEL,
+  CONTRACT_TYPE_LABEL,
   baht, baht4, fileIcon, fileSize, percent, thaiDate, thaiDateShort, thaiDateTime,
   todayIso,
 } from '../core/format';
@@ -40,7 +40,9 @@ import { ModalDirective } from '../core/modal.directive';
         <div class="row wrap">
           @if (auth.canInvoice() && i.status !== 'CANCELLED') {
             <button class="btn" (click)="openEdit(i)">แก้ไขใบแจ้งหนี้</button>
-            <button class="btn" (click)="openPayment(i)" [disabled]="i.unallocatedAmount <= 0">+ รับชำระ (โอน/เงินสด)</button>
+          }
+          @if (i.status !== 'CANCELLED') {
+            <a class="btn" target="_blank" rel="noopener" [routerLink]="['/print/invoice', i.id]">พิมพ์ใบแจ้งหนี้</a>
           }
           <button class="btn primary" (click)="openDelivery()">+ บันทึกการจัดส่ง</button>
           @if (auth.canCancelInvoice() && i.status !== 'CANCELLED') {
@@ -182,6 +184,7 @@ import { ModalDirective } from '../core/modal.directive';
                         <td class="small">{{ thaiDateShort(p.paidOn) }}</td>
                         <td class="small">
                           <span [class]="'chip ' + (p.method === 'CASH' ? 'amber' : p.method ? 'green' : '')">{{ paymentMethod(p.method) }}</span>
+                          <a class="small" style="margin-left:6px" [routerLink]="['/payments', p.paymentId]">ดูการรับชำระ</a>
                           @if (p.reference) { <div class="muted">อ้างอิง {{ p.reference }}</div> }
                           @if (p.note) { <div class="muted">{{ p.note }}</div> }
                           <div class="slip-list">
@@ -197,20 +200,13 @@ import { ModalDirective } from '../core/modal.directive';
                             @if (auth.canInvoice() || auth.isRep()) {
                               <label class="slip-add" title="แนบรูปสลิปโอนเงิน">
                                 + แนบสลิป
-                                <input type="file" accept=".pdf,image/*" hidden (change)="uploadSlip(p.id, $event)" />
+                                <input type="file" accept=".pdf,image/*" hidden (change)="uploadSlip(p.paymentId, $event)" />
                               </label>
                             }
                           </div>
                         </td>
                         <td class="num">{{ baht(p.amount, 2) }}</td>
-                        <td style="width:36px">
-                          @if (auth.canInvoice()) {
-                            <button type="button" class="icon-del" title="ลบรายการรับชำระ" [disabled]="busy()"
-                                    [attr.aria-label]="'ลบรายการรับชำระวันที่ ' + thaiDate(p.paidOn)" (click)="deletePayment(p.id, p.paidOn)">
-                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" /></svg>
-                            </button>
-                          }
-                        </td>
+                        <td><span class="chip green">เงินเข้าแล้ว</span></td>
                       </tr>
                     }
                   } @empty {
@@ -240,39 +236,6 @@ import { ModalDirective } from '../core/modal.directive';
                     }
                   </tfoot>
                 }
-              </table>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <h2>ใบเสร็จ / ใบกำกับภาษี</h2>
-              @if (auth.canInvoice() && i.paymentState === 'PAID' && !activeReceipt(i)) {
-                <a class="btn sm primary" routerLink="/receipts" [queryParams]="{ new: 1, hospital: i.hospitalId, invoice: i.id }">+ ออกใบเสร็จ</a>
-              }
-            </div>
-            <div class="card-body" style="padding:0">
-              <table>
-                <tbody>
-                  @for (r of i.receipts; track r.id) {
-                    <tr class="clickable" [routerLink]="['/receipts', r.id]">
-                      <td>
-                        <b class="mono">{{ r.receiptNo }}</b>
-                        <div class="small muted">{{ receiptTypeLabel(r.receiptType) }}</div>
-                      </td>
-                      <td class="small">{{ thaiDateShort(r.issueDate) }}</td>
-                      <td class="num">{{ baht(r.totalAmount) }}</td>
-                      <td>
-                        @if (r.status === 'CANCELLED') { <span class="chip red">ยกเลิกแล้ว</span> }
-                        @else { <span class="chip green">ใช้งาน</span> }
-                      </td>
-                    </tr>
-                  } @empty {
-                    <tr><td colspan="4" class="empty small">
-                      {{ i.paymentState === 'PAID' ? 'ชำระครบแล้ว ยังไม่ได้ออกใบเสร็จ' : 'ออกใบเสร็จได้เมื่อชำระครบ' }}
-                    </td></tr>
-                  }
-                </tbody>
               </table>
             </div>
           </div>
@@ -404,56 +367,6 @@ import { ModalDirective } from '../core/modal.directive';
       </div>
     }
 
-    @if (paymentOpen()) {
-      <div class="modal-backdrop" appModal (dismiss)="paymentOpen.set(false)">
-        <div class="modal" (click)="$event.stopPropagation()">
-          <div class="modal-head"><h2>บันทึกรับชำระ</h2></div>
-          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
-            <div class="grid grid-2">
-              <div class="field"><label>วันที่ได้รับเงิน</label><app-date-input [(ngModel)]="payment.paidOn" /></div>
-              <div class="field">
-                <label>วิธีชำระ</label>
-                <select [(ngModel)]="payment.method">
-                  <option [ngValue]="null">ไม่ระบุ</option>
-                  <option value="TRANSFER">โอนเงิน</option>
-                  <option value="CASH">เงินสด</option>
-                  <option value="OTHER">อื่น ๆ</option>
-                </select>
-              </div>
-            </div>
-            <div class="grid grid-2">
-              <div class="field"><label>จำนวนเงิน</label><input type="number" min="0" step="0.01" [(ngModel)]="payment.amount" /></div>
-              <div class="field"><label>เลขอ้างอิง</label><input [(ngModel)]="payment.reference" placeholder="เช่น เลขที่รายการโอน" /></div>
-            </div>
-            <div class="field">
-              <label>รูปสลิปโอนเงิน (ถ้ามี)</label>
-              @if (slipFile) {
-                <div class="slip-picked">
-                  <span class="slip-picked-ico">{{ fileIcon(slipFile.type) }}</span>
-                  <span class="slip-picked-text">
-                    <b>{{ slipFile.name }}</b>
-                    <small class="muted">{{ fileSize(slipFile.size) }}</small>
-                  </span>
-                  <button type="button" class="btn sm" (click)="slipFile = null">เปลี่ยน</button>
-                </div>
-              } @else {
-                <label class="slip-drop">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" /></svg>
-                  <span><b>เลือกรูปสลิป</b><small class="muted">JPG, PNG หรือ PDF ไม่เกิน 10 MB</small></span>
-                  <input type="file" accept=".pdf,image/*" hidden (change)="pickSlip($event)" />
-                </label>
-              }
-            </div>
-            <div class="field"><label>หมายเหตุ</label><textarea rows="2" [(ngModel)]="payment.note"></textarea></div>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" (click)="paymentOpen.set(false)">ยกเลิก</button>
-            <button class="btn primary" (click)="savePayment()" [disabled]="busy()">บันทึก</button>
-          </div>
-        </div>
-      </div>
-    }
-
     @if (deliveryOpen()) {
       <div class="modal-backdrop" appModal (dismiss)="deliveryOpen.set(false)">
         <div class="modal" (click)="$event.stopPropagation()">
@@ -516,15 +429,6 @@ import { ModalDirective } from '../core/modal.directive';
     .slip-del:hover { color: var(--red); }
     .slip-add { font-size: 12px; color: var(--brand); cursor: pointer; padding: 2px 4px; }
     .slip-add:hover { text-decoration: underline; }
-    .slip-drop { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px dashed #c5d2e2; border-radius: 10px; background: #f8fbff; color: var(--brand); cursor: pointer; transition: border-color .15s, background .15s; }
-    .slip-drop:hover { border-color: var(--brand); background: var(--brand-soft); }
-    .slip-drop span, .slip-picked-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-    .slip-drop b { font-size: 13px; font-weight: 600; }
-    .slip-drop small, .slip-picked-text small { font-size: 11.5px; }
-    .slip-picked { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
-    .slip-picked-ico { font-size: 18px; }
-    .slip-picked-text { flex: 1; }
-    .slip-picked-text b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   `],
 })
 export class InvoiceDetailComponent {
@@ -544,7 +448,6 @@ export class InvoiceDetailComponent {
   readonly inv = signal<InvoiceDetail | null>(null);
   readonly deliveryOpen = signal(false);
   readonly editOpen = signal(false);
-  readonly paymentOpen = signal(false);
   readonly categories = signal<Category[]>([]);
   readonly users = signal<User[]>([]);
   readonly hospitals = signal<Hospital[]>([]);
@@ -583,9 +486,6 @@ export class InvoiceDetailComponent {
     const id = this.inv()?.id;
     return this.linkPeriodList().filter((p) => !p.invoiceId || p.invoiceId === id);
   });
-  payment = { paidOn: todayIso() as string | null, method: 'TRANSFER' as string | null, amount: 0, reference: '', note: '' };
-  // ไฟล์สลิปที่เลือกไว้ในหน้าต่างรับชำระ อัปโหลดหลังบันทึกรับชำระสำเร็จ
-  slipFile: File | null = null;
 
   readonly baht = baht;
   readonly baht4 = baht4;
@@ -600,9 +500,7 @@ export class InvoiceDetailComponent {
   readonly chequeState = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
   readonly chequeTone = (s: string) => CHEQUE_STATUS_LABEL[s]?.tone ?? '';
   readonly deliveryStatus = (s: string) => DELIVERY_STATUS_LABEL[s] ?? null;
-  readonly receiptTypeLabel = (t: string) => RECEIPT_TYPE_LABEL[t]?.text ?? t;
   // ใบเสร็จที่ยังไม่ยกเลิก ถ้ามีแล้วจะไม่ให้กดออกซ้ำ
-  readonly activeReceipt = (i: InvoiceDetail) => i.receipts.find((r) => r.status === 'ISSUED') ?? null;
 
   delivery = this.blankDelivery();
 
@@ -807,53 +705,6 @@ export class InvoiceDetailComponent {
     });
   }
 
-  openPayment(i: InvoiceDetail) {
-    this.slipFile = null;
-    this.payment = { paidOn: todayIso(), method: 'TRANSFER', amount: Number(i.unallocatedAmount), reference: '', note: '' };
-    this.paymentOpen.set(true);
-  }
-
-  savePayment() {
-    if (this.busy()) return;
-    this.busy.set(true);
-    const body = {
-      ...this.payment,
-      paidOn: this.payment.paidOn || null,
-      method: this.payment.method || null,
-      amount: Number(this.payment.amount),
-      reference: this.payment.reference.trim() || null,
-      note: this.payment.note.trim() || null,
-    };
-    const slip = this.slipFile;
-    this.api.addPayment(this.id(), body).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: (res) => {
-        this.paymentOpen.set(false);
-        this.slipFile = null;
-        if (!slip) {
-          this.toast.success('บันทึกรับชำระแล้ว');
-          this.load();
-          return;
-        }
-        // บันทึกรับชำระแล้ว ค่อยแนบสลิปเข้ากับรายการนั้น
-        this.api.uploadAttachment('PAYMENT', res.id, slip).subscribe({
-          next: () => {
-            this.toast.success('บันทึกรับชำระและแนบสลิปแล้ว');
-            this.load();
-          },
-          error: (e) => {
-            this.toast.error('บันทึกรับชำระแล้ว แต่แนบสลิปไม่สำเร็จ: ' + errorMessage(e));
-            this.load();
-          },
-        });
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  pickSlip(ev: Event) {
-    this.slipFile = (ev.target as HTMLInputElement).files?.[0] ?? null;
-  }
-
   // แนบสลิปเพิ่มให้รายการรับชำระที่บันทึกไว้แล้ว
   uploadSlip(paymentId: string, ev: Event) {
     const input = ev.target as HTMLInputElement;
@@ -863,19 +714,6 @@ export class InvoiceDetailComponent {
     this.api.uploadAttachment('PAYMENT', paymentId, file).subscribe({
       next: () => {
         this.toast.success('แนบสลิปแล้ว');
-        this.load();
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
-    });
-  }
-
-  deletePayment(paymentId: string, paidOn: string | null) {
-    if (this.busy()) return;
-    if (!confirm(`ลบรายการรับชำระ${paidOn ? 'วันที่ ' + thaiDate(paidOn) : 'ที่ไม่ระบุวันที่'} หรือไม่ ลบแล้วกู้คืนไม่ได้`)) return;
-    this.busy.set(true);
-    this.api.deletePayment(this.id(), paymentId).pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: () => {
-        this.toast.success('ลบรายการรับชำระแล้ว');
         this.load();
       },
       error: (e) => this.toast.error(errorMessage(e)),

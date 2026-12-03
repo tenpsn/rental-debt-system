@@ -16,6 +16,9 @@ const hospitalSchema = z.object({
   regionId: z.number().int().optional().nullable(),
   repId: z.string().uuid().optional().nullable(),
   address: z.string().optional().nullable(),
+  // เลขผู้เสียภาษีเป็นตัวเลข 13 หลัก หรือเว้นว่าง
+  taxId: z.string().trim().regex(/^(\d{13})?$/, 'เลขประจำตัวผู้เสียภาษีต้องเป็นตัวเลข 13 หลัก').optional().nullable()
+    .transform((v) => (v === '' ? null : v)),
   contactName: z.string().optional().nullable(),
   contactPhone: z.string().optional().nullable(),
   contactEmail: z.string().optional().nullable(),
@@ -103,6 +106,7 @@ export default function masterRoutes(db) {
           repId: h.rep_id,
           repName: h.rep_name,
           address: h.address,
+          taxId: h.tax_id,
           contactName: h.contact_name,
           contactPhone: h.contact_phone,
           contactEmail: h.contact_email,
@@ -119,9 +123,9 @@ export default function masterRoutes(db) {
     asyncHandler(async (req, res) => {
       const b = parse(hospitalSchema, req.body);
       const { rows } = await db.query(
-        `INSERT INTO hospitals (code, name, hospital_type, province, region_id, rep_id, address, contact_name, contact_phone, contact_email)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-        [b.code, b.name, b.hospitalType, b.province, b.regionId, b.repId, b.address, b.contactName, b.contactPhone, b.contactEmail],
+        `INSERT INTO hospitals (code, name, hospital_type, province, region_id, rep_id, address, contact_name, contact_phone, contact_email, tax_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+        [b.code, b.name, b.hospitalType, b.province, b.regionId, b.repId, b.address, b.contactName, b.contactPhone, b.contactEmail, b.taxId ?? null],
       );
       await audit(db, req, { action: 'CREATE', entityType: 'HOSPITAL', entityId: rows[0].id, payload: b });
       res.status(201).json({ id: rows[0].id });
@@ -136,7 +140,7 @@ export default function masterRoutes(db) {
       const map = {
         code: 'code', name: 'name', hospitalType: 'hospital_type', province: 'province',
         regionId: 'region_id', repId: 'rep_id', address: 'address', contactName: 'contact_name',
-        contactPhone: 'contact_phone', contactEmail: 'contact_email', isActive: 'is_active',
+        contactPhone: 'contact_phone', contactEmail: 'contact_email', isActive: 'is_active', taxId: 'tax_id',
       };
       const sets = [];
       const params = [];

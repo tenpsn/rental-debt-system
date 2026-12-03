@@ -13,6 +13,29 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/set-password.component').then((m) => m.SetPasswordComponent),
     title: 'ตั้งรหัสผ่าน',
   },
+  // หน้าพิมพ์ใบแจ้งหนี้และใบเสร็จ ใช้ฟอร์มเดียวกัน แสดงเต็มจอไม่มีเมนู
+  // เพื่อพิมพ์หรือบันทึกเป็น PDF
+  {
+    path: 'print/invoice/:id',
+    canActivate: [authGuard],
+    title: 'ใบแจ้งหนี้',
+    data: { kind: 'invoice' },
+    loadComponent: () => import('./pages/receipt-print.component').then((m) => m.ReceiptPrintComponent),
+  },
+  {
+    path: 'print/contract/:id',
+    canActivate: [authGuard],
+    title: 'ใบสั่งซื้อ',
+    data: { kind: 'contract' },
+    loadComponent: () => import('./pages/receipt-print.component').then((m) => m.ReceiptPrintComponent),
+  },
+  {
+    path: 'print/receipt/:id',
+    canActivate: [authGuard],
+    title: 'ใบเสร็จรับเงิน',
+    data: { kind: 'receipt' },
+    loadComponent: () => import('./pages/receipt-print.component').then((m) => m.ReceiptPrintComponent),
+  },
   {
     path: '',
     component: ShellComponent,
@@ -71,6 +94,11 @@ export const routes: Routes = [
         path: 'cheques/:id',
         data: { title: 'รายละเอียดเช็ค' },
         loadComponent: () => import('./pages/cheque-detail.component').then((m) => m.ChequeDetailComponent),
+      },
+      {
+        path: 'payments/:id',
+        data: { title: 'รายละเอียดการรับชำระ' },
+        loadComponent: () => import('./pages/payment-detail.component').then((m) => m.PaymentDetailComponent),
       },
       {
         path: 'receipts',

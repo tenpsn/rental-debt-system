@@ -34,7 +34,7 @@ const SESSION_CHECK_MS = 60_000;
           <a routerLink="/dashboard" routerLinkActive="active"><span class="ic">◔</span> ภาพรวม</a>
           <a routerLink="/contracts" routerLinkActive="active"><span class="ic">▤</span> สัญญาเช่า</a>
           <a routerLink="/invoices" routerLinkActive="active"><span class="ic">▦</span> ใบแจ้งหนี้</a>
-          <a routerLink="/cheques" routerLinkActive="active"><span class="ic">◈</span> เช็ค / รับชำระ</a>
+          <a routerLink="/cheques" [class.active]="onPaymentPage()"><span class="ic">◈</span> เช็ค / รับชำระ</a>
           <a routerLink="/receipts" routerLinkActive="active"><span class="ic">▧</span> ใบเสร็จ / ใบกำกับภาษี</a>
 
           <div class="nav-label">วิเคราะห์</div>
@@ -127,6 +127,8 @@ export class ShellComponent {
   readonly navOpen = signal(false);
   readonly passwordOpen = signal(false);
   readonly title = signal('ภาพรวม');
+  // หน้าเช็คและหน้ารายละเอียดรับชำระ อยู่ในเมนูเช็คและรับชำระเดียวกัน
+  readonly onPaymentPage = signal(false);
   pw = { current: '', next: '', confirm: '' };
 
   readonly today = new Intl.DateTimeFormat('th-TH', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date());
@@ -138,6 +140,7 @@ export class ShellComponent {
       let route = this.router.routerState.snapshot.root;
       while (route.firstChild) route = route.firstChild;
       this.title.set((route.data['title'] as string) ?? 'ภาพรวม');
+      this.onPaymentPage.set(/^\/(cheques|payments)(\/|\?|$)/.test(this.router.url));
       this.menuOpen.set(false);
       // เปลี่ยนหน้าแล้วปิดเมนูด้านข้างบนจอเล็ก
       this.navOpen.set(false);

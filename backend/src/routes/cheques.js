@@ -4,9 +4,7 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import fs from 'node:fs';
-import path from 'node:path';
-import { config } from '../config.js';
+import { lockInvoices } from '../lib/locks.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 
@@ -34,7 +32,12 @@ export const NEXT_CHEQUE_STATUS = {
   CLEARED: [],
   BOUNCED: [],
   RETURNED: [],
+  CANCELLED: [],
 };
+
+const cancelSchema = z.object({
+  reason: z.string().trim().max(1000).optional().nullable(),
+});
 
 const mapCheque = (c) => ({
   id: c.id,
@@ -59,6 +62,9 @@ const mapCheque = (c) => ({
   invoiceCount: Number(c.invoice_count || 0),
   attachmentCount: Number(c.attachment_count || 0),
   atCompany: Boolean(c.company_received_date),
+  cancelReason: c.cancel_reason ?? null,
+  cancelledAt: c.cancelled_at ?? null,
+  cancelledByName: c.cancelled_by_name ?? null,
 });
 
 export default function chequeRoutes(db) {
@@ -128,11 +134,12 @@ export default function chequeRoutes(db) {
       await assertRepAccess(db, req.user, 'CHEQUE', req.params.id);
       const { rows } = await db.query(
         `SELECT ch.*, h.name AS hospital_name, u.full_name AS received_by_name, rp.full_name AS rep_name,
-                COALESCE(a.allocated_amount, 0) AS allocated_amount
+                xu.full_name AS cancelled_by_name, COALESCE(a.allocated_amount, 0) AS allocated_amount
            FROM cheques ch
            JOIN hospitals h ON h.id = ch.hospital_id
            LEFT JOIN users u ON u.id = ch.received_by
            LEFT JOIN users rp ON rp.id = h.rep_id
+           LEFT JOIN users xu ON xu.id = ch.cancelled_by
            LEFT JOIN LATERAL (SELECT SUM(amount) AS allocated_amount FROM cheque_allocations WHERE cheque_id = ch.id) a ON TRUE
           WHERE ch.id = $1`,
         [req.params.id],
@@ -200,6 +207,7 @@ export default function chequeRoutes(db) {
           throw ApiError.badRequest('ยอดตัดชำระรวมมากกว่ายอดเช็ค');
         }
 
+        await lockInvoices(client, b.allocations.map((a) => a.invoiceId));
         const allocationDetails = [];
         for (const a of b.allocations) {
           const inv = await client.query(
@@ -263,8 +271,17 @@ export default function chequeRoutes(db) {
 
   router.patch(
     '/:id',
-    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
+    authorize('ADMIN', 'ACCOUNTING', 'MANAGER', 'REP'),
     asyncHandler(async (req, res) => {
+      // ผู้แทนแก้ได้เฉพาะเช็คของโรงพยาบาลที่ตัวเองดูแลอยู่ตอนนี้
+      // ถ้าย้ายโรงพยาบาลไปให้คนอื่นแล้ว ผู้แทนคนเก่าแก้ไม่ได้
+      if (req.user.role === 'REP') {
+        const owner = await db.query(
+          'SELECT h.rep_id FROM cheques ch JOIN hospitals h ON h.id = ch.hospital_id WHERE ch.id = $1',
+          [req.params.id],
+        );
+        if (!owner.rowCount || owner.rows[0].rep_id !== req.user.id) throw ApiError.notFound('ไม่พบเช็ค');
+      }
       const b = parse(
         z.object({
           status: z.enum(['RECEIVED', 'DEPOSITED', 'CLEARED', 'BOUNCED', 'RETURNED']).optional(),
@@ -288,6 +305,8 @@ export default function chequeRoutes(db) {
       );
       if (!before.rowCount) throw ApiError.notFound('ไม่พบเช็ค');
       const fromStatus = before.rows[0].status;
+      // เช็คที่ยกเลิกแล้ว แก้ไขอะไรไม่ได้อีก
+      if (fromStatus === 'CANCELLED') throw ApiError.conflict('เช็คนี้ยกเลิกแล้ว แก้ไขไม่ได้');
       if (b.status && b.status !== fromStatus && !['ADMIN', 'MANAGER'].includes(req.user.role)
           && !NEXT_CHEQUE_STATUS[fromStatus].includes(b.status)) {
         throw ApiError.conflict('สถานะเช็คต้องเปลี่ยนตามลำดับ รับเช็ค นำฝาก แล้วเงินเข้าหรือเด้ง ถ้ากดผิดให้ผู้ดูแลระบบหรือผู้จัดการแก้');
@@ -301,17 +320,6 @@ export default function chequeRoutes(db) {
       if (b.status === 'RECEIVED' || b.status === 'RETURNED') depositedDate = null;
       if (depositedDate && depositedDate < before.rows[0].received_date) {
         throw ApiError.badRequest('วันที่นำฝากต้องไม่อยู่ก่อนวันที่รับเช็ค');
-      }
-      // เช็คที่เงินเข้าแล้วและออกใบเสร็จไปแล้ว ห้ามย้อนสถานะ ต้องยกเลิกใบเสร็จก่อน
-      if (fromStatus === 'CLEARED' && b.status && b.status !== 'CLEARED') {
-        const rc = await db.query(
-          `SELECT r.receipt_no FROM cheque_allocations a
-             JOIN receipt_items ri ON ri.invoice_id = a.invoice_id AND ri.is_active
-             JOIN receipts r ON r.id = ri.receipt_id
-            WHERE a.cheque_id = $1 LIMIT 1`,
-          [req.params.id],
-        );
-        if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
       }
       if (depositedDate !== undefined) { params.push(depositedDate); sets.push(`deposited_date = $${params.length}`); }
 
@@ -329,10 +337,26 @@ export default function chequeRoutes(db) {
       params.push(req.params.id);
       // เปลี่ยนได้เฉพาะเมื่อสถานะยังเป็นค่าเดิม กันคนสองคนกดพร้อมกัน
       params.push(fromStatus);
-      const { rowCount } = await db.query(
-        `UPDATE cheques SET ${sets.join(', ')} WHERE id = $${params.length - 1} AND status = $${params.length}`,
-        params,
-      );
+      const rowCount = await db.tx(async (client) => {
+        // เช็คที่เงินเข้าแล้วและออกใบเสร็จไปแล้ว ห้ามย้อนสถานะ ต้องยกเลิกใบเสร็จก่อน
+        if (fromStatus === 'CLEARED' && b.status && b.status !== 'CLEARED') {
+          const inv = await client.query('SELECT invoice_id FROM cheque_allocations WHERE cheque_id = $1', [req.params.id]);
+          await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
+          const rc = await client.query(
+            `SELECT r.receipt_no FROM cheque_allocations a
+               JOIN receipt_items ri ON ri.invoice_id = a.invoice_id AND ri.is_active
+               JOIN receipts r ON r.id = ri.receipt_id
+              WHERE a.cheque_id = $1 LIMIT 1`,
+            [req.params.id],
+          );
+          if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
+        }
+        const upd = await client.query(
+          `UPDATE cheques SET ${sets.join(', ')} WHERE id = $${params.length - 1} AND status = $${params.length}`,
+          params,
+        );
+        return upd.rowCount;
+      });
       if (!rowCount) throw ApiError.conflict('สถานะเช็คถูกเปลี่ยนไปแล้ว กรุณาโหลดหน้าใหม่');
       const old = before.rows[0];
       await audit(db, req, {
@@ -356,43 +380,51 @@ export default function chequeRoutes(db) {
     }),
   );
 
-  /** ลบเช็คที่บันทึกผิด ลบไม่ได้ถ้าเงินเข้าแล้ว ยอดที่ตัดชำระจะคืนกลับไปที่ใบแจ้งหนี้ */
-  router.delete(
-    '/:id',
-    authorize('ADMIN', 'MANAGER'),
+  /** ยกเลิกเช็คที่บันทึกผิด เก็บประวัติและไฟล์ไว้ ยอดที่ตัดชำระคืนกลับไปที่ใบแจ้งหนี้ */
+  router.post(
+    '/:id/cancel',
+    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
     asyncHandler(async (req, res) => {
+      const b = parse(cancelSchema, req.body ?? {});
       const result = await db.tx(async (client) => {
         const { rows } = await client.query('SELECT * FROM cheques WHERE id = $1 FOR UPDATE', [req.params.id]);
         const cheque = rows[0];
         if (!cheque) throw ApiError.notFound('ไม่พบเช็ค');
-        if (cheque.status === 'CLEARED') {
-          throw ApiError.conflict('เช็คนี้เงินเข้าแล้ว ลบไม่ได้ ถ้าบันทึกผิดให้เปลี่ยนสถานะกลับก่อนแล้วค่อยลบ');
-        }
+        if (cheque.status === 'CANCELLED') throw ApiError.conflict('เช็คนี้ยกเลิกไปแล้ว');
+        const inv = await client.query('SELECT invoice_id FROM cheque_allocations WHERE cheque_id = $1', [cheque.id]);
+        await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
+        // ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว ห้ามยกเลิก ต้องยกเลิกใบเสร็จก่อน
+        const rc = await client.query(
+          `SELECT r.receipt_no FROM cheque_allocations a
+             JOIN receipt_items ri ON ri.invoice_id = a.invoice_id AND ri.is_active
+             JOIN receipts r ON r.id = ri.receipt_id
+            WHERE a.cheque_id = $1 LIMIT 1`,
+          [cheque.id],
+        );
+        if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
         const allocations = await client.query(
           `SELECT a.amount, i.invoice_no FROM cheque_allocations a JOIN invoices i ON i.id = a.invoice_id
             WHERE a.cheque_id = $1 ORDER BY i.invoice_no`,
           [cheque.id],
         );
-        const files = await client.query(
-          `DELETE FROM attachments WHERE entity_type = 'CHEQUE' AND entity_id = $1 RETURNING stored_name, file_name`,
-          [cheque.id],
+        // รายการตัดชำระยังเก็บไว้ แต่เช็คที่ยกเลิกจะไม่ถูกนับเป็นยอดชำระ
+        await client.query(
+          `UPDATE cheques SET status = 'CANCELLED', cancel_reason = $2, cancelled_at = now(), cancelled_by = $3
+            WHERE id = $1`,
+          [cheque.id, b.reason || null, req.user.id],
         );
-        // ลบเช็คแล้ว รายการตัดชำระของเช็คนี้จะถูกลบตามไปด้วย
-        await client.query('DELETE FROM cheques WHERE id = $1', [cheque.id]);
-        return { cheque, allocations: allocations.rows, files: files.rows };
+        return { cheque, allocations: allocations.rows };
       });
-      for (const f of result.files) fs.rmSync(path.join(config.uploadDir, f.stored_name), { force: true });
 
       const c = result.cheque;
       await audit(db, req, {
-        action: 'DELETE',
+        action: 'CANCEL',
         entityType: 'CHEQUE',
         entityId: req.params.id,
         payload: {
-          chequeNo: c.cheque_no, bankName: c.bank_name, amount: Number(c.amount), status: c.status,
-          receivedDate: c.received_date, hospitalId: c.hospital_id,
+          chequeNo: c.cheque_no, bankName: c.bank_name, amount: Number(c.amount), fromStatus: c.status,
+          reason: b.reason || null,
           allocations: result.allocations.map((a) => ({ invoiceNo: a.invoice_no, amount: Number(a.amount) })),
-          files: result.files.map((f) => f.file_name),
         },
       });
       res.json({ ok: true });

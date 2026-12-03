@@ -82,11 +82,12 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
               <th class="num">ค้างรับ</th>
               <th class="num">มูลค่าคงเหลือ (ก่อน VAT)</th>
               <th>ผู้แทน</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
             @if (loading()) {
-              <tr><td colspan="8" class="empty">กำลังโหลด…</td></tr>
+              <tr><td colspan="9" class="empty">กำลังโหลด…</td></tr>
             }
             @for (c of pager.rows(); track c.id) {
               <tr class="clickable" [routerLink]="['/contracts', c.id]">
@@ -126,12 +127,18 @@ import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRA
                   @if (c.remainingValue) { <div class="small muted">รวม VAT {{ compactBaht(withVat(c.remainingValue, c.vatRate)) }}</div> }
                 </td>
                 <td>{{ c.repName || '—' }}<div class="small muted">{{ c.regionName }}</div></td>
+                <td class="num">
+                  @if (c.status !== 'CANCELLED') {
+                    <a class="btn sm" target="_blank" rel="noopener" (click)="$event.stopPropagation()"
+                       [routerLink]="['/print/contract', c.id]">พิมพ์ใบสั่งซื้อ</a>
+                  }
+                </td>
               </tr>
             } @empty {
               @if (loadError()) {
-                <tr><td colspan="8" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr>
+                <tr><td colspan="9" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr>
               } @else if (!loading()) {
-                <tr><td colspan="8" class="empty">ไม่พบสัญญาตามเงื่อนไข</td></tr>
+                <tr><td colspan="9" class="empty">ไม่พบสัญญาตามเงื่อนไข</td></tr>
               }
             }
           </tbody>
@@ -196,7 +203,11 @@ export class ContractsComponent {
     this.loading.set(true);
     this.loadError.set('');
     this.api
-      .contracts({ search: this.search, region_id: this.regionId, rep_id: this.repId, status: this.status, type: this.type })
+      .contracts({
+        search: this.search, region_id: this.regionId, rep_id: this.repId, status: this.status, type: this.type,
+        // เลือกทั้งหมด ให้เห็นสัญญาที่ยกเลิกด้วย
+        include_cancelled: 'true',
+      })
       .subscribe({
         next: (rows) => {
           this.contracts.set(rows);
