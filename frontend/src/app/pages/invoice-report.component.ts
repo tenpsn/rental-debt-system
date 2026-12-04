@@ -2,7 +2,6 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { AuthService } from '../core/auth.service';
@@ -11,8 +10,9 @@ import { Category, Hospital, LedgerRow } from '../core/models';
 import { MonthInputComponent } from '../core/month-input.component';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { EXCEL_FONT, EXCEL_TITLE_FONT, autoFitColumns, createWorkbook, downloadWorkbook } from '../core/excel';
-import { PAYMENT_STATE_LABEL, endOfMonth, monthRangeLabel, thaiDate, thaiDateShort, thaiMonth, todayIso } from '../core/format';
-import { debounce, createPrinter } from '../core/page-helpers';
+import { PAYMENT_STATE_LABEL, monthRangeLabel, monthRangeParams, thaiDate, thaiDateShort, thaiMonth, todayIso } from '../core/format';
+import { ListLoader, debounce, createPrinter } from '../core/page-helpers';
+import { TableStateComponent } from '../core/ui.components';
 
 type Column = 'date' | 'no' | 'customer' | 'desc' | 'contract' | 'period' | 'amount' | 'vat' | 'total'
   | 'wht' | 'received' | 'balance' | 'state' | 'note';
@@ -82,7 +82,7 @@ function addTotals(t: Totals, r: LedgerRow) {
 @Component({
   selector: 'app-invoice-report',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent, SearchSelectComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent, SearchSelectComponent, TableStateComponent],
   template: `
     <div class="page-head no-print">
       <div>
@@ -169,10 +169,8 @@ function addTotals(t: Totals, r: LedgerRow) {
             </tr>
           </thead>
           <tbody>
-            @if (loading()) {
-              <tr><td [attr.colspan]="columns().length" class="empty">กำลังโหลด…</td></tr>
-            } @else if (loadError()) {
-              <tr><td [attr.colspan]="columns().length" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr>
+            @if (list.loading() || list.error()) {
+              <tr app-table-state [cols]="columns().length" [loading]="list.loading()" [error]="list.error()"></tr>
             } @else {
               @for (g of visibleGroups(); track g.key) {
                 <!-- แถวชื่อกลุ่มขึ้นเฉพาะตอนเริ่มกลุ่ม กลุ่มที่ต่อมาจากหน้าก่อนไม่ต้องขึ้นซ้ำ -->
@@ -206,7 +204,7 @@ function addTotals(t: Totals, r: LedgerRow) {
                   </tr>
                 }
               } @empty {
-                <tr><td [attr.colspan]="columns().length" class="empty">ไม่พบใบแจ้งหนี้ตามเงื่อนไข</td></tr>
+                <tr app-table-state [cols]="columns().length" empty="ไม่พบใบแจ้งหนี้ตามเงื่อนไข"></tr>
               }
             }
           </tbody>
@@ -266,8 +264,7 @@ export class InvoiceReportComponent {
   readonly categories = signal<Category[]>([]);
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
-  readonly loading = signal(true);
-  readonly loadError = signal('');
+  readonly list = new ListLoader();
   readonly preset = signal<string>('ALL');
   private readonly columnList = signal<Column[]>(PRESETS[0].columns);
   readonly columns = this.columnList.asReadonly();
@@ -430,36 +427,18 @@ export class InvoiceReportComponent {
     this.pager.reset();
   }
 
-  // แปลงเดือนที่เลือกเป็นช่วงวันที่ ตั้งแต่วันแรกถึงวันสุดท้ายของเดือน
-  private monthRange() {
-    return {
-      date_from: this.monthFrom ? `${this.monthFrom}-01` : '',
-      date_to: this.monthTo ? endOfMonth(this.monthTo) : '',
-    };
-  }
-
   load() {
-    this.loading.set(true);
-    this.loadError.set('');
-    this.api
-      .invoiceLedger({
-        ...this.monthRange(),
-        category: this.category,
-        paid: this.paid,
-        hospital_id: this.hospitalId,
-        search: this.search,
-      })
-      .pipe(finalize(() => this.loading.set(false)))
-      .subscribe({
-        next: (rows) => {
-          this.rows.set(rows);
-          this.pager.reset();
-        },
-        error: (e) => {
-          this.rows.set([]);
-          this.loadError.set(errorMessage(e));
-        },
-      });
+    const request = this.api.invoiceLedger({
+      ...monthRangeParams(this.monthFrom, this.monthTo),
+      category: this.category,
+      paid: this.paid,
+      hospital_id: this.hospitalId,
+      search: this.search,
+    });
+    this.list.run(request, (rows) => {
+      this.rows.set(rows);
+      this.pager.reset();
+    });
   }
 
   // แสดงทุกแถวก่อนพิมพ์ พิมพ์เสร็จแล้วกลับไปแบ่งหน้าเหมือนเดิม

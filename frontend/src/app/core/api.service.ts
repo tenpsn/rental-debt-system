@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { tap } from 'rxjs';
+import { map, tap } from 'rxjs';
 import { NextNumber } from './invoice-number';
 import {
   AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
@@ -35,6 +35,10 @@ export class ApiService {
   }
   users() {
     return this.http.get<User[]>('/api/master/users');
+  }
+  // เฉพาะผู้ใช้ที่เป็นผู้แทน
+  reps() {
+    return this.users().pipe(map((list) => list.filter((u) => u.role === 'REP')));
   }
   createHospital(body: unknown) {
     return this.http.post<{ id: string }>('/api/master/hospitals', body);

@@ -5,7 +5,9 @@ import { dateStr, isoDate, nonNegativeMoney, parse } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { todayIso } from '../lib/dates.js';
-import { paginate, searchClause } from '../lib/query.js';
+import { Filters, paginate } from '../lib/query.js';
+import { assertActiveCategory } from '../lib/checks.js';
+import { docPrefix, formatDocNo, lastSeq, nextDocNo } from '../lib/doc-no.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
@@ -121,40 +123,9 @@ const mapInvoice = (v) => ({
   paymentTermDays: v.payment_term_days,
 });
 
-// ส่วนหน้าของเลขที่ใบแจ้งหนี้ตามเดือนของวันที่ เช่น GD-IV69-12/
-// ปีเป็น พ.ศ. สองหลัก ลำดับรันใหม่ทุกเดือน
-function invoicePrefix(issueDate) {
-  const year = Number(String(issueDate).slice(0, 4));
-  const month = String(issueDate).slice(5, 7);
-  return `GD-IV${String((year + 543) % 100).padStart(2, '0')}-${month}/`;
-}
-
-// ลำดับสูงสุดที่ใช้ไปแล้วของเดือนนั้น
-async function lastInvoiceSeq(client, prefix) {
-  const { rows } = await client.query(
-    `SELECT COALESCE(MAX(substring(invoice_no FROM length($1::text) + 1)::int), 0) AS n
-       FROM invoices
-      WHERE starts_with(invoice_no, $1::text) AND substring(invoice_no FROM length($1::text) + 1) ~ '^[0-9]{1,6}$'`,
-    [prefix],
-  );
-  return Number(rows[0].n);
-}
-
-// เลขที่ใบแจ้งหนี้แบบเดียวกับ Access เช่น GD-IV69-12/004
-async function nextInvoiceNo(client, issueDate) {
-  const prefix = invoicePrefix(issueDate);
-  // ล็อกเลขของเดือนนั้นไว้ กันสองคนได้เลขเดียวกันพร้อมกัน
-  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [prefix]);
-  return `${prefix}${String((await lastInvoiceSeq(client, prefix)) + 1).padStart(3, '0')}`;
-}
-
-// หมวดหมู่ต้องมีอยู่และยังเปิดใช้งาน
-async function assertActiveCategory(client, code) {
-  if (!code) return;
-  const { rows } = await client.query('SELECT is_active FROM product_categories WHERE code = $1', [code]);
-  if (!rows.length) throw ApiError.badRequest(`ไม่พบหมวดหมู่ ${code}`);
-  if (!rows[0].is_active) throw ApiError.badRequest(`หมวดหมู่ ${code} ถูกปิดใช้งานแล้ว`);
-}
+// เลขที่ใบแจ้งหนี้แบบเดียวกับ Access เช่น GD-IV69-12/004 รันใหม่ทุกเดือนของวันที่ออก
+const invoicePrefix = (issueDate) => docPrefix('IV', issueDate);
+const nextInvoiceNo = (client, issueDate) => nextDocNo(client, 'invoices', 'invoice_no', invoicePrefix(issueDate));
 
 // คำนวณยอดก่อน VAT VAT และยอดรวม ถ้ากรอกยอดรวมมา จะถอด VAT ออกให้ยอดรวมตรงตามที่กรอก
 function computeMoney({ amount, totalAmount, vatRate, whtRate }) {
@@ -313,57 +284,24 @@ export default function invoiceRoutes(db) {
   router.get(
     '/',
     asyncHandler(async (req, res) => {
-      const params = [];
+      const q = req.query;
       // ปกติซ่อนใบที่ยกเลิก ถ้าเลือกดูใบที่ยกเลิก หรือขอดูทั้งหมดรวมที่ยกเลิก ก็แสดงด้วย
-      const showCancelled = req.query.state === 'CANCELLED' || req.query.include_cancelled === 'true';
-      const where = showCancelled ? ['TRUE'] : ["v.status <> 'CANCELLED'"];
-      if (req.user.role === 'REP') {
-        params.push(req.user.id);
-        where.push(`h.rep_id = $${params.length}`);
-      } else if (req.query.rep_id) {
-        params.push(req.query.rep_id);
-        where.push(`h.rep_id = $${params.length}`);
-      }
-      if (req.query.hospital_id) {
-        params.push(req.query.hospital_id);
-        where.push(`v.hospital_id = $${params.length}`);
-      }
-      if (req.query.contract_id) {
-        params.push(req.query.contract_id);
-        where.push(`v.contract_id = $${params.length}`);
-      }
-      if (req.query.region_id) {
-        params.push(Number(req.query.region_id));
-        where.push(`h.region_id = $${params.length}`);
-      }
-      if (req.query.state) {
-        params.push(req.query.state);
-        where.push(`v.payment_state = $${params.length}`);
-      }
-      if (req.query.category) {
-        params.push(req.query.category);
-        where.push(`v.category_code = $${params.length}`);
-      }
-      // ค้างชำระ คือยังมียอดคงค้าง ไม่ว่าจะส่งแล้วหรือยัง
-      if (req.query.outstanding === 'true') where.push('v.outstanding_amount > 0');
-      if (req.query.search) {
+      const showCancelled = q.state === 'CANCELLED' || q.include_cancelled === 'true';
+      const { params, where } = new Filters(showCancelled ? ['TRUE'] : ["v.status <> 'CANCELLED'"])
+        .rep(req)
+        .eq('v.hospital_id', q.hospital_id)
+        .eq('v.contract_id', q.contract_id)
+        .eq('h.region_id', q.region_id && Number(q.region_id))
+        .eq('v.payment_state', q.state)
+        .eq('v.category_code', q.category)
+        // ค้างชำระ คือยังมียอดคงค้าง ไม่ว่าจะส่งแล้วหรือยัง
+        .raw('v.outstanding_amount > 0', q.outstanding === 'true')
         // ค้นได้ทั้งเลขใบแจ้งหนี้ เลข PO หรือสัญญา และเลขใบเสร็จที่ออกให้ใบนั้น
-        where.push(searchClause(
-          params,
-          req.query.search,
-          ['v.invoice_no', 'h.name', 'v.description', 'v.contract_no', 'v.contract_name_text'],
-          (p) => [`EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
-                      WHERE ri.invoice_id = v.id AND r.receipt_no ILIKE ${p})`],
-        ));
-      }
-      if (req.query.date_from) {
-        params.push(req.query.date_from);
-        where.push(`v.issue_date >= $${params.length}`);
-      }
-      if (req.query.date_to) {
-        params.push(req.query.date_to);
-        where.push(`v.issue_date <= $${params.length}`);
-      }
+        .search(q.search, ['v.invoice_no', 'h.name', 'v.description', 'v.contract_no', 'v.contract_name_text'], (p) => [
+          `EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
+                    WHERE ri.invoice_id = v.id AND r.receipt_no ILIKE ${p})`,
+        ])
+        .dateRange('v.issue_date', q);
 
       // ส่งทีละหน้า เมื่อขอด้วย page_size จะได้จำนวนทั้งหมดกลับไปด้วย ข้อมูลมากแค่ไหนก็ดูได้ครบ
       // ถ้าไม่ส่ง page_size ใช้แบบเดิม คือส่งรายการล่าสุดไม่เกิน 1000 ใบ
@@ -398,8 +336,8 @@ export default function invoiceRoutes(db) {
       const prefixes = [...new Set(dates.map(invoicePrefix))];
       const out = [];
       for (const prefix of prefixes) {
-        const last = await lastInvoiceSeq(db, prefix);
-        out.push({ prefix, lastSeq: last, next: `${prefix}${String(last + 1).padStart(3, '0')}` });
+        const last = await lastSeq(db, 'invoices', 'invoice_no', prefix);
+        out.push({ prefix, lastSeq: last, next: formatDocNo(prefix, last + 1) });
       }
       res.json(out);
     }),

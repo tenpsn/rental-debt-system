@@ -4,14 +4,15 @@ import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
-import { Hospital, Region, User } from '../core/models';
+import { Hospital, Region } from '../core/models';
+import { RepSelectComponent } from '../core/ui.components';
 import { HospitalFormComponent } from '../core/hospital-form.component';
 import { debounce } from '../core/page-helpers';
 
 @Component({
   selector: 'app-hospitals',
   standalone: true,
-  imports: [CommonModule, FormsModule, PagerComponent, HospitalFormComponent],
+  imports: [CommonModule, FormsModule, PagerComponent, HospitalFormComponent, RepSelectComponent],
   template: `
     <div class="page-head">
       <div>
@@ -42,10 +43,7 @@ import { debounce } from '../core/page-helpers';
           @if (!auth.isRep()) {
           <div class="field">
             <label>ผู้แทน</label>
-            <select [(ngModel)]="repId" (ngModelChange)="pager.reset(); load()">
-              <option [ngValue]="null">ทุกคน</option>
-              @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-            </select>
+            <app-rep-select [(value)]="repId" (valueChange)="pager.reset(); load()" />
           </div>
           }
         </div>
@@ -98,7 +96,6 @@ export class HospitalsComponent {
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
   readonly pager = new Pager(this.hospitals, 10);
   readonly regions = signal<Region[]>([]);
-  readonly reps = signal<User[]>([]);
   readonly formOpen = signal(false);
   readonly editing = signal<Hospital | null>(null);
 
@@ -114,7 +111,6 @@ export class HospitalsComponent {
 
   constructor() {
     this.api.regions().subscribe((r) => this.regions.set(r));
-    this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.load();
   }
 

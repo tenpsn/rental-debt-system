@@ -1,17 +1,18 @@
-import { Component, effect, inject, input, signal, untracked } from '@angular/core';
+import { Component, inject, input, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { RequestService } from '../core/request.service';
-import { errorMessage } from '../core/auth.interceptor';
 import { ReceiptDetail } from '../core/models';
-import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDate, thaiDateShort, thaiDateTime } from '../core/format';
+import { RECEIPT_TYPE_LABEL, baht, baht4, labelOf, thaiDate, thaiDateShort, thaiDateTime, toneOf } from '../core/format';
+import { detailLoader } from '../core/page-helpers';
+import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-receipt-detail',
   standalone: true,
-  imports: [CommonModule, RouterLink],
+  imports: [CommonModule, RouterLink, KpiComponent, LoadStateComponent],
   template: `
     @if (receipt(); as r) {
       <div class="page-head">
@@ -20,7 +21,7 @@ import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDate, thaiDateShort, thaiDateTime 
           <h1 class="mono">{{ r.receiptNo }}</h1>
           <p>
             {{ r.hospitalName }} ·
-            <span [class]="'chip ' + typeTone(r.receiptType)">{{ typeLabel(r.receiptType) }}</span>
+            <span [class]="'chip ' + toneOf(types, r.receiptType)">{{ labelOf(types, r.receiptType) }}</span>
             @if (r.status === 'CANCELLED') { <span class="chip red" style="margin-left:6px">ยกเลิกแล้ว</span> }
           </p>
         </div>
@@ -35,24 +36,10 @@ import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDate, thaiDateShort, thaiDateTime 
       </div>
 
       <div class="grid grid-3" style="margin-bottom:14px">
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">ยอดรวมทั้งสิ้น</div>
-          <div class="value">{{ baht(r.totalAmount) }}</div>
-          <div class="meta">ก่อน VAT {{ baht4(r.amount) }} · VAT {{ baht4(r.vatAmount) }}</div>
-        </div>
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">วันที่ออก</div>
-          <div class="value" style="font-size:20px">{{ thaiDate(r.issueDate) }}</div>
-          <div class="meta">ออกโดย {{ r.createdByName || '—' }}</div>
-        </div>
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">จำนวนใบแจ้งหนี้</div>
-          <div class="value">{{ r.invoiceCount }} ใบ</div>
-          <div class="meta">บันทึกเมื่อ {{ thaiDateTime(r.createdAt) }}</div>
-        </div>
+        <div class="kpi" app-kpi label="ยอดรวมทั้งสิ้น" [value]="baht(r.totalAmount)"
+             [meta]="'ก่อน VAT ' + baht4(r.amount) + ' · VAT ' + baht4(r.vatAmount)"></div>
+        <div class="kpi" app-kpi label="วันที่ออก" small [value]="thaiDate(r.issueDate)" [meta]="'ออกโดย ' + (r.createdByName || '—')"></div>
+        <div class="kpi" app-kpi label="จำนวนใบแจ้งหนี้" [value]="r.invoiceCount + ' ใบ'" [meta]="'บันทึกเมื่อ ' + thaiDateTime(r.createdAt)"></div>
       </div>
 
       @if (r.status === 'CANCELLED') {
@@ -96,11 +83,7 @@ import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDate, thaiDateShort, thaiDateTime 
         @if (r.note) { <div class="card-body small">หมายเหตุ: {{ r.note }}</div> }
       </div>
     } @else {
-      @if (loadError()) {
-        <div class="card"><div class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</div></div>
-      } @else {
-        <div class="card"><div class="empty">กำลังโหลด…</div></div>
-      }
+      <app-load-state [error]="detail.error()" />
     }
   `,
 })
@@ -110,8 +93,8 @@ export class ReceiptDetailComponent {
   private request = inject(RequestService);
   readonly auth = inject(AuthService);
 
-  readonly receipt = signal<ReceiptDetail | null>(null);
-  readonly loadError = signal('');
+  readonly detail = detailLoader(this.id, (id) => this.api.receipt(id));
+  readonly receipt = this.detail.data;
   readonly busy = signal(false);
 
   readonly baht = baht;
@@ -119,42 +102,16 @@ export class ReceiptDetailComponent {
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
   readonly thaiDateTime = thaiDateTime;
-  readonly typeLabel = (t: string) => RECEIPT_TYPE_LABEL[t]?.text ?? t;
-  readonly typeTone = (t: string) => RECEIPT_TYPE_LABEL[t]?.tone ?? '';
-
-  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน
-  constructor() {
-    effect(() => {
-      this.id();
-      untracked(() => {
-        this.receipt.set(null);
-        this.loadError.set('');
-        this.load();
-      });
-    });
-  }
-
-  load() {
-    const id = this.id();
-    this.api.receipt(id).subscribe({
-      next: (r) => {
-        if (id === this.id()) this.receipt.set(r);
-      },
-      error: (e) => {
-        if (id === this.id()) this.loadError.set(errorMessage(e));
-      },
-    });
-  }
+  readonly types = RECEIPT_TYPE_LABEL;
+  readonly labelOf = labelOf;
+  readonly toneOf = toneOf;
 
   // ยกเลิกใบเสร็จ ถามยืนยันและเหตุผลก่อน
   cancel(r: ReceiptDetail) {
-    if (this.busy()) return;
-    const reason = prompt(`ยกเลิกใบเสร็จ ${r.receiptNo} หรือไม่ ระบุเหตุผล (ไม่บังคับ)`, '');
-    if (reason === null) return;
-    this.request.run(this.api.cancelReceipt(r.id, reason.trim()), {
-      busy: this.busy,
-      success: 'ยกเลิกใบเสร็จแล้ว',
-      done: () => this.load(),
-    });
+    this.request.cancelWithReason(
+      `ยกเลิกใบเสร็จ ${r.receiptNo} หรือไม่ ระบุเหตุผล (ไม่บังคับ)`,
+      (reason) => this.api.cancelReceipt(r.id, reason),
+      { busy: this.busy, success: 'ยกเลิกใบเสร็จแล้ว', done: this.detail.reload },
+    );
   }
 }

@@ -5,15 +5,15 @@ import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
-import { errorMessage } from '../core/auth.interceptor';
-import { Contract, Region, User } from '../core/models';
-import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRACT_TYPE_TONE, baht, compactBaht, percent, thaiDate } from '../core/format';
-import { debounce } from '../core/page-helpers';
+import { Contract, Region } from '../core/models';
+import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRACT_TYPE_TONE, baht, compactBaht, percent, thaiDate, withVat } from '../core/format';
+import { ListLoader, debounce } from '../core/page-helpers';
+import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-contracts',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, PagerComponent],
+  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, RepSelectComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -44,10 +44,7 @@ import { debounce } from '../core/page-helpers';
           @if (!auth.isRep()) {
           <div class="field">
             <label>ผู้แทน</label>
-            <select [(ngModel)]="repId" (ngModelChange)="load()">
-              <option [ngValue]="null">ทุกคน</option>
-              @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-            </select>
+            <app-rep-select [(value)]="repId" (valueChange)="load()" />
           </div>
           }
           <div class="field">
@@ -87,9 +84,6 @@ import { debounce } from '../core/page-helpers';
             </tr>
           </thead>
           <tbody>
-            @if (loading()) {
-              <tr><td colspan="9" class="empty">กำลังโหลด…</td></tr>
-            }
             @for (c of pager.rows(); track c.id) {
               <tr class="clickable" [routerLink]="['/contracts', c.id]">
                 <td>
@@ -136,11 +130,7 @@ import { debounce } from '../core/page-helpers';
                 </td>
               </tr>
             } @empty {
-              @if (loadError()) {
-                <tr><td colspan="9" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr>
-              } @else if (!loading()) {
-                <tr><td colspan="9" class="empty">ไม่พบสัญญาตามเงื่อนไข</td></tr>
-              }
+              <tr app-table-state [cols]="9" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบสัญญาตามเงื่อนไข"></tr>
             }
           </tbody>
         </table>
@@ -150,8 +140,6 @@ import { debounce } from '../core/page-helpers';
   `,
 })
 export class ContractsComponent {
-  // ข้อความเมื่อโหลดรายการไม่สำเร็จ แยกจากกรณีไม่มีข้อมูลจริง
-  readonly loadError = signal('');
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
 
@@ -159,8 +147,7 @@ export class ContractsComponent {
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
   readonly pager = new Pager(this.contracts, 10);
   readonly regions = signal<Region[]>([]);
-  readonly reps = signal<User[]>([]);
-  readonly loading = signal(true);
+  readonly list = new ListLoader();
 
   search = '';
   regionId: number | null = null;
@@ -179,39 +166,23 @@ export class ContractsComponent {
   readonly statusLabel = (s: string) => CONTRACT_STATUS_LABEL[s] ?? { text: s, tone: '' };
   readonly cycle = (c: string) => BILLING_CYCLE_LABEL[c] ?? c;
 
-  // ยอดรวม VAT ของสัญญา คิดจากยอดก่อน VAT กับอัตรา VAT ของสัญญา
-  withVat(amount: number | null | undefined, rate: number | null | undefined): number {
-    return Math.round((Number(amount) || 0) * (100 + (Number(rate) || 0))) / 100;
-  }
+  readonly withVat = withVat;
 
   // รอพิมพ์เสร็จก่อนค่อยค้นหา
   readonly debouncedLoad = debounce(() => this.load());
 
   constructor() {
     this.api.regions().subscribe((r) => this.regions.set(r));
-    this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.load();
   }
 
   load() {
     this.pager.reset();
-    this.loading.set(true);
-    this.loadError.set('');
-    this.api
-      .contracts({
-        search: this.search, region_id: this.regionId, rep_id: this.repId, status: this.status, type: this.type,
-        // เลือกทั้งหมด ให้เห็นสัญญาที่ยกเลิกด้วย
-        include_cancelled: 'true',
-      })
-      .subscribe({
-        next: (rows) => {
-          this.contracts.set(rows);
-          this.loading.set(false);
-        },
-        error: (e) => {
-          this.loading.set(false);
-          this.loadError.set(errorMessage(e));
-        },
-      });
+    const request = this.api.contracts({
+      search: this.search, region_id: this.regionId, rep_id: this.repId, status: this.status, type: this.type,
+      // เลือกทั้งหมด ให้เห็นสัญญาที่ยกเลิกด้วย
+      include_cancelled: 'true',
+    });
+    this.list.run(request, (rows) => this.contracts.set(rows));
   }
 }

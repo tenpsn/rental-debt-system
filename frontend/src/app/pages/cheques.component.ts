@@ -9,15 +9,17 @@ import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { Cheque, Hospital, PaymentListRow, UnpaidInvoice, User } from '../core/models';
-import { CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, PAYMENT_METHOD_LABEL, baht, fileIcon, fileSize, thaiDateShort, todayIso } from '../core/format';
+import { Cheque, Hospital, PaymentListRow, UnpaidInvoice } from '../core/models';
+import { ListLoader } from '../core/page-helpers';
+import { KpiComponent, RepSelectComponent, TableStateComponent } from '../core/ui.components';
+import { CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, PAYMENT_METHOD_LABEL, baht, fileIcon, fileSize, thaiDateShort, todayIso, round2 } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 import { ModalDirective } from '../core/modal.directive';
 
 @Component({
   selector: 'app-cheques',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent, SearchSelectComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent, SearchSelectComponent, KpiComponent, RepSelectComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -47,33 +49,16 @@ import { ModalDirective } from '../core/modal.directive';
     }
 
     <div class="grid grid-4" style="margin-bottom:14px">
-      <div class="kpi">
-        <div class="bar"></div>
-        <div class="label">เช็ค (เงินเข้าแล้ว)</div>
-        <div class="value">{{ baht(totals().cheque) }}</div>
+      <div class="kpi" app-kpi label="เช็ค (เงินเข้าแล้ว)" [value]="baht(totals().cheque)">
         <div class="meta">
           {{ totals().chequeCount | number }} ใบ
           @if (totals().pendingCount) { · รอเงินเข้า {{ baht(totals().pending) }} ({{ totals().pendingCount | number }} ใบ) }
         </div>
       </div>
-      <div class="kpi green">
-        <div class="bar"></div>
-        <div class="label">เงินโอน</div>
-        <div class="value">{{ baht(totals().transfer) }}</div>
-        <div class="meta">{{ totals().transferCount | number }} รายการ</div>
-      </div>
-      <div class="kpi amber">
-        <div class="bar"></div>
-        <div class="label">เงินสดและอื่น ๆ</div>
-        <div class="value">{{ baht(totals().cash) }}</div>
-        <div class="meta">{{ totals().cashCount | number }} รายการ</div>
-      </div>
-      <div class="kpi violet">
-        <div class="bar"></div>
-        <div class="label">รวมทุกช่องทาง</div>
-        <div class="value">{{ baht(totals().cheque + totals().transfer + totals().cash) }}</div>
-        <div class="meta">เฉพาะเงินที่เข้าแล้ว ตามตัวกรองด้านล่าง</div>
-      </div>
+      <div class="kpi green" app-kpi label="เงินโอน" [value]="baht(totals().transfer)" [meta]="(totals().transferCount | number) + ' รายการ'"></div>
+      <div class="kpi amber" app-kpi label="เงินสดและอื่น ๆ" [value]="baht(totals().cash)" [meta]="(totals().cashCount | number) + ' รายการ'"></div>
+      <div class="kpi violet" app-kpi label="รวมทุกช่องทาง" [value]="baht(totals().cheque + totals().transfer + totals().cash)"
+           meta="เฉพาะเงินที่เข้าแล้ว ตามตัวกรองด้านล่าง"></div>
     </div>
 
     <div class="row" role="tablist" style="gap:8px;margin-bottom:12px">
@@ -127,10 +112,7 @@ import { ModalDirective } from '../core/modal.directive';
           @if (!auth.isRep()) {
           <div class="field">
             <label>ผู้แทน</label>
-            <select [(ngModel)]="repId" (ngModelChange)="load()">
-              <option [ngValue]="null">ทั้งหมด</option>
-              @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-            </select>
+            <app-rep-select [(value)]="repId" (valueChange)="load()" emptyLabel="ทั้งหมด" />
           </div>
           }
           <div class="field">
@@ -152,7 +134,6 @@ import { ModalDirective } from '../core/modal.directive';
             </tr>
           </thead>
           <tbody>
-            @if (loading()) { <tr><td colspan="7" class="empty">กำลังโหลด…</td></tr> }
             @for (p of paymentPager.rows(); track p.id) {
               <tr class="clickable" [routerLink]="['/payments', p.id]">
                 <td class="small">{{ thaiDateShort(p.paidOn) }}</td>
@@ -170,8 +151,7 @@ import { ModalDirective } from '../core/modal.directive';
                 <td class="small">{{ p.slipCount ? '📎 ' + p.slipCount : '—' }}</td>
               </tr>
             } @empty {
-              @if (loadError()) { <tr><td colspan="7" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
-              @else if (!loading()) { <tr><td colspan="7" class="empty">ไม่พบรายการรับชำระแบบโอนหรือเงินสด</td></tr> }
+              <tr app-table-state [cols]="7" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบรายการรับชำระแบบโอนหรือเงินสด"></tr>
             }
           </tbody>
         </table>
@@ -189,7 +169,6 @@ import { ModalDirective } from '../core/modal.directive';
             </tr>
           </thead>
           <tbody>
-            @if (loading()) { <tr><td colspan="8" class="empty">กำลังโหลด…</td></tr> }
             @for (c of pager.rows(); track c.id) {
               <tr class="clickable" [routerLink]="['/cheques', c.id]">
                 <td class="mono"><b>{{ c.chequeNo }}</b><div class="small muted">{{ c.bankName }}</div></td>
@@ -218,8 +197,7 @@ import { ModalDirective } from '../core/modal.directive';
                 </td>
               </tr>
             } @empty {
-              @if (loadError()) { <tr><td colspan="8" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
-              @else if (!loading()) { <tr><td colspan="8" class="empty">ไม่พบเช็ค</td></tr> }
+              <tr app-table-state [cols]="8" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบเช็ค"></tr>
             }
           </tbody>
         </table>
@@ -239,10 +217,7 @@ import { ModalDirective } from '../core/modal.directive';
                 <app-search-select [(ngModel)]="form.hospitalId" (ngModelChange)="loadUnpaid()" [options]="hospitalOptions()" emptyLabel="— เลือก —" emptyValue="" />
               </div>
               <div class="field"><label>ผู้แทนที่รับเช็ค</label>
-                <select [(ngModel)]="form.receivedBy">
-                  <option [ngValue]="null">— ไม่ระบุ —</option>
-                  @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-                </select>
+                <app-rep-select [(value)]="form.receivedBy" emptyLabel="— ไม่ระบุ —" />
               </div>
             </div>
             <div class="grid grid-3">
@@ -418,8 +393,6 @@ import { ModalDirective } from '../core/modal.directive';
   `],
 })
 export class ChequesComponent {
-  // ข้อความเมื่อโหลดรายการไม่สำเร็จ แยกจากกรณีไม่มีข้อมูลจริง
-  readonly loadError = signal('');
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
   private toast = inject(ToastService);
@@ -449,7 +422,6 @@ export class ChequesComponent {
   });
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
-  readonly reps = signal<User[]>([]);
   readonly unpaid = signal<UnpaidInvoice[]>([]);
   readonly createOpen = signal(false);
   // หน้าต่างให้เลือกก่อนว่าจะบันทึกเช็คหรือโอนเงินและเงินสด
@@ -460,13 +432,13 @@ export class ChequesComponent {
   readonly payAlloc = signal<Record<string, number>>({});
   amountTyped = false;
   readonly payAllocatedTotal = computed(() =>
-    Math.round(Object.values(this.payAlloc()).reduce((a, b) => a + (Number(b) || 0), 0) * 100) / 100,
+    round2(Object.values(this.payAlloc()).reduce((a, b) => a + (Number(b) || 0), 0)),
   );
   payment = this.blankPayment();
   slipFile: File | null = null;
   readonly fileSize = fileSize;
   readonly fileIcon = fileIcon;
-  readonly loading = signal(true);
+  readonly list = new ListLoader();
   readonly saving = signal(false);
 
   status = '';
@@ -488,7 +460,7 @@ export class ChequesComponent {
   readonly deliveryLabel = (m: string) => CHEQUE_DELIVERY_LABEL[m] ?? m;
   readonly methodLabel = (m: string | null) => (m ? PAYMENT_METHOD_LABEL[m] ?? m : 'ไม่ระบุ');
   readonly allocatedTotal = computed(() =>
-    Math.round(Object.values(this.alloc()).reduce((a, b) => a + (Number(b) || 0), 0) * 100) / 100,
+    round2(Object.values(this.alloc()).reduce((a, b) => a + (Number(b) || 0), 0)),
   );
 
   // ยอดเช็คอยู่ในฟอร์มธรรมดา จึงเช็คด้วยฟังก์ชันทุกครั้งที่หน้าจอวาดใหม่
@@ -498,7 +470,6 @@ export class ChequesComponent {
 
   constructor() {
     this.api.hospitals().subscribe((r) => this.hospitals.set(r));
-    this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.load();
   }
 
@@ -523,22 +494,14 @@ export class ChequesComponent {
   load() {
     this.pager.reset();
     this.paymentPager.reset();
-    this.loading.set(true);
-    this.loadError.set('');
     const common = { hospital_id: this.hospitalId, rep_id: this.repId, date_from: this.from };
-    forkJoin({
+    const request = forkJoin({
       cheques: this.api.cheques({ ...common, status: this.status }),
       payments: this.api.payments({ ...common, method: this.method, status: this.paymentStatus }),
-    }).subscribe({
-      next: ({ cheques, payments }) => {
-        this.cheques.set(cheques);
-        this.payments.set(payments);
-        this.loading.set(false);
-      },
-      error: (e) => {
-        this.loading.set(false);
-        this.loadError.set(errorMessage(e));
-      },
+    });
+    this.list.run(request, ({ cheques, payments }) => {
+      this.cheques.set(cheques);
+      this.payments.set(payments);
     });
   }
 

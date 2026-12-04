@@ -30,4 +30,12 @@ export class RequestService {
       error: (e) => this.toast.error(errorMessage(e)),
     });
   }
+
+  // ถามเหตุผลก่อนยกเลิกรายการ ถ้ากดยกเลิกที่กล่องถามหรือกำลังทำงานอยู่จะไม่ทำอะไร
+  cancelWithReason<T>(question: string, request: (reason: string) => Observable<T>, options: RunOptions<T> = {}) {
+    if (options.busy?.()) return;
+    const reason = prompt(question, '');
+    if (reason === null) return;
+    this.run(request(reason.trim()), options);
+  }
 }

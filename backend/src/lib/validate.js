@@ -33,6 +33,11 @@ const moneyBase = z.number().max(MAX_MONEY, 'จำนวนเงินมา�
 export const positiveMoney = moneyBase.refine((v) => v > 0, 'จำนวนเงินต้องมากกว่า 0');
 export const nonNegativeMoney = moneyBase.refine((v) => v >= 0, 'จำนวนเงินต้องไม่ติดลบ');
 
+// เหตุผลตอนยกเลิกเอกสาร ไม่บังคับกรอก
+export const cancelSchema = z.object({
+  reason: z.string().trim().max(1000).optional().nullable(),
+});
+
 // จำนวนรายการที่ขอได้ต่อครั้ง ไม่ให้ขอทั้งตารางในครั้งเดียว
 export function clampLimit(value, fallback, max = 1000) {
   const n = Math.floor(Number(value));

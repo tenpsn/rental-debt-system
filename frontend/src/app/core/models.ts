@@ -359,12 +359,12 @@ export interface Cheque {
 
 export interface PaymentDetail extends PaymentListRow {
   allocatedAmount: number;
-  allocations: { id: string; invoiceId: string; invoiceNo: string; invoiceTotal: number; issueDate: string; dueDate: string; paymentState: string; amount: number }[];
+  allocations: AllocationRow[];
   attachments: Attachment[];
 }
 
 export interface ChequeDetail extends Cheque {
-  allocations: { id: string; invoiceId: string; invoiceNo: string; invoiceTotal: number; issueDate: string; dueDate: string; paymentState: string; amount: number }[];
+  allocations: AllocationRow[];
   attachments: Attachment[];
 }
 
@@ -535,4 +535,16 @@ export interface TimelinessInvoice {
 export interface PaymentTimeliness {
   hospitals: TimelinessHospital[];
   invoices: TimelinessInvoice[];
+}
+
+// หนึ่งแถวของการตัดชำระใบแจ้งหนี้ ใช้ทั้งเช็คและการรับชำระแบบโอนหรือเงินสด
+export interface AllocationRow {
+  id: string;
+  invoiceId: string;
+  invoiceNo: string;
+  invoiceTotal: number;
+  issueDate: string;
+  dueDate: string;
+  paymentState: string;
+  amount: number;
 }

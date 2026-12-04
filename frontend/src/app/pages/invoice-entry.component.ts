@@ -8,7 +8,7 @@ import { invoicePrefix } from '../core/invoice-number';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Contract, Hospital, Period, User } from '../core/models';
-import { baht, todayIso } from '../core/format';
+import { baht, todayIso, round2 } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 
 // หนึ่งแถวในตารางกรอก เหมือนหนึ่งแถวในฟอร์ม INV ของ Access
@@ -31,7 +31,6 @@ interface EntryRow {
   note: string;
 }
 
-const round2 = (v: number) => Math.round(v * 100) / 100;
 const round4 = (v: number) => Math.round(v * 10000) / 10000;
 
 @Component({

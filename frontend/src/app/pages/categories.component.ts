@@ -6,11 +6,12 @@ import { AuthService } from '../core/auth.service';
 import { RequestService } from '../core/request.service';
 import { Category } from '../core/models';
 import { ModalDirective } from '../core/modal.directive';
+import { ActiveSwitchComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-categories',
   standalone: true,
-  imports: [CommonModule, FormsModule, ModalDirective],
+  imports: [CommonModule, FormsModule, ModalDirective, ActiveSwitchComponent],
   template: `
     <div class="page-head">
       <div>
@@ -61,23 +62,8 @@ import { ModalDirective } from '../core/modal.directive';
             </div>
             <div class="field"><label>ชื่อ</label><input [(ngModel)]="form.name" placeholder="เช่น XRAY CR + PACS" /></div>
             @if (editingCode) {
-              <div class="account-status">
-                <div>
-                  <b>เปิดใช้งานหมวดหมู่</b>
-                  <div class="small muted">{{ form.isActive ? 'เลือกใช้ในใบแจ้งหนี้และสัญญาได้' : 'ปิดอยู่ เลือกใช้ในใบแจ้งหนี้และสัญญาใหม่ไม่ได้' }}</div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  class="switch"
-                  [class.on]="form.isActive"
-                  [attr.aria-checked]="form.isActive"
-                  aria-label="เปิดใช้งานหมวดหมู่"
-                  (click)="form.isActive = !form.isActive"
-                >
-                  <span class="knob"></span>
-                </button>
-              </div>
+              <app-active-switch [(on)]="form.isActive" label="เปิดใช้งานหมวดหมู่"
+                                 onText="เลือกใช้ในใบแจ้งหนี้และสัญญาได้" offText="ปิดอยู่ เลือกใช้ในใบแจ้งหนี้และสัญญาใหม่ไม่ได้" />
             }
           </div>
           <div class="modal-foot">

@@ -3,7 +3,7 @@ import { asyncHandler } from '../lib/errors.js';
 import { authorize } from '../middleware/auth.js';
 import { createReportsService } from '../services/reports.js';
 import { docKey, lookupDocRefs } from '../lib/doc-ref.js';
-import { searchClause } from '../lib/query.js';
+import { Filters } from '../lib/query.js';
 
 function filtersFrom(req) {
   const f = {
@@ -79,19 +79,10 @@ export default function reportRoutes(db) {
     '/audit-logs',
     authorize('ADMIN'),
     asyncHandler(async (req, res) => {
-      const params = [];
-      const where = ['TRUE'];
-      if (req.query.entity_type) {
-        params.push(req.query.entity_type);
-        where.push(`entity_type = $${params.length}`);
-      }
-      if (req.query.action) {
-        params.push(req.query.action);
-        where.push(`action = $${params.length}`);
-      }
-      if (req.query.search) {
-        where.push(searchClause(params, req.query.search, ['actor_email', 'entity_id']));
-      }
+      const { params, where } = new Filters(['TRUE'])
+        .eq('entity_type', req.query.entity_type)
+        .eq('action', req.query.action)
+        .search(req.query.search, ['actor_email', 'entity_id']);
       const { rows } = await db.query(
         `SELECT id, actor_email, action, entity_type, entity_id, payload, ip_address, created_at
            FROM audit_logs WHERE ${where.join(' AND ')}

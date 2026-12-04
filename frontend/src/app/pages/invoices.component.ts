@@ -5,8 +5,8 @@ import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { PagerComponent, ServerPager } from '../core/pager.component';
+import { TableStateComponent } from '../core/ui.components';
 import { AuthService } from '../core/auth.service';
-import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital, Invoice, User } from '../core/models';
 import { PAYMENT_STATE_LABEL, baht, thaiDate, thaiDateShort } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
@@ -15,7 +15,7 @@ import { debounce } from '../core/page-helpers';
 @Component({
   selector: 'app-invoices',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, SearchSelectComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, SearchSelectComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -95,9 +95,6 @@ import { debounce } from '../core/page-helpers';
             </tr>
           </thead>
           <tbody>
-            @if (loading() && !pager.rows().length) {
-              <tr><td colspan="10" class="empty">กำลังโหลด…</td></tr>
-            }
             @for (i of pager.rows(); track i.id) {
               <tr class="clickable" [routerLink]="['/invoices', i.id]">
                 <td style="min-width:220px">
@@ -139,8 +136,7 @@ import { debounce } from '../core/page-helpers';
                 </td>
               </tr>
             } @empty {
-              @if (loadError()) { <tr><td colspan="10" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
-              @else if (!loading()) { <tr><td colspan="10" class="empty">ไม่พบใบแจ้งหนี้</td></tr> }
+              <tr app-table-state [cols]="10" [loading]="pager.loading()" [error]="pager.error()" empty="ไม่พบใบแจ้งหนี้"></tr>
             }
           </tbody>
         </table>
@@ -150,20 +146,15 @@ import { debounce } from '../core/page-helpers';
   `,
 })
 export class InvoicesComponent {
-  // ข้อความเมื่อโหลดรายการไม่สำเร็จ แยกจากกรณีไม่มีข้อมูลจริง
-  readonly loadError = signal('');
   private api = inject(ApiService);
   readonly auth = inject(AuthService);
 
   // ขอข้อมูลจาก server ทีละหน้า หน้าละ 10 รายการ ข้อมูลมากแค่ไหนก็ดูได้ครบ
-  readonly pager = new ServerPager<Invoice>((page) => this.fetch(page), 10);
-  // นับรอบการขอข้อมูล ผลที่มาช้ากว่ารอบล่าสุดจะไม่ถูกใช้
-  private requestNo = 0;
+  readonly pager: ServerPager<Invoice> = new ServerPager((page) => this.fetch(page), 10);
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly reps = signal<User[]>([]);
   readonly categories = signal<Category[]>([]);
-  readonly loading = signal(true);
 
   search = '';
   hospitalId: string | null = null;
@@ -194,35 +185,19 @@ export class InvoicesComponent {
   }
 
   private fetch(page: number) {
-    const request = ++this.requestNo;
-    this.loading.set(true);
-    this.loadError.set('');
-    this.api
-      .invoicePage({
-        page,
-        page_size: this.pager.pageSize,
-        search: this.search,
-        hospital_id: this.hospitalId,
-        rep_id: this.repId,
-        // ยังไม่ชำระครบ ไม่ใช่สถานะเดียว ส่งเป็นเงื่อนไขยอดคงค้างแทน
-        state: this.state === 'OUTSTANDING' ? '' : this.state,
-        outstanding: this.state === 'OUTSTANDING' ? 'true' : '',
-        // เลือกทั้งหมด ให้เห็นใบที่ยกเลิกด้วย
-        include_cancelled: this.state ? '' : 'true',
-        category: this.category,
-        date_from: this.from,
-      })
-      .subscribe({
-        next: (res) => {
-          if (request !== this.requestNo) return;
-          this.pager.setPage(res.rows, res.total);
-          this.loading.set(false);
-        },
-        error: (e) => {
-          if (request !== this.requestNo) return;
-          this.loading.set(false);
-          this.loadError.set(errorMessage(e));
-        },
-      });
+    return this.api.invoicePage({
+      page,
+      page_size: this.pager.pageSize,
+      search: this.search,
+      hospital_id: this.hospitalId,
+      rep_id: this.repId,
+      // ยังไม่ชำระครบ ไม่ใช่สถานะเดียว ส่งเป็นเงื่อนไขยอดคงค้างแทน
+      state: this.state === 'OUTSTANDING' ? '' : this.state,
+      outstanding: this.state === 'OUTSTANDING' ? 'true' : '',
+      // เลือกทั้งหมด ให้เห็นใบที่ยกเลิกด้วย
+      include_cancelled: this.state ? '' : 'true',
+      category: this.category,
+      date_from: this.from,
+    });
   }
 }

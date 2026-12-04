@@ -6,6 +6,7 @@ import { AuthService } from '../core/auth.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { TimelinessHospital, TimelinessInvoice } from '../core/models';
 import { MONTH_BUCKETS, MONTH_BUCKET_ORDER, MonthBucket } from '../core/format';
+import { KpiComponent } from '../core/ui.components';
 
 type Bucket = MonthBucket;
 
@@ -39,7 +40,7 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
 @Component({
   selector: 'app-payment-chart',
   standalone: true,
-  imports: [CommonModule, FormsModule, PagerComponent],
+  imports: [CommonModule, FormsModule, PagerComponent, KpiComponent],
   template: `
     <div class="page-head">
       <div>
@@ -139,12 +140,9 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
     </div>
 
     <div class="tiles">
-      <div class="kpi">
-        <div class="bar"></div>
-        <div class="label">{{ !search().trim() ? 'ค่าเฉลี่ยทุกโรงพยาบาล' : filteredHospitals().length === 1 ? 'ค่าเฉลี่ย' : 'ค่าเฉลี่ยของ ' + filteredHospitals().length + ' โรงพยาบาลที่ค้นหา' }}</div>
-        <div class="value">{{ avgText(overallAvg()) }}</div>
-        <div class="meta">จากใบที่ชำระครบ {{ overallPaid() | number }} ใบ และค้างเลยกำหนด {{ overallOverdue() | number }} ใบ</div>
-      </div>
+      <div class="kpi" app-kpi [value]="avgText(overallAvg())"
+           [label]="!search().trim() ? 'ค่าเฉลี่ยทุกโรงพยาบาล' : filteredHospitals().length === 1 ? 'ค่าเฉลี่ย' : 'ค่าเฉลี่ยของ ' + filteredHospitals().length + ' โรงพยาบาลที่ค้นหา'"
+           [meta]="'จากใบที่ชำระครบ ' + (overallPaid() | number) + ' ใบ และค้างเลยกำหนด ' + (overallOverdue() | number) + ' ใบ'"></div>
       @for (s of bucketOrder; track s) {
         <div class="kpi">
           <div class="bar" [style.background]="info[s].color"></div>

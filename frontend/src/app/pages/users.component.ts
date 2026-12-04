@@ -7,12 +7,13 @@ import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
 import { Region, User } from '../core/models';
 import { ROLE_LABEL, ROLE_TONE, thaiDateTime } from '../core/format';
+import { ActiveSwitchComponent } from '../core/ui.components';
 import { ModalDirective } from '../core/modal.directive';
 
 @Component({
   selector: 'app-users',
   standalone: true,
-  imports: [CommonModule, FormsModule, ModalDirective, PagerComponent],
+  imports: [CommonModule, FormsModule, ModalDirective, PagerComponent, ActiveSwitchComponent],
   template: `
     <div class="page-head">
       <div>
@@ -105,23 +106,8 @@ import { ModalDirective } from '../core/modal.directive';
                 </div>
               }
             </div>
-            <div class="account-status">
-              <div>
-                <b>เปิดใช้งานบัญชี</b>
-                <div class="small muted">{{ form.isActive ? 'ผู้ใช้นี้เข้าสู่ระบบได้' : 'ปิดอยู่ ผู้ใช้นี้เข้าสู่ระบบไม่ได้' }}</div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                class="switch"
-                [class.on]="form.isActive"
-                [attr.aria-checked]="form.isActive"
-                aria-label="เปิดใช้งานบัญชี"
-                (click)="form.isActive = !form.isActive"
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
+            <app-active-switch [(on)]="form.isActive" label="เปิดใช้งานบัญชี"
+                               onText="ผู้ใช้นี้เข้าสู่ระบบได้" offText="ปิดอยู่ ผู้ใช้นี้เข้าสู่ระบบไม่ได้" />
           </div>
           <div class="modal-foot">
             <button class="btn" (click)="formOpen.set(false)">ยกเลิก</button>

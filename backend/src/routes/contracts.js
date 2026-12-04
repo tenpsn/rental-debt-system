@@ -5,7 +5,9 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { ilikeAny, searchClause } from '../lib/query.js';
+import { Filters, buildSet, ilikeAny } from '../lib/query.js';
+import { assertActiveCategory, throwMissingOr } from '../lib/checks.js';
+import { docPrefix, nextDocNo } from '../lib/doc-no.js';
 import { regeneratePeriods, buildPeriods, openEndDate, syncPeriods } from '../services/periods.js';
 
 
@@ -23,14 +25,6 @@ const TERM_FIELDS = [
   'hospitalId', 'startDate', 'endDate', 'billingCycle', 'pricingMode',
   'periodAmount', 'unitPrice', 'paymentTermDays', 'vatRate',
 ].map((key) => [key, COLUMN_OF[key]]);
-
-// หมวดหมู่ต้องมีอยู่และยังเปิดใช้งาน
-async function assertActiveCategory(client, code) {
-  if (!code) return;
-  const { rows } = await client.query('SELECT is_active FROM product_categories WHERE code = $1', [code]);
-  if (!rows.length) throw ApiError.badRequest(`ไม่พบหมวดหมู่ ${code}`);
-  if (!rows[0].is_active) throw ApiError.badRequest(`หมวดหมู่ ${code} ถูกปิดใช้งานแล้ว`);
-}
 
 // เก็บเฉพาะช่องที่ส่งมาจริง ตัดค่าเริ่มต้นที่ระบบเติมให้ทิ้ง ไม่ให้ทับค่าเดิมของสัญญา
 function onlySent(parsed, body) {
@@ -146,36 +140,8 @@ const mapContract = (c) => ({
 });
 
 // เลขที่สัญญาถัดไป รันตามเดือนของวันที่สร้าง เช่น GD-CT69-12/001
-// ล็อกเลขของเดือนนั้นไว้ กันสองคนได้เลขเดียวกันพร้อมกัน
-function contractPrefix() {
-  const today = todayIso();
-  const year = Number(today.slice(0, 4));
-  return `GD-CT${String((year + 543) % 100).padStart(2, '0')}-${today.slice(5, 7)}/`;
-}
-
-// เลขที่สัญญาถัดไปที่จะได้ ใช้แสดงในหน้าจอก่อนบันทึก ไม่ล็อกเลข
-async function peekContractNo(client) {
-  const prefix = contractPrefix();
-  const { rows } = await client.query(
-    `SELECT COALESCE(MAX(substring(contract_no FROM length($1::text) + 1)::int), 0) AS n
-       FROM contracts
-      WHERE starts_with(contract_no, $1::text) AND substring(contract_no FROM length($1::text) + 1) ~ '^[0-9]{1,6}$'`,
-    [prefix],
-  );
-  return `${prefix}${String(Number(rows[0].n) + 1).padStart(3, '0')}`;
-}
-
-async function nextContractNo(client) {
-  const prefix = contractPrefix();
-  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [prefix]);
-  const { rows } = await client.query(
-    `SELECT COALESCE(MAX(substring(contract_no FROM length($1::text) + 1)::int), 0) AS n
-       FROM contracts
-      WHERE starts_with(contract_no, $1::text) AND substring(contract_no FROM length($1::text) + 1) ~ '^[0-9]{1,6}$'`,
-    [prefix],
-  );
-  return `${prefix}${String(Number(rows[0].n) + 1).padStart(3, '0')}`;
-}
+// lock เป็นเท็จใช้แสดงในหน้าจอก่อนบันทึก ไม่ล็อกเลข
+const nextContractNo = (client, lock = true) => nextDocNo(client, 'contracts', 'contract_no', docPrefix('CT', todayIso()), lock);
 
 export default function contractRoutes(db) {
   const router = Router();
@@ -183,43 +149,23 @@ export default function contractRoutes(db) {
   router.get(
     '/',
     asyncHandler(async (req, res) => {
-      const params = [];
+      const q = req.query;
       // ปกติซ่อนสัญญาที่ยกเลิก แต่ถ้าเลือกดูสถานะไหน หรือขอดูทั้งหมดรวมที่ยกเลิก ก็แสดงด้วย
-      const showCancelled = req.query.status || req.query.include_cancelled === 'true';
-      const where = showCancelled ? ['TRUE'] : ["c.status <> 'CANCELLED'"];
-      if (req.user.role === 'REP') {
-        params.push(req.user.id);
-        where.push(`h.rep_id = $${params.length}`);
-      } else if (req.query.rep_id) {
-        params.push(req.query.rep_id);
-        where.push(`h.rep_id = $${params.length}`);
-      }
-      if (req.query.hospital_id) {
-        params.push(req.query.hospital_id);
-        where.push(`c.hospital_id = $${params.length}`);
-      }
-      if (req.query.region_id) {
-        params.push(Number(req.query.region_id));
-        where.push(`h.region_id = $${params.length}`);
-      }
-      if (req.query.status) {
-        params.push(req.query.status);
-        where.push(`c.status = $${params.length}`);
-      }
-      // กรองตามประเภทสัญญา เช่น สัญญาเช่า หรือสัญญาขาย
-      if (req.query.type) {
-        params.push(req.query.type);
-        where.push(`c.contract_type::text = $${params.length}`);
-      }
-      if (req.query.search) {
+      const showCancelled = q.status || q.include_cancelled === 'true';
+      const { params, where } = new Filters(showCancelled ? ['TRUE'] : ["c.status <> 'CANCELLED'"])
+        .rep(req)
+        .eq('c.hospital_id', q.hospital_id)
+        .eq('h.region_id', q.region_id && Number(q.region_id))
+        .eq('c.status', q.status)
+        // กรองตามประเภทสัญญา เช่น สัญญาเช่า หรือสัญญาขาย
+        .eq('c.contract_type::text', q.type)
         // ค้นได้ทั้งเลขสัญญา เลขใบแจ้งหนี้ และเลขใบเสร็จของสัญญานั้น
-        where.push(searchClause(params, req.query.search, ['c.contract_no', 'h.name'], (p) => [
+        .search(q.search, ['c.contract_no', 'h.name'], (p) => [
           `EXISTS (SELECT 1 FROM invoices i
                     LEFT JOIN receipt_items ri ON ri.invoice_id = i.id
                     LEFT JOIN receipts r ON r.id = ri.receipt_id
                    WHERE i.contract_id = c.id AND ${ilikeAny(p, ['i.invoice_no', 'r.receipt_no'])})`,
-        ]));
-      }
+        ]);
 
       const { rows } = await db.query(
         `SELECT c.*, h.name AS hospital_name, h.code AS hospital_code, h.rep_id,
@@ -268,7 +214,7 @@ export default function contractRoutes(db) {
   router.get(
     '/next-number',
     asyncHandler(async (_req, res) => {
-      res.json({ next: await peekContractNo(db) });
+      res.json({ next: await nextContractNo(db, false) });
     }),
   );
 
@@ -444,14 +390,7 @@ export default function contractRoutes(db) {
         delete b.contractNo;
         if (b.categoryCode && b.categoryCode !== current.category_code) await assertActiveCategory(client, b.categoryCode);
 
-        const sets = [];
-        const params = [];
-        for (const [key, col] of Object.entries(COLUMN_OF)) {
-          if (b[key] !== undefined) {
-            params.push(b[key]);
-            sets.push(`${col} = $${params.length}`);
-          }
-        }
+        const { sets, params } = buildSet(b, COLUMN_OF);
         if (!sets.length && b.equipment === undefined && b.periodDueDates === undefined) {
           throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
         }
@@ -689,9 +628,7 @@ export default function contractRoutes(db) {
         [req.params.id],
       );
       if (!upd.rowCount) {
-        const exists = await db.query('SELECT 1 FROM contracts WHERE id = $1', [req.params.id]);
-        if (!exists.rowCount) throw ApiError.notFound('ไม่พบสัญญา');
-        throw ApiError.conflict('สัญญานี้ถูกยกเลิกไปแล้ว');
+        await throwMissingOr(db, 'contracts', req.params.id, 'ไม่พบสัญญา', ApiError.conflict('สัญญานี้ถูกยกเลิกไปแล้ว'));
       }
       await audit(db, req, {
         action: 'CANCEL',

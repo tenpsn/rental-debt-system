@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { dateStr, isoDate as isoDateRe, parse } from '../lib/validate.js';
+import { cancelSchema, dateStr, isoDate as isoDateRe, parse } from '../lib/validate.js';
 import { todayIso } from '../lib/dates.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
-import { ilikeAny, paginate, searchClause } from '../lib/query.js';
+import { Filters, ilikeAny, paginate } from '../lib/query.js';
+import { throwMissingOr } from '../lib/checks.js';
+import { docPrefix, nextDocNo } from '../lib/doc-no.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
@@ -22,42 +24,10 @@ const createSchema = z.object({
   note: z.string().max(1000).optional().nullable(),
 });
 
-const cancelSchema = z.object({
-  reason: z.string().trim().max(1000).optional().nullable(),
-});
-
-// ส่วนหน้าของเลขที่ตามแบบและเดือนของวันที่ เช่น GD-RE69-12/
-// ปีเป็น พ.ศ. สองหลัก ลำดับรันใหม่ทุกเดือน แยกชุดตามแบบ
-function receiptPrefix(type, issueDate) {
-  const year = Number(String(issueDate).slice(0, 4));
-  const month = String(issueDate).slice(5, 7);
-  return `GD-${TYPE_CODE[type]}${String((year + 543) % 100).padStart(2, '0')}-${month}/`;
-}
-
-// เลขที่ถัดไปของเดือนนั้น ล็อกไว้กันสองคนได้เลขเดียวกันพร้อมกัน
-// เลขที่ใบเสร็จถัดไปที่จะได้ ใช้แสดงในหน้าจอก่อนบันทึก ไม่ล็อกเลข
-async function peekReceiptNo(client, type, issueDate) {
-  const prefix = receiptPrefix(type, issueDate);
-  const { rows } = await client.query(
-    `SELECT COALESCE(MAX(substring(receipt_no FROM length($1::text) + 1)::int), 0) AS n
-       FROM receipts
-      WHERE starts_with(receipt_no, $1::text) AND substring(receipt_no FROM length($1::text) + 1) ~ '^[0-9]{1,6}$'`,
-    [prefix],
-  );
-  return `${prefix}${String(Number(rows[0].n) + 1).padStart(3, '0')}`;
-}
-
-async function nextReceiptNo(client, type, issueDate) {
-  const prefix = receiptPrefix(type, issueDate);
-  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [prefix]);
-  const { rows } = await client.query(
-    `SELECT COALESCE(MAX(substring(receipt_no FROM length($1::text) + 1)::int), 0) AS n
-       FROM receipts
-      WHERE starts_with(receipt_no, $1::text) AND substring(receipt_no FROM length($1::text) + 1) ~ '^[0-9]{1,6}$'`,
-    [prefix],
-  );
-  return `${prefix}${String(Number(rows[0].n) + 1).padStart(3, '0')}`;
-}
+// เลขที่ใบเสร็จถัดไป เช่น GD-RE69-12/001 รันใหม่ทุกเดือน แยกชุดตามแบบ
+// lock เป็นเท็จใช้แสดงในหน้าจอก่อนบันทึก ไม่ล็อกเลข
+const nextReceiptNo = (client, type, issueDate, lock = true) =>
+  nextDocNo(client, 'receipts', 'receipt_no', docPrefix(TYPE_CODE[type], issueDate), lock);
 
 const mapReceipt = (r) => ({
   id: r.id,
@@ -97,40 +67,19 @@ export default function receiptRoutes(db) {
   router.get(
     '/',
     asyncHandler(async (req, res) => {
-      const params = [];
-      const where = ['TRUE'];
-      if (req.user.role === 'REP') {
-        params.push(req.user.id);
-        where.push(`h.rep_id = $${params.length}`);
-      }
-      if (req.query.hospital_id) {
-        params.push(req.query.hospital_id);
-        where.push(`r.hospital_id = $${params.length}`);
-      }
-      if (req.query.type) {
-        params.push(req.query.type);
-        where.push(`r.receipt_type::text = $${params.length}`);
-      }
-      if (req.query.status) {
-        params.push(req.query.status);
-        where.push(`r.status = $${params.length}`);
-      }
-      if (req.query.date_from) {
-        params.push(req.query.date_from);
-        where.push(`r.issue_date >= $${params.length}`);
-      }
-      if (req.query.date_to) {
-        params.push(req.query.date_to);
-        where.push(`r.issue_date <= $${params.length}`);
-      }
-      if (req.query.search) {
-        where.push(searchClause(params, req.query.search, ['r.receipt_no', 'h.name'], (p) => [
+      const q = req.query;
+      const { params, where } = new Filters(['TRUE'])
+        .eq('h.rep_id', req.user.role === 'REP' ? req.user.id : null)
+        .eq('r.hospital_id', q.hospital_id)
+        .eq('r.receipt_type::text', q.type)
+        .eq('r.status', q.status)
+        .dateRange('r.issue_date', q)
+        .search(q.search, ['r.receipt_no', 'h.name'], (p) => [
           `EXISTS (SELECT 1 FROM receipt_items ri JOIN invoices i ON i.id = ri.invoice_id
                      LEFT JOIN contracts c ON c.id = i.contract_id
                     WHERE ri.receipt_id = r.id
                       AND ${ilikeAny(p, ['i.invoice_no', 'c.contract_no', 'i.contract_name'])})`,
-        ]));
-      }
+        ]);
       const whereSql = where.join(' AND ');
       res.json(await paginate(db, {
         selectSql: `${RECEIPT_SELECT} WHERE ${whereSql} ORDER BY r.issue_date DESC, r.receipt_no DESC`,
@@ -148,7 +97,7 @@ export default function receiptRoutes(db) {
     asyncHandler(async (req, res) => {
       const { type } = parse(z.object({ type: z.enum(['RECEIPT', 'TAX_INVOICE']) }), req.query);
       const date = isoDateRe.test(String(req.query.date || '')) ? String(req.query.date) : todayIso();
-      res.json({ next: await peekReceiptNo(db, type, date) });
+      res.json({ next: await nextReceiptNo(db, type, date, false) });
     }),
   );
 
@@ -310,9 +259,7 @@ export default function receiptRoutes(db) {
           [req.params.id, b.reason || null, req.user.id],
         );
         if (!upd.rowCount) {
-          const exists = await client.query('SELECT 1 FROM receipts WHERE id = $1', [req.params.id]);
-          if (!exists.rowCount) throw ApiError.notFound('ไม่พบใบเสร็จ');
-          throw ApiError.conflict('ใบเสร็จนี้ถูกยกเลิกไปแล้ว');
+          await throwMissingOr(client, 'receipts', req.params.id, 'ไม่พบใบเสร็จ', ApiError.conflict('ใบเสร็จนี้ถูกยกเลิกไปแล้ว'));
         }
         await client.query('UPDATE receipt_items SET is_active = FALSE WHERE receipt_id = $1', [req.params.id]);
         return upd.rows[0];

@@ -5,7 +5,8 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { parse } from '../lib/validate.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { searchClause } from '../lib/query.js';
+import { Filters, buildSet, updateRow } from '../lib/query.js';
+import { throwMissingOr } from '../lib/checks.js';
 import { INVITE_DAYS, newInviteToken, hashInviteToken, unusablePassword } from '../lib/invite.js';
 
 const hospitalSchema = z.object({
@@ -68,22 +69,11 @@ export default function masterRoutes(db) {
   router.get(
     '/hospitals',
     asyncHandler(async (req, res) => {
-      const params = [];
-      const where = ['TRUE'];
-      if (req.user.role === 'REP') {
-        params.push(req.user.id);
-        where.push(`h.rep_id = $${params.length}`);
-      } else if (req.query.rep_id) {
-        params.push(req.query.rep_id);
-        where.push(`h.rep_id = $${params.length}`);
-      }
-      if (req.query.region_id) {
-        params.push(Number(req.query.region_id));
-        where.push(`h.region_id = $${params.length}`);
-      }
-      if (req.query.search) {
-        where.push(searchClause(params, req.query.search, ['h.name', 'h.code']));
-      }
+      const q = req.query;
+      const { params, where } = new Filters(['TRUE'])
+        .rep(req)
+        .eq('h.region_id', q.region_id && Number(q.region_id))
+        .search(q.search, ['h.name', 'h.code']);
       const { rows } = await db.query(
         `SELECT h.*, r.name AS region_name, u.full_name AS rep_name,
                 (SELECT count(*) FROM contracts c WHERE c.hospital_id = h.id AND c.status = 'ACTIVE')::int AS active_contracts
@@ -142,18 +132,7 @@ export default function masterRoutes(db) {
         regionId: 'region_id', repId: 'rep_id', address: 'address', contactName: 'contact_name',
         contactPhone: 'contact_phone', contactEmail: 'contact_email', isActive: 'is_active', taxId: 'tax_id',
       };
-      const sets = [];
-      const params = [];
-      for (const [key, col] of Object.entries(map)) {
-        if (b[key] !== undefined) {
-          params.push(b[key]);
-          sets.push(`${col} = $${params.length}`);
-        }
-      }
-      if (!sets.length) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
-      params.push(req.params.id);
-      const { rowCount } = await db.query(`UPDATE hospitals SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
-      if (!rowCount) throw ApiError.notFound('ไม่พบโรงพยาบาล');
+      await updateRow(db, { table: 'hospitals', key: req.params.id, body: b, map, notFound: 'ไม่พบโรงพยาบาล' });
       await audit(db, req, { action: 'UPDATE', entityType: 'HOSPITAL', entityId: req.params.id, payload: b });
       res.json({ ok: true });
     }),
@@ -196,22 +175,10 @@ export default function masterRoutes(db) {
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const b = parse(categorySchema.partial(), req.body);
-      const map = { code: 'code', name: 'name', sortOrder: 'sort_order', isActive: 'is_active' };
-      const sets = [];
-      const params = [];
-      for (const [key, col] of Object.entries(map)) {
-        if (b[key] !== undefined) {
-          params.push(b[key]);
-          sets.push(`${col} = $${params.length}`);
-        }
-      }
-      if (!sets.length) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
-      params.push(req.params.code);
-      const { rowCount } = await db.query(
-        `UPDATE product_categories SET ${sets.join(', ')} WHERE code = $${params.length}`,
-        params,
-      );
-      if (!rowCount) throw ApiError.notFound('ไม่พบหมวดหมู่');
+      await updateRow(db, {
+        table: 'product_categories', keyColumn: 'code', key: req.params.code, body: b,
+        map: { code: 'code', name: 'name', sortOrder: 'sort_order', isActive: 'is_active' }, notFound: 'ไม่พบหมวดหมู่',
+      });
       await audit(db, req, { action: 'UPDATE', entityType: 'CATEGORY', entityId: req.params.code, payload: b });
       res.json({ ok: true });
     }),
@@ -279,18 +246,11 @@ export default function masterRoutes(db) {
       const { rows: current } = await db.query('SELECT role, region_id FROM users WHERE id = $1', [req.params.id]);
       if (!current.length) throw ApiError.notFound('ไม่พบผู้ใช้');
       assertRepRegion(b.role ?? current[0].role, b.regionId !== undefined ? b.regionId : current[0].region_id);
-      const sets = [];
+      const map = { email: 'email', fullName: 'full_name', role: 'role', regionId: 'region_id', phone: 'phone', isActive: 'is_active' };
+      const { sets, params } = buildSet(b, map);
       // เปลี่ยนบทบาทแล้วให้ทุกเครื่องที่เข้าระบบอยู่ต้องเข้าใหม่ เมนูและสิทธิ์จะได้ตรงกับบทบาทใหม่
       if (b.role !== undefined && b.role !== current[0].role) {
         sets.push(`sessions_revoked_at = date_trunc('second', now())`);
-      }
-      const params = [];
-      const map = { email: 'email', fullName: 'full_name', role: 'role', regionId: 'region_id', phone: 'phone', isActive: 'is_active' };
-      for (const [key, col] of Object.entries(map)) {
-        if (b[key] !== undefined) {
-          params.push(b[key]);
-          sets.push(`${col} = $${params.length}`);
-        }
       }
       if (b.password) {
         params.push(await bcrypt.hash(b.password, 10));
@@ -320,9 +280,7 @@ export default function masterRoutes(db) {
         [hashInviteToken(token), INVITE_DAYS, req.params.id],
       );
       if (!rows.length) {
-        const { rowCount } = await db.query('SELECT 1 FROM users WHERE id = $1', [req.params.id]);
-        if (!rowCount) throw ApiError.notFound('ไม่พบผู้ใช้');
-        throw ApiError.badRequest('ผู้ใช้นี้ตั้งรหัสผ่านแล้ว');
+        await throwMissingOr(db, 'users', req.params.id, 'ไม่พบผู้ใช้', ApiError.badRequest('ผู้ใช้นี้ตั้งรหัสผ่านแล้ว'));
       }
       await audit(db, req, {
         action: 'INVITE_LINK',

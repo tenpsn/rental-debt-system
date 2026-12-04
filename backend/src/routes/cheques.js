@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
+import { cancelSchema, clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
-import { searchClause } from '../lib/query.js';
+import { Filters } from '../lib/query.js';
+import { assertNoActiveReceipt } from '../lib/checks.js';
 
 const round2 = (v) => Math.round(Number(v) * 100) / 100;
 
@@ -35,10 +36,6 @@ export const NEXT_CHEQUE_STATUS = {
   RETURNED: [],
   CANCELLED: [],
 };
-
-const cancelSchema = z.object({
-  reason: z.string().trim().max(1000).optional().nullable(),
-});
 
 const mapCheque = (c) => ({
   id: c.id,
@@ -74,35 +71,15 @@ export default function chequeRoutes(db) {
   router.get(
     '/',
     asyncHandler(async (req, res) => {
-      const params = [];
-      const where = ['TRUE'];
-      if (req.user.role === 'REP') {
-        params.push(req.user.id);
-        where.push(`(h.rep_id = $${params.length} OR ch.received_by = $${params.length})`);
-      } else if (req.query.rep_id) {
-        params.push(req.query.rep_id);
-        where.push(`h.rep_id = $${params.length}`);
-      }
-      if (req.query.hospital_id) {
-        params.push(req.query.hospital_id);
-        where.push(`ch.hospital_id = $${params.length}`);
-      }
-      if (req.query.status) {
-        params.push(req.query.status);
-        where.push(`ch.status = $${params.length}`);
-      }
-      if (req.query.date_from) {
-        params.push(req.query.date_from);
-        where.push(`ch.received_date >= $${params.length}`);
-      }
-      if (req.query.date_to) {
-        params.push(req.query.date_to);
-        where.push(`ch.received_date <= $${params.length}`);
-      }
-      if (req.query.not_at_company === 'true') where.push('ch.company_received_date IS NULL');
-      if (req.query.search) {
-        where.push(searchClause(params, req.query.search, ['ch.cheque_no', 'ch.bank_name', 'h.name']));
-      }
+      const q = req.query;
+      // ผู้แทนเห็นเช็คของโรงพยาบาลที่ตัวเองดูแล และเช็คที่ตัวเองเป็นคนรับ
+      const { params, where } = new Filters(['TRUE'])
+        .rep(req, 'h.rep_id', (ref) => `(h.rep_id = ${ref} OR ch.received_by = ${ref})`)
+        .eq('ch.hospital_id', q.hospital_id)
+        .eq('ch.status', q.status)
+        .dateRange('ch.received_date', q)
+        .raw('ch.company_received_date IS NULL', q.not_at_company === 'true')
+        .search(q.search, ['ch.cheque_no', 'ch.bank_name', 'h.name']);
 
       const { rows } = await db.query(
         `SELECT ch.*, h.name AS hospital_name, u.full_name AS received_by_name, rp.full_name AS rep_name,
@@ -342,14 +319,9 @@ export default function chequeRoutes(db) {
         if (fromStatus === 'CLEARED' && b.status && b.status !== 'CLEARED') {
           const inv = await client.query('SELECT invoice_id FROM cheque_allocations WHERE cheque_id = $1', [req.params.id]);
           await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
-          const rc = await client.query(
-            `SELECT r.receipt_no FROM cheque_allocations a
-               JOIN receipt_items ri ON ri.invoice_id = a.invoice_id AND ri.is_active
-               JOIN receipts r ON r.id = ri.receipt_id
-              WHERE a.cheque_id = $1 LIMIT 1`,
-            [req.params.id],
-          );
-          if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
+          await assertNoActiveReceipt(client, {
+            table: 'cheque_allocations', column: 'cheque_id', id: req.params.id, message: 'ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว',
+          });
         }
         const upd = await client.query(
           `UPDATE cheques SET ${sets.join(', ')} WHERE id = $${params.length - 1} AND status = $${params.length}`,
@@ -394,14 +366,9 @@ export default function chequeRoutes(db) {
         const inv = await client.query('SELECT invoice_id FROM cheque_allocations WHERE cheque_id = $1', [cheque.id]);
         await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
         // ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว ห้ามยกเลิก ต้องยกเลิกใบเสร็จก่อน
-        const rc = await client.query(
-          `SELECT r.receipt_no FROM cheque_allocations a
-             JOIN receipt_items ri ON ri.invoice_id = a.invoice_id AND ri.is_active
-             JOIN receipts r ON r.id = ri.receipt_id
-            WHERE a.cheque_id = $1 LIMIT 1`,
-          [cheque.id],
-        );
-        if (rc.rowCount) throw ApiError.conflict(`ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
+        await assertNoActiveReceipt(client, {
+          table: 'cheque_allocations', column: 'cheque_id', id: cheque.id, message: 'ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว',
+        });
         const allocations = await client.query(
           `SELECT a.amount, i.invoice_no FROM cheque_allocations a JOIN invoices i ON i.id = a.invoice_id
             WHERE a.cheque_id = $1 ORDER BY i.invoice_no`,

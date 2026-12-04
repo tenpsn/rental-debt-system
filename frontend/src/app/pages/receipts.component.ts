@@ -8,9 +8,9 @@ import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
 import { PagerComponent, ServerPager } from '../core/pager.component';
-import { errorMessage } from '../core/auth.interceptor';
+import { TableStateComponent } from '../core/ui.components';
 import { EligibleInvoice, Hospital, Receipt, ReceiptType } from '../core/models';
-import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDateShort, todayIso } from '../core/format';
+import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDateShort, todayIso, round2 } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 import { ModalDirective } from '../core/modal.directive';
 import { debounce } from '../core/page-helpers';
@@ -18,7 +18,7 @@ import { debounce } from '../core/page-helpers';
 @Component({
   selector: 'app-receipts',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, ModalDirective, SearchSelectComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, ModalDirective, SearchSelectComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -82,9 +82,6 @@ import { debounce } from '../core/page-helpers';
             </tr>
           </thead>
           <tbody>
-            @if (loading() && !pager.rows().length) {
-              <tr><td colspan="7" class="empty">กำลังโหลด…</td></tr>
-            }
             @for (r of pager.rows(); track r.id) {
               <tr class="clickable" [routerLink]="['/receipts', r.id]">
                 <td style="min-width:200px">
@@ -110,8 +107,7 @@ import { debounce } from '../core/page-helpers';
                 </td>
               </tr>
             } @empty {
-              @if (loadError()) { <tr><td colspan="7" class="empty">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</td></tr> }
-              @else if (!loading()) { <tr><td colspan="7" class="empty">ยังไม่มีใบเสร็จ</td></tr> }
+              <tr app-table-state [cols]="7" [loading]="pager.loading()" [error]="pager.error()" empty="ยังไม่มีใบเสร็จ"></tr>
             }
           </tbody>
         </table>
@@ -206,10 +202,7 @@ export class ReceiptsComponent {
   private route = inject(ActivatedRoute);
   readonly auth = inject(AuthService);
 
-  readonly pager = new ServerPager<Receipt>((page) => this.fetch(page), 10);
-  private requestNo = 0;
-  readonly loading = signal(true);
-  readonly loadError = signal('');
+  readonly pager: ServerPager<Receipt> = new ServerPager((page) => this.fetch(page), 10);
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
 
@@ -234,7 +227,7 @@ export class ReceiptsComponent {
     return {
       amount: rows.reduce((s, e) => s + Number(e.amount), 0),
       vat: rows.reduce((s, e) => s + Number(e.vatAmount), 0),
-      total: Math.round(rows.reduce((s, e) => s + Number(e.totalAmount), 0) * 100) / 100,
+      total: round2(rows.reduce((s, e) => s + Number(e.totalAmount), 0)),
     };
   });
 
@@ -264,31 +257,15 @@ export class ReceiptsComponent {
   }
 
   private fetch(page: number) {
-    const request = ++this.requestNo;
-    this.loading.set(true);
-    this.loadError.set('');
-    this.api
-      .receiptPage({
-        page,
-        page_size: this.pager.pageSize,
-        search: this.search,
-        hospital_id: this.hospitalId,
-        type: this.type,
-        status: this.status,
-        date_from: this.from,
-      })
-      .subscribe({
-        next: (res) => {
-          if (request !== this.requestNo) return;
-          this.pager.setPage(res.rows, res.total);
-          this.loading.set(false);
-        },
-        error: (e) => {
-          if (request !== this.requestNo) return;
-          this.loading.set(false);
-          this.loadError.set(errorMessage(e));
-        },
-      });
+    return this.api.receiptPage({
+      page,
+      page_size: this.pager.pageSize,
+      search: this.search,
+      hospital_id: this.hospitalId,
+      type: this.type,
+      status: this.status,
+      date_from: this.from,
+    });
   }
 
   openCreate(hospitalId: string | null = null, invoiceId: string | null = null) {

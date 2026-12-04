@@ -3,7 +3,7 @@ import { Title } from '@angular/platform-browser';
 import { ApiService } from '../core/api.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { ContractDetail, InvoiceDetail, ReceiptDetail } from '../core/models';
-import { money, thaiBahtText } from '../core/format';
+import { money, thaiBahtText, round2 } from '../core/format';
 
 // ข้อมูลบริษัทที่พิมพ์หัวใบเสร็จ
 const COMPANY = {
@@ -436,7 +436,7 @@ function toLine(src: LineSource): PrintLine {
     text,
     qty: isPayPerUse ? money(qty, 0) : '1',
     unit: isPayPerUse ? src.unitName || 'หน่วย' : 'ระบบ',
-    unitPrice: Math.round((src.totalAmount / qty) * 100) / 100,
+    unitPrice: round2(src.totalAmount / qty),
     amount: src.totalAmount,
   };
 }
@@ -494,8 +494,8 @@ function fromContract(c: ContractDetail): PrintDoc {
   const isPayPerUse = c.pricingMode === 'PAY_PER_USE';
   const amount = isPayPerUse
     ? 0
-    : Math.round(c.periods.reduce((sum, p) => sum + Number(p.expectedAmount ?? c.periodAmount ?? 0), 0) * 100) / 100;
-  const vatAmount = Math.round(amount * (Number(c.vatRate) / 100) * 100) / 100;
+    : round2(c.periods.reduce((sum, p) => sum + Number(p.expectedAmount ?? c.periodAmount ?? 0), 0));
+  const vatAmount = round2(amount * (Number(c.vatRate) / 100));
   const evenPeriods = Math.abs(amount - Number(c.periodAmount ?? 0) * periodCount) < 0.01;
   const line = toLine({
     key: c.id,
@@ -508,7 +508,7 @@ function fromContract(c: ContractDetail): PrintDoc {
     totalAmount: amount + vatAmount,
   });
   // ราคาในตารางรวม VAT แล้ว เหมือนใบแจ้งหนี้และใบเสร็จ
-  const withVat = (value: number) => Math.round(value * (1 + Number(c.vatRate) / 100) * 100) / 100;
+  const withVat = (value: number) => round2(value * (1 + Number(c.vatRate) / 100));
   if (isPayPerUse) {
     line.qty = '';
     line.unit = c.unitName || 'หน่วย';
@@ -518,7 +518,7 @@ function fromContract(c: ContractDetail): PrintDoc {
     line.unit = 'งวด';
     line.unitPrice = evenPeriods
       ? withVat(Number(c.periodAmount))
-      : Math.round(((amount + vatAmount) / (periodCount || 1)) * 100) / 100;
+      : round2((amount + vatAmount) / (periodCount || 1));
   }
   return {
     titleTh: 'ใบสั่งซื้อ',

@@ -10,7 +10,7 @@ const QUERIES = {
               FROM payments p LEFT JOIN hospitals h ON h.id = p.hospital_id WHERE p.id = ANY($1::uuid[])`,
 };
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const docKey = (entityType, entityId) => `${entityType}:${entityId}`;
 

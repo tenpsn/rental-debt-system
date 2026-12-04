@@ -240,6 +240,32 @@ export function fileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+// ชื่อและสีของสถานะจากตารางชื่อสถานะ ถ้าไม่มีในตารางคืนค่าเดิม
+export function labelOf(map: Record<string, { text: string; tone: string }>, key: string): string {
+  return map[key]?.text ?? key;
+}
+export function toneOf(map: Record<string, { text: string; tone: string }>, key: string): string {
+  return map[key]?.tone ?? '';
+}
+
+// ยอดรวม VAT คิดจากยอดก่อน VAT กับอัตรา VAT เป็นเปอร์เซ็นต์
+export function withVat(amount: number | null | undefined, rate: number | null | undefined): number {
+  return Math.round((Number(amount) || 0) * (100 + (Number(rate) || 0))) / 100;
+}
+
+// ปัดเศษเป็นทศนิยมสองตำแหน่ง ใช้กับยอดเงิน
+export function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+// ช่วงวันที่สำหรับส่งไป server จากเดือนเริ่มต้นและเดือนสุดท้าย ช่องที่ว่างจะไม่ส่ง
+export function monthRangeParams(monthFrom: string, monthTo: string) {
+  return {
+    date_from: monthFrom ? `${monthFrom}-01` : null,
+    date_to: monthTo ? endOfMonth(monthTo) : null,
+  };
+}
+
 // กลุ่มอายุหนี้ตามจำนวนเดือน ใช้สีและชื่อเดียวกันทุกหน้า
 export type MonthBucket = 'M0_2' | 'M3_5' | 'M6_8' | 'M9';
 export const MONTH_BUCKETS: Record<MonthBucket, { label: string; color: string }> = {

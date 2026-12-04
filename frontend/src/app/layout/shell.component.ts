@@ -9,52 +9,54 @@ import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { ROLE_LABEL } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
+import { IconComponent } from '../core/icon.component';
 
 const SESSION_CHECK_MS = 60_000;
 
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [CommonModule, RouterOutlet, RouterLink, RouterLinkActive, FormsModule, ModalDirective],
+  imports: [CommonModule, RouterOutlet, RouterLink, RouterLinkActive, FormsModule, ModalDirective, IconComponent],
   template: `
     <div class="app-shell" [class.nav-open]="navOpen()">
       <!-- พื้นหลังมืดตอนเปิดเมนูบนจอเล็ก กดแล้วปิดเมนู -->
       <div class="nav-backdrop" (click)="navOpen.set(false)"></div>
       <aside class="sidebar">
         <div class="brand">
-          <div class="brand-mark">R</div>
+          <div class="brand-mark"><svg appIcon="logo"></svg></div>
           <div class="brand-text">
             <b>Rental Debt</b>
             <span>ติดตามหนี้ค่าเช่าเครื่อง</span>
           </div>
         </div>
 
-        <nav class="nav">
+        <nav class="nav" aria-label="เมนูหลัก">
           <div class="nav-label">งานประจำวัน</div>
-          <a routerLink="/dashboard" routerLinkActive="active"><span class="ic">◔</span> ภาพรวม</a>
-          <a routerLink="/contracts" routerLinkActive="active"><span class="ic">▤</span> สัญญาเช่า</a>
-          <a routerLink="/invoices" routerLinkActive="active"><span class="ic">▦</span> ใบแจ้งหนี้</a>
-          <a routerLink="/cheques" [class.active]="onPaymentPage()"><span class="ic">◈</span> เช็ค / รับชำระ</a>
-          <a routerLink="/receipts" routerLinkActive="active"><span class="ic">▧</span> ใบเสร็จ / ใบกำกับภาษี</a>
+          <a routerLink="/dashboard" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="dashboard"></svg><span>ภาพรวม</span></a>
+          <a routerLink="/contracts" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="contract"></svg><span>สัญญาเช่า</span></a>
+          <a routerLink="/invoices" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="invoice"></svg><span>ใบแจ้งหนี้</span></a>
+          <a routerLink="/cheques" [class.active]="onPaymentPage()" [attr.aria-current]="onPaymentPage() ? 'page' : null"><svg class="ic" appIcon="cheque"></svg><span>เช็ค / รับชำระ</span></a>
+          <a routerLink="/receipts" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="receipt"></svg><span>ใบเสร็จ / ใบกำกับภาษี</span></a>
 
           <div class="nav-label">วิเคราะห์</div>
-          <a routerLink="/reports" routerLinkActive="active"><span class="ic">◫</span> รายงานสรุปหนี้</a>
-          <a routerLink="/invoice-report" routerLinkActive="active"><span class="ic">▤</span> รายงานใบแจ้งหนี้</a>
-          <a routerLink="/payment-chart" routerLinkActive="active"><span class="ic">▥</span> กราฟการจ่ายเงิน</a>
-          <a routerLink="/hospitals" routerLinkActive="active"><span class="ic">⌂</span> โรงพยาบาล</a>
-          <a routerLink="/categories" routerLinkActive="active"><span class="ic">◇</span> หมวดหมู่สินค้า</a>
+          <a routerLink="/reports" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="pie"></svg><span>รายงานสรุปหนี้</span></a>
+          <a routerLink="/invoice-report" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="report"></svg><span>รายงานใบแจ้งหนี้</span></a>
+          <a routerLink="/payment-chart" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="chart"></svg><span>กราฟการจ่ายเงิน</span></a>
+          <a routerLink="/hospitals" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="hospital"></svg><span>โรงพยาบาล</span></a>
+          <a routerLink="/categories" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="tag"></svg><span>หมวดหมู่สินค้า</span></a>
 
           @if (auth.canViewAudit()) {
             <div class="nav-label">ผู้ดูแลระบบ</div>
             @if (auth.isAdmin()) {
-              <a routerLink="/users" routerLinkActive="active"><span class="ic">☺</span> ผู้ใช้งาน</a>
+              <a routerLink="/users" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="users"></svg><span>ผู้ใช้งาน</span></a>
             }
-            <a routerLink="/audit" routerLinkActive="active"><span class="ic">≡</span> บันทึกการใช้งาน</a>
+            <a routerLink="/audit" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="history"></svg><span>บันทึกการใช้งาน</span></a>
           }
         </nav>
 
         <div class="sidebar-foot">
-          เวอร์ชัน 1.0 · ข้อมูล ณ {{ today }}
+          <span class="dot" aria-hidden="true"></span>
+          <span>เวอร์ชัน 1.0 · ข้อมูล ณ {{ today }}</span>
         </div>
       </aside>
 
@@ -62,7 +64,7 @@ const SESSION_CHECK_MS = 60_000;
         <header class="topbar">
           <div class="row">
             <!-- ปุ่มเปิดเมนู แสดงเฉพาะจอเล็ก -->
-            <button class="nav-toggle" aria-label="เปิดเมนู" (click)="navOpen.set(!navOpen())">☰</button>
+            <button class="nav-toggle" aria-label="เปิดเมนู" (click)="navOpen.set(!navOpen())"><svg appIcon="menu"></svg></button>
             <div class="crumb">{{ title() }}</div>
           </div>
           <div class="who">

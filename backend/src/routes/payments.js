@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { dateStr, parse, positiveMoney } from '../lib/validate.js';
+import { cancelSchema, dateStr, parse, positiveMoney } from '../lib/validate.js';
+import { Filters } from '../lib/query.js';
+import { assertNoActiveReceipt } from '../lib/checks.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
@@ -40,10 +42,6 @@ const mapPayment = (p) => ({
   cancelledByName: p.cancelled_by_name ?? null,
 });
 
-const cancelSchema = z.object({
-  reason: z.string().trim().max(1000).optional().nullable(),
-});
-
 export default function paymentRoutes(db) {
   const router = Router();
 
@@ -51,38 +49,15 @@ export default function paymentRoutes(db) {
   router.get(
     '/',
     asyncHandler(async (req, res) => {
-      const params = [];
-      const where = [];
-      if (req.user.role === 'REP') {
-        params.push(req.user.id);
-        where.push(`h.rep_id = $${params.length}`);
-      } else if (req.query.rep_id) {
-        params.push(req.query.rep_id);
-        where.push(`h.rep_id = $${params.length}`);
-      }
-      if (req.query.hospital_id) {
-        params.push(req.query.hospital_id);
-        where.push(`p.hospital_id = $${params.length}`);
-      }
-      if (req.query.method) {
-        params.push(req.query.method);
-        where.push(`p.method::text = $${params.length}`);
-      }
-      if (req.query.status === 'ACTIVE' || req.query.status === 'CANCELLED') {
-        params.push(req.query.status);
-        where.push(`p.status = $${params.length}`);
-      }
-      if (req.query.date_from) {
-        params.push(req.query.date_from);
-        where.push(`p.paid_on >= $${params.length}`);
-      }
-      if (req.query.date_to) {
-        params.push(req.query.date_to);
-        where.push(`p.paid_on <= $${params.length}`);
-      }
+      const q = req.query;
       // นับเฉพาะใบแจ้งหนี้ที่ยังไม่ยกเลิก การรับเงินที่ไม่มีใบเหลือจะไม่แสดง
       // รายการที่ยกเลิกแล้วยังแสดงอยู่ ใช้ใบแจ้งหนี้ที่เก็บไว้ตอนยกเลิก
-      where.push(`(p.status = 'CANCELLED' OR al.invoice_count > 0)`);
+      const { params, where } = new Filters([`(p.status = 'CANCELLED' OR al.invoice_count > 0)`])
+        .rep(req)
+        .eq('p.hospital_id', q.hospital_id)
+        .eq('p.method::text', q.method)
+        .eq('p.status', ['ACTIVE', 'CANCELLED'].includes(q.status) ? q.status : null)
+        .dateRange('p.paid_on', q);
       const { rows } = await db.query(
         `SELECT p.*, h.name AS hospital_name, u.full_name AS rep_name, rb.full_name AS recorded_by_name,
                 CASE WHEN p.status = 'CANCELLED' THEN jsonb_array_length(COALESCE(p.cancelled_allocations, '[]'::jsonb)) ELSE al.invoice_count END AS invoice_count,
@@ -263,14 +238,9 @@ export default function paymentRoutes(db) {
         const inv = await client.query('SELECT invoice_id FROM invoice_payments WHERE payment_id = $1', [payment.id]);
         await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
         // ใบที่ออกใบเสร็จแล้ว ห้ามยกเลิกรายการรับชำระ ต้องยกเลิกใบเสร็จก่อน
-        const rc = await client.query(
-          `SELECT r.receipt_no FROM invoice_payments ip
-             JOIN receipt_items ri ON ri.invoice_id = ip.invoice_id AND ri.is_active
-             JOIN receipts r ON r.id = ri.receipt_id
-            WHERE ip.payment_id = $1 LIMIT 1`,
-          [payment.id],
-        );
-        if (rc.rowCount) throw ApiError.conflict(`มีใบแจ้งหนี้ที่ออกใบเสร็จแล้ว (${rc.rows[0].receipt_no}) ต้องยกเลิกใบเสร็จก่อน`);
+        await assertNoActiveReceipt(client, {
+          table: 'invoice_payments', column: 'payment_id', id: payment.id, message: 'มีใบแจ้งหนี้ที่ออกใบเสร็จแล้ว',
+        });
         const allocations = await client.query(
           `SELECT ip.invoice_id, ip.amount, i.invoice_no FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id
             WHERE ip.payment_id = $1 ORDER BY i.invoice_no`,

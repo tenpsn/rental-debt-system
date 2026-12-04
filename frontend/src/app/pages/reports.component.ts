@@ -3,18 +3,20 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Observable } from 'rxjs';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import {
   AgingRow, DeliveryCoverageRow, GroupRow, Region, UninvoicedPeriod, UnpaidInvoice, User,
 } from '../core/models';
-import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, endOfMonth, monthRangeLabel, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, endOfMonth, monthRangeLabel, monthRangeParams, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
 import { MonthInputComponent } from '../core/month-input.component';
 import type { Workbook } from 'exceljs';
 import { EXCEL_COUNT, EXCEL_DATE, EXCEL_MONEY, ExcelColumn, addTableSheet, createWorkbook, downloadWorkbook, excelDate } from '../core/excel';
 import { errorMessage } from '../core/auth.interceptor';
 import { Pager, PagerComponent } from '../core/pager.component';
-import { createPrinter } from '../core/page-helpers';
+import { ListLoader, createPrinter } from '../core/page-helpers';
+import { RepSelectComponent } from '../core/ui.components';
 
 type Tab = 'rep' | 'hospital' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
 type LoadKey = 'groups' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
@@ -23,7 +25,7 @@ type LoadKey = 'groups' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
 @Component({
   selector: 'app-reports',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, PagerComponent, RepSelectComponent],
   template: `
     <ng-template #excelButton>
       <span class="row no-print" style="gap:8px">
@@ -69,10 +71,7 @@ type LoadKey = 'groups' | 'aging' | 'delivery' | 'uninvoiced' | 'unpaid';
           @if (!auth.isRep()) {
           <div class="field">
             <label>ผู้แทน</label>
-            <select [(ngModel)]="repId" (ngModelChange)="loadAll()">
-              <option [ngValue]="null">ทุกคน</option>
-              @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-            </select>
+            <app-rep-select [(value)]="repId" (valueChange)="loadAll()" />
           </div>
           }
         </div>
@@ -318,7 +317,7 @@ export class ReportsComponent {
   readonly uninvoiced = signal<UninvoicedPeriod[]>([]);
   readonly unpaid = signal<UnpaidInvoice[]>([]);
   readonly regions = signal<Region[]>([]);
-  readonly reps = signal<User[]>([]);
+  readonly reps = toSignal(this.api.reps(), { initialValue: [] as User[] });
 
   // ตัวแบ่งหน้าของแต่ละตาราง หน้าละ 10 รายการ
   readonly groupPager = new Pager(this.groups, 10);
@@ -332,9 +331,10 @@ export class ReportsComponent {
   readonly uninvoicedPager = new Pager(this.uninvoiced, 10);
   readonly unpaidPager = new Pager(this.unpaid, 10);
 
-  // ชุดข้อมูลที่กำลังโหลดอยู่ และเลขคำขอล่าสุดของแต่ละชุด
-  private readonly loadingKeys = signal(new Set<LoadKey>());
-  private readonly requestNo: Partial<Record<LoadKey, number>> = {};
+  // ตัวโหลดของแต่ละชุดข้อมูล แต่ละตารางจะขึ้นว่ากำลังโหลดเฉพาะของตัวเอง
+  private readonly loaders: Record<LoadKey, ListLoader> = {
+    groups: new ListLoader(), aging: new ListLoader(), delivery: new ListLoader(), uninvoiced: new ListLoader(), unpaid: new ListLoader(),
+  };
   // ค่าเริ่มต้นตั้งแต่มกราคมของปีปัจจุบันถึงเดือนนี้ เหมือนรายงานใบแจ้งหนี้
   monthFrom = todayIso().slice(0, 4) + '-01';
   monthTo = todayIso().slice(0, 7);
@@ -349,7 +349,6 @@ export class ReportsComponent {
 
   constructor() {
     this.api.regions().subscribe((r) => this.regions.set(r));
-    this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.loadAll();
   }
 
@@ -368,8 +367,7 @@ export class ReportsComponent {
   private filters() {
     return {
       as_of: this.asOf,
-      date_from: this.monthFrom ? `${this.monthFrom}-01` : '',
-      date_to: this.monthTo ? endOfMonth(this.monthTo) : '',
+      ...monthRangeParams(this.monthFrom, this.monthTo),
       region_id: this.regionId,
       rep_id: this.repId,
     };
@@ -382,32 +380,12 @@ export class ReportsComponent {
   }
 
   isLoading(key: LoadKey) {
-    return this.loadingKeys().has(key);
+    return this.loaders[key].loading();
   }
 
   // โหลดข้อมูลหนึ่งชุด ระหว่างรอให้ตารางขึ้นว่ากำลังโหลด
-  // ถ้าผลของคำขอเก่ากลับมาทีหลังคำขอใหม่ จะไม่เอามาทับ
   private fetch<T>(key: LoadKey, request: Observable<T>, apply: (value: T) => void) {
-    const requestNo = (this.requestNo[key] = (this.requestNo[key] ?? 0) + 1);
-    const setLoading = (on: boolean) =>
-      this.loadingKeys.update((s) => {
-        const next = new Set(s);
-        if (on) next.add(key);
-        else next.delete(key);
-        return next;
-      });
-    setLoading(true);
-    request.subscribe({
-      next: (value) => {
-        if (requestNo === this.requestNo[key]) apply(value);
-      },
-      complete: () => {
-        if (requestNo === this.requestNo[key]) setLoading(false);
-      },
-      error: () => {
-        if (requestNo === this.requestNo[key]) setLoading(false);
-      },
-    });
+    this.loaders[key].run(request, apply);
   }
 
   private loadGroups() {

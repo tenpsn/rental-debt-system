@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
+import { Component, computed, inject, input, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -11,18 +11,18 @@ import { AttachmentActions, AttachmentCardComponent } from '../core/attachment-c
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
-import {
-  CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL,
-  CONTRACT_TYPE_LABEL,
-  baht, baht4, fileIcon, percent, thaiDate, thaiDateShort,
-  todayIso,
-} from '../core/format';
+import { CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, percent, thaiDate, thaiDateShort, todayIso, round2 } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
+import { detailLoader } from '../core/page-helpers';
+import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-invoice-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, SearchSelectComponent, AttachmentCardComponent],
+  imports: [
+    CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, SearchSelectComponent, AttachmentCardComponent,
+    KpiComponent, LoadStateComponent,
+  ],
   template: `
     @if (inv(); as i) {
       <div class="page-head">
@@ -53,39 +53,19 @@ import { ModalDirective } from '../core/modal.directive';
       </div>
 
       <div class="grid grid-4" style="margin-bottom:14px">
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">ยอดรวมทั้งสิ้น</div>
-          <div class="value">{{ baht(i.totalAmount) }}</div>
-          <div class="meta">ก่อน VAT {{ baht4(i.amount) }} · VAT {{ baht4(i.vatAmount) }}</div>
-        </div>
-        <div class="kpi green">
-          <div class="bar"></div>
-          <div class="label">รับชำระแล้ว (เงินเข้าแล้ว)</div>
-          <div class="value">{{ baht(i.clearedAmount - i.whtAmount) }}</div>
+        <div class="kpi" app-kpi label="ยอดรวมทั้งสิ้น" [value]="baht(i.totalAmount)"
+             [meta]="'ก่อน VAT ' + baht4(i.amount) + ' · VAT ' + baht4(i.vatAmount)"></div>
+        <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="baht(i.clearedAmount - i.whtAmount)">
           <div class="meta">
             {{ percent(i.totalAmount ? (i.clearedAmount / i.totalAmount) * 100 : 0) }} ของใบนี้
             @if (i.whtAmount) { · หัก ณ ที่จ่าย {{ baht(i.whtAmount) }} }
             @if (pendingCheque(i) > 0) { · เช็ครอเงินเข้า {{ baht(pendingCheque(i)) }} }
           </div>
         </div>
-        <div class="kpi amber">
-          <div class="bar"></div>
-          <div class="label">คงค้าง</div>
-          <div class="value">{{ baht(i.outstandingAmount) }}</div>
-          <div class="meta">สถานะ {{ stateLabel(i.paymentState) }}</div>
-        </div>
-        <div class="kpi" [class.red]="i.daysOverdue > 0">
-          <div class="bar"></div>
-          <div class="label">ครบกำหนด / อายุหนี้</div>
-          @if (i.dueDate) {
-            <div class="value" style="font-size:20px">{{ thaiDate(i.dueDate) }}</div>
-            <div class="meta">{{ i.daysOverdue > 0 ? 'เกินกำหนด ' + i.daysOverdue + ' วัน' : 'ยังไม่เกินกำหนด' }}</div>
-          } @else {
-            <div class="value" style="font-size:20px">รอส่งถึง</div>
-            <div class="meta">นับเครดิตเทอมเมื่อบันทึกว่าส่งถึงหรือผู้รับตอบรับ</div>
-          }
-        </div>
+        <div class="kpi amber" app-kpi label="คงค้าง" [value]="baht(i.outstandingAmount)" [meta]="'สถานะ ' + stateLabel(i.paymentState)"></div>
+        <div class="kpi" [class.red]="i.daysOverdue > 0" app-kpi label="ครบกำหนด / อายุหนี้" small
+             [value]="i.dueDate ? thaiDate(i.dueDate) : 'รอส่งถึง'"
+             [meta]="!i.dueDate ? 'นับเครดิตเทอมเมื่อบันทึกว่าส่งถึงหรือผู้รับตอบรับ' : i.daysOverdue > 0 ? 'เกินกำหนด ' + i.daysOverdue + ' วัน' : 'ยังไม่เกินกำหนด'"></div>
       </div>
 
       <div class="grid" style="grid-template-columns:1.35fr 1fr;align-items:start;margin-bottom:14px">
@@ -245,16 +225,9 @@ import { ModalDirective } from '../core/modal.directive';
 
       <app-attachment-card title="ไฟล์แนบ (PDF ใบแจ้งหนี้)" entityType="INVOICE" [entityId]="i.id" [files]="i.attachments"
                            uploadLabel="+ อัปโหลดไฟล์" emptyText="ยังไม่มีไฟล์แนบ — แนบ PDF ใบแจ้งหนี้เพื่อให้ตรวจสอบย้อนหลังได้"
-                           (changed)="load()" />
+                           (changed)="detail.reload()" />
     } @else {
-      @if (loadError()) {
-        <div class="card"><div class="empty">
-          <div style="margin-bottom:10px">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</div>
-          <a routerLink="/invoices">← กลับไปรายการใบแจ้งหนี้</a>
-        </div></div>
-      } @else {
-        <div class="card"><div class="empty">กำลังโหลด…</div></div>
-      }
+      <app-load-state [error]="detail.error()" back="/invoices" backText="กลับไปรายการใบแจ้งหนี้" />
     }
 
     @if (editOpen() && inv(); as i) {
@@ -405,10 +378,8 @@ import { ModalDirective } from '../core/modal.directive';
 })
 export class InvoiceDetailComponent {
   // คำสั่งไฟล์แนบของสลิป ทำเสร็จแล้วโหลดหน้าใหม่
-  readonly files = new AttachmentActions(() => this.load());
+  readonly files = new AttachmentActions(() => this.detail.reload());
   readonly deletingDelivery = signal(false);
-  // ข้อความเมื่อโหลดข้อมูลหลักของหน้าไม่สำเร็จ
-  readonly loadError = signal('');
   // กันกดปุ่มบันทึกซ้ำระหว่างรอผล
   readonly busy = signal(false);
   readonly id = input.required<string>();
@@ -418,7 +389,14 @@ export class InvoiceDetailComponent {
   private toast = inject(ToastService);
   private request = inject(RequestService);
 
-  readonly inv = signal<InvoiceDetail | null>(null);
+  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน ปิดหน้าต่างบันทึกการส่งของใบเดิมด้วย
+  readonly detail = detailLoader(this.id, (id) => this.api.invoice(id), {
+    reset: () => {
+      this.deliveryOpen.set(false);
+      this.delivery = this.blankDelivery();
+    },
+  });
+  readonly inv = this.detail.data;
   readonly deliveryOpen = signal(false);
   readonly editOpen = signal(false);
   readonly categories = signal<Category[]>([]);
@@ -429,7 +407,7 @@ export class InvoiceDetailComponent {
 
   // ยอดเช็คที่รับมาแล้วแต่เงินยังไม่เข้า ยังไม่นับเป็นยอดรับชำระ
   pendingCheque(i: InvoiceDetail): number {
-    return Math.round((i.chequeReceivedAmount - (i.clearedAmount - i.whtAmount)) * 100) / 100;
+    return round2(i.chequeReceivedAmount - (i.clearedAmount - i.whtAmount));
   }
 
   // รวมเช็คกับเงินโอนและเงินสดเป็นรายการเดียว เรียงตามวันที่ได้รับ
@@ -475,20 +453,9 @@ export class InvoiceDetailComponent {
 
   delivery = this.blankDelivery();
 
-  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
   constructor() {
     this.api.categories().subscribe((c) => this.categories.set(c));
     this.api.users().subscribe((u) => this.users.set(u));
-    effect(() => {
-      this.id();
-      untracked(() => {
-        this.inv.set(null);
-        this.loadError.set('');
-        this.deliveryOpen.set(false);
-        this.delivery = this.blankDelivery();
-        this.load();
-      });
-    });
   }
 
   private blankDelivery() {
@@ -504,19 +471,6 @@ export class InvoiceDetailComponent {
     };
   }
 
-  load() {
-    const id = this.id();
-    this.api.invoice(id).subscribe({
-      // ข้ามผลที่มาช้าของใบก่อนหน้า
-      next: (i) => {
-        if (id === this.id()) this.inv.set(i);
-      },
-      error: (e) => {
-        if (id === this.id()) this.loadError.set(errorMessage(e));
-      },
-    });
-  }
-
   // ลบประวัติการจัดส่งที่บันทึกผิด ถามยืนยันก่อน เพราะเป็นหลักฐานการส่งเอกสาร
   deleteDelivery(deliveryId: string, deliveredOn: string) {
     if (this.deletingDelivery()) return;
@@ -524,7 +478,7 @@ export class InvoiceDetailComponent {
     this.request.run(this.api.deleteDelivery(this.id(), deliveryId), {
       busy: this.deletingDelivery,
       success: 'ลบประวัติการจัดส่งแล้ว',
-      done: () => this.load(),
+      done: () => this.detail.reload(),
     });
   }
 
@@ -540,7 +494,7 @@ export class InvoiceDetailComponent {
       success: 'บันทึกการจัดส่งแล้ว',
       done: () => {
         this.deliveryOpen.set(false);
-        this.load();
+        this.detail.reload();
       },
     });
   }
@@ -631,7 +585,7 @@ export class InvoiceDetailComponent {
       success: 'แก้ไขใบแจ้งหนี้แล้ว',
       done: () => {
         this.editOpen.set(false);
-        this.load();
+        this.detail.reload();
       },
     });
   }
@@ -640,7 +594,7 @@ export class InvoiceDetailComponent {
     if (!confirm('ยืนยันการยกเลิกใบแจ้งหนี้ใบนี้')) return;
     this.request.run(this.api.cancelInvoice(this.id()), {
       success: 'ยกเลิกใบแจ้งหนี้แล้ว',
-      done: () => this.load(),
+      done: () => this.detail.reload(),
     });
   }
 }

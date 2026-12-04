@@ -1,4 +1,6 @@
 import { Component, ElementRef, Signal, computed, inject, input, signal } from '@angular/core';
+import { Observable } from 'rxjs';
+import { ListLoader } from './page-helpers';
 
 // สิ่งที่แถบเลื่อนหน้าต้องใช้ ใช้ได้ทั้งแบบแบ่งหน้าในเครื่องและแบบขอจาก server ทีละหน้า
 export interface PagerLike {
@@ -38,7 +40,7 @@ export class Pager<T> implements PagerLike {
 }
 
 // แบ่งหน้าแบบขอข้อมูลจาก server ทีละหน้า ใช้กับรายการที่มีข้อมูลมาก
-// ข้อมูลของหน้าปัจจุบันและจำนวนทั้งหมด ได้มาจาก server ผ่าน setPage
+// ดูแลสถานะกำลังโหลดกับข้อความผิดพลาดให้ด้วย ผลที่มาช้ากว่าครั้งล่าสุดจะไม่ถูกใช้
 export class ServerPager<T> implements PagerLike {
   readonly page = signal(1);
   readonly total = signal(0);
@@ -47,9 +49,22 @@ export class ServerPager<T> implements PagerLike {
   readonly currentPage = computed(() => this.page());
   readonly firstIndex = computed(() => (this.total() ? (this.page() - 1) * this.pageSize + 1 : 0));
   readonly lastIndex = computed(() => Math.min(this.page() * this.pageSize, this.total()));
+  private readonly loader = new ListLoader();
+  readonly loading = this.loader.loading;
+  readonly error = this.loader.error;
 
-  // load คือฟังก์ชันที่ขอข้อมูลของหน้านั้นจาก server
-  constructor(private load: (page: number) => void, readonly pageSize = 10) {}
+  // fetch คือฟังก์ชันที่ขอข้อมูลของหน้านั้นจาก server
+  constructor(
+    private fetch: (page: number) => Observable<{ rows: T[]; total: number }>,
+    readonly pageSize = 10,
+  ) {}
+
+  private load(page: number) {
+    this.loader.run(this.fetch(page), (res) => {
+      this.rows.set(res.rows);
+      this.total.set(res.total);
+    });
+  }
 
   goTo(page: number) {
     const target = Math.min(Math.max(1, page), this.totalPages());
@@ -61,11 +76,6 @@ export class ServerPager<T> implements PagerLike {
   reset() {
     this.page.set(1);
     this.load(1);
-  }
-
-  setPage(rows: T[], total: number) {
-    this.rows.set(rows);
-    this.total.set(total);
   }
 }
 

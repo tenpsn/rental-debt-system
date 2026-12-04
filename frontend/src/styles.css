@@ -46,44 +46,73 @@ h3 { font-size: 15px; }
 .app-shell { display: flex; min-height: 100vh; }
 
 .sidebar {
-  width: 248px;
-  flex: 0 0 248px;
-  background: linear-gradient(180deg, #0f2744 0%, #123051 100%);
+  width: 256px;
+  flex: 0 0 256px;
+  background:
+    radial-gradient(420px 260px at 0% 0%, rgba(47, 134, 232, .16) 0%, transparent 70%),
+    linear-gradient(180deg, #0f2744 0%, #0c2039 100%);
   color: #cfdaea;
   display: flex;
   flex-direction: column;
   position: sticky;
   top: 0;
   height: 100vh;
+  border-right: 1px solid rgba(255,255,255,.04);
 }
 
 .brand {
-  display: flex; gap: 10px; align-items: center;
-  padding: 20px 18px 14px;
-  border-bottom: 1px solid rgba(255,255,255,.08);
+  display: flex; gap: 12px; align-items: center;
+  padding: 20px 18px 18px;
+  margin: 0 12px;
+  border-bottom: 1px solid rgba(255,255,255,.07);
 }
 .brand-mark {
-  width: 34px; height: 34px; border-radius: 9px;
-  background: linear-gradient(135deg, #2f86e8, #6ad0c0);
+  width: 38px; height: 38px; border-radius: 10px; flex: none;
+  background: linear-gradient(135deg, #2f86e8 0%, #4fb7c9 100%);
+  box-shadow: 0 6px 16px rgba(47, 134, 232, .35), inset 0 1px 0 rgba(255,255,255,.25);
   display: grid; place-items: center;
   color: #fff; font-weight: 700; font-size: 15px;
 }
-.brand-text { line-height: 1.2; }
-.brand-text b { color: #fff; font-size: 14px; display: block; }
-.brand-text span { font-size: 11px; color: #8fa6c2; }
+.brand-mark svg { width: 20px; height: 20px; }
+.brand-mark.lg { width: 46px; height: 46px; border-radius: 12px; }
+.brand-mark.lg svg { width: 24px; height: 24px; }
+.brand-text { line-height: 1.3; min-width: 0; }
+.brand-text b { color: #fff; font-size: 15px; display: block; letter-spacing: -.01em; }
+.brand-text span { font-size: 12px; color: #93a9c4; }
 
-.nav { padding: 12px 10px; display: flex; flex-direction: column; gap: 2px; }
-.nav-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: .09em; color: #7c93b0; padding: 14px 10px 6px; }
+/* เมนูยาวเกินจอให้เลื่อนเฉพาะส่วนเมนู โลโก้และท้ายเมนูอยู่กับที่ */
+.nav {
+  padding: 8px 12px 16px; display: flex; flex-direction: column; gap: 2px;
+  overflow-y: auto; flex: 1; min-height: 0;
+  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.15) transparent;
+}
+.nav-label { font-size: 12px; font-weight: 600; color: #7f97b4; padding: 18px 12px 6px; }
 .nav a {
-  display: flex; align-items: center; gap: 10px;
-  padding: 9px 11px; border-radius: 8px;
-  color: #c9d6e6; font-size: 13.5px; text-decoration: none;
+  display: flex; align-items: center; gap: 12px;
+  min-height: 42px; padding: 0 12px; border-radius: 10px;
+  color: #c3d1e3; font-size: 14px; text-decoration: none; position: relative;
 }
 .nav a:hover { background: rgba(255,255,255,.06); color: #fff; text-decoration: none; }
-.nav a.active { background: rgba(56,139,253,.18); color: #fff; box-shadow: inset 2px 0 0 #4ea1ff; }
-.nav a .ic { width: 16px; text-align: center; opacity: .85; }
+.nav a:focus-visible { outline: 2px solid #6cb4ff; outline-offset: -2px; }
+.nav a.active {
+  background: linear-gradient(90deg, rgba(56,139,253,.28) 0%, rgba(56,139,253,.12) 100%);
+  color: #fff; font-weight: 500;
+}
+.nav a.active::before {
+  content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px;
+  border-radius: 0 3px 3px 0; background: #5aa9ff;
+}
+.nav a .ic { width: 18px; height: 18px; flex: none; color: #8ea6c3; }
+.nav a:hover .ic { color: #dce8f6; }
+.nav a.active .ic { color: #7cc4ff; }
+.nav a span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.sidebar-foot { margin-top: auto; padding: 14px 16px; border-top: 1px solid rgba(255,255,255,.08); font-size: 12px; color: #8fa6c2; }
+.sidebar-foot {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 12px; padding: 14px 6px 16px; border-top: 1px solid rgba(255,255,255,.07);
+  font-size: 12px; color: #8ea6c3;
+}
+.sidebar-foot .dot { width: 7px; height: 7px; border-radius: 50%; background: #3ccf91; box-shadow: 0 0 0 3px rgba(60,207,145,.18); flex: none; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
@@ -403,6 +432,7 @@ select:focus { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
   display: none; width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line);
   background: #fff; color: var(--ink); font-size: 18px; line-height: 1; cursor: pointer; flex: 0 0 auto;
 }
+.nav-toggle svg { width: 20px; height: 20px; }
 .nav-backdrop { display: none; }
 
 /* แท็บเล็ตและมือถือ เมนูด้านข้างซ่อนไว้ กดปุ่มแล้วเลื่อนออกมา */
@@ -495,11 +525,10 @@ body.is-scrolled .topbar { box-shadow: 0 6px 18px rgba(16, 24, 40, .08); }
 .btn.primary .ripple { background: #fff; opacity: .35; }
 @keyframes ripple { to { transform: scale(1); opacity: 0; } }
 
-/* เมนูด้านข้างขยับไปทางขวาเล็กน้อยเมื่อชี้ */
-.nav a { transition: background-color .15s, color .15s, padding-left .2s var(--ease-out); }
-.nav a:hover { padding-left: 15px; }
-.nav a .ic { transition: transform .25s var(--ease-spring); }
-.nav a:hover .ic { transform: scale(1.18) rotate(-6deg); }
+/* ไอคอนเมนูขยับไปทางขวาเล็กน้อยเมื่อชี้ ตัวเมนูไม่ขยับ */
+.nav a { transition: background-color .15s, color .15s; }
+.nav a .ic { transition: transform .2s var(--ease-out), color .15s; }
+.nav a:hover .ic { transform: translateX(2px); }
 
 /* โลโก้และรูปผู้ใช้ส่ายเบาๆ เมื่อชี้ */
 .brand-mark, .avatar { transition: transform .3s var(--ease-spring); }

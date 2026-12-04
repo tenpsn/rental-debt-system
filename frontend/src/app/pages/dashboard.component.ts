@@ -5,14 +5,15 @@ import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { Category, Overview, Region, UninvoicedPeriod, UnpaidInvoice, User } from '../core/models';
-import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { Category, Overview, Region, UninvoicedPeriod, UnpaidInvoice } from '../core/models';
+import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, monthRangeParams, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { KpiComponent, RepSelectComponent } from '../core/ui.components';
 import { MonthInputComponent } from '../core/month-input.component';
 
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, KpiComponent, RepSelectComponent],
   template: `
     <div class="page-head">
       <div>
@@ -40,10 +41,7 @@ import { MonthInputComponent } from '../core/month-input.component';
         @if (!auth.isRep()) {
         <div class="field">
           <label>ผู้แทน</label>
-          <select [(ngModel)]="repId" (ngModelChange)="load()">
-            <option [ngValue]="null">ทุกคน</option>
-            @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-          </select>
+          <app-rep-select [(value)]="repId" (valueChange)="load()" />
         </div>
         }
         <div class="field">
@@ -65,42 +63,15 @@ import { MonthInputComponent } from '../core/month-input.component';
     } @else if (overview(); as ov) {
       <!-- KPI -->
       <div class="grid grid-kpi kpi-6" style="margin-bottom:14px">
-        <div class="kpi violet">
-          <div class="bar"></div>
-          <div class="label">ถึงรอบแล้วยังไม่แจ้งหนี้</div>
-          <div class="value">{{ ov.kpi.dueNotInvoicedPeriods | number }}<small> งวด</small></div>
-          <div class="meta">{{ baht(ov.kpi.dueNotInvoicedAmount) }} · ยังไม่แจ้งทั้งหมด {{ ov.kpi.notInvoicedPeriods | number }} จาก {{ ov.kpi.totalPeriods | number }} งวด</div>
-        </div>
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">มูลค่าคงเหลือในสัญญา</div>
-          <div class="value">{{ compactBaht(ov.kpi.remainingValue) }}</div>
-          <div class="meta">ยังไม่ออกใบแจ้งหนี้ · ตามราคาในสัญญา</div>
-        </div>
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">ใบแจ้งหนี้ที่ออกแล้ว</div>
-          <div class="value">{{ ov.kpi.invoiceCount | number }}<small> ใบ</small></div>
-          <div class="meta">{{ baht(ov.kpi.invoiceAmount) }}</div>
-        </div>
-        <div class="kpi green">
-          <div class="bar"></div>
-          <div class="label">รับชำระแล้ว (เงินเข้าแล้ว)</div>
-          <div class="value">{{ compactBaht(ov.kpi.chequeAmount) }}</div>
-          <div class="meta">คิดเป็น {{ percent(ov.kpi.collectionRate) }} ของยอดที่ออกใบแจ้งหนี้</div>
-        </div>
-        <div class="kpi amber">
-          <div class="bar"></div>
-          <div class="label">ค้างรับเงิน</div>
-          <div class="value">{{ ov.kpi.awaitingCount | number }}<small> ใบ</small></div>
-          <div class="meta">{{ baht(ov.kpi.awaitingAmount) }}</div>
-        </div>
-        <a class="kpi violet kpi-link" routerLink="/cheques" title="ดูเช็คที่รอเงินเข้า">
-          <div class="bar"></div>
-          <div class="label">เช็ครอเงินเข้า</div>
-          <div class="value">{{ ov.kpi.pendingChequeCount | number }}<small> ใบ</small></div>
-          <div class="meta">{{ baht(ov.kpi.pendingChequeAmount) }} · ยังไม่นับเป็นรับชำระ</div>
-        </a>
+        <div class="kpi violet" app-kpi label="ถึงรอบแล้วยังไม่แจ้งหนี้" [value]="ov.kpi.dueNotInvoicedPeriods | number" unit="งวด"
+             [meta]="baht(ov.kpi.dueNotInvoicedAmount) + ' · ยังไม่แจ้งทั้งหมด ' + (ov.kpi.notInvoicedPeriods | number) + ' จาก ' + (ov.kpi.totalPeriods | number) + ' งวด'"></div>
+        <div class="kpi" app-kpi label="มูลค่าคงเหลือในสัญญา" [value]="compactBaht(ov.kpi.remainingValue)" meta="ยังไม่ออกใบแจ้งหนี้ · ตามราคาในสัญญา"></div>
+        <div class="kpi" app-kpi label="ใบแจ้งหนี้ที่ออกแล้ว" [value]="ov.kpi.invoiceCount | number" unit="ใบ" [meta]="baht(ov.kpi.invoiceAmount)"></div>
+        <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="compactBaht(ov.kpi.chequeAmount)"
+             [meta]="'คิดเป็น ' + percent(ov.kpi.collectionRate) + ' ของยอดที่ออกใบแจ้งหนี้'"></div>
+        <div class="kpi amber" app-kpi label="ค้างรับเงิน" [value]="ov.kpi.awaitingCount | number" unit="ใบ" [meta]="baht(ov.kpi.awaitingAmount)"></div>
+        <a class="kpi violet kpi-link" routerLink="/cheques" title="ดูเช็คที่รอเงินเข้า" app-kpi label="เช็ครอเงินเข้า"
+           [value]="ov.kpi.pendingChequeCount | number" unit="ใบ" [meta]="baht(ov.kpi.pendingChequeAmount) + ' · ยังไม่นับเป็นรับชำระ'"></a>
       </div>
 
       <div style="margin-bottom:14px">
@@ -313,7 +284,6 @@ export class DashboardComponent {
 
   readonly overview = signal<Overview | null>(null);
   readonly regions = signal<Region[]>([]);
-  readonly reps = signal<User[]>([]);
   readonly categories = signal<Category[]>([]);
   readonly uninvoiced = signal<UninvoicedPeriod[]>([]);
   readonly unpaid = signal<UnpaidInvoice[]>([]);
@@ -341,11 +311,10 @@ export class DashboardComponent {
   readonly maxAging = computed(() => Math.max(1, ...(this.overview()?.aging.map((a) => a.amount) ?? [1])));
 
   constructor() {
-    forkJoin({ regions: this.api.regions(), users: this.api.users(), categories: this.api.categories() }).subscribe({
-      next: ({ regions, users, categories }) => {
+    forkJoin({ regions: this.api.regions(), categories: this.api.categories() }).subscribe({
+      next: ({ regions, categories }) => {
         this.regions.set(regions);
         this.categories.set(categories);
-        this.reps.set(users.filter((u) => u.role === 'REP'));
         this.load();
       },
       error: () => this.load(),
@@ -369,20 +338,9 @@ export class DashboardComponent {
     return Math.max(0.03, amount / this.maxAging()).toFixed(4);
   }
 
-  // แปลงเดือนที่เลือกเป็นช่วงวันที่ ตั้งแต่วันแรกถึงวันสุดท้ายของเดือน
-  private monthRange() {
-    let dateTo = '';
-    if (this.monthTo) {
-      const [year, month] = this.monthTo.split('-').map(Number);
-      const lastDay = new Date(year, month, 0).getDate();
-      dateTo = `${this.monthTo}-${String(lastDay).padStart(2, '0')}`;
-    }
-    return { date_from: this.monthFrom ? `${this.monthFrom}-01` : '', date_to: dateTo };
-  }
-
   load() {
     this.loading.set(true);
-    const params = { region_id: this.regionId, rep_id: this.repId, category: this.category, ...this.monthRange() };
+    const params = { region_id: this.regionId, rep_id: this.repId, category: this.category, ...monthRangeParams(this.monthFrom, this.monthTo) };
     forkJoin({
       overview: this.api.overview(params),
       uninvoiced: this.api.uninvoicedPeriods(params),

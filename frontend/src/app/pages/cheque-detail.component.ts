@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
+import { Component, computed, inject, input, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -7,18 +7,19 @@ import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
 import { AttachmentCardComponent } from '../core/attachment-card.component';
-import { errorMessage } from '../core/auth.interceptor';
 import { ChequeDetail } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
-import {
-  CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, NEXT_CHEQUE_STATUS, PAYMENT_STATE_LABEL,
-  baht, thaiDate, thaiDateShort, thaiDateTime,
-} from '../core/format';
+import { CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, NEXT_CHEQUE_STATUS, baht, thaiDate } from '../core/format';
+import { detailLoader } from '../core/page-helpers';
+import { AllocationTableComponent, CancelledNoteComponent, KpiComponent, LoadStateComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-cheque-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, AttachmentCardComponent],
+  imports: [
+    CommonModule, FormsModule, RouterLink, DateInputComponent, AttachmentCardComponent,
+    AllocationTableComponent, CancelledNoteComponent, KpiComponent, LoadStateComponent,
+  ],
   template: `
     @if (ch(); as c) {
       <div class="page-head">
@@ -49,41 +50,15 @@ import {
       </div>
 
       @if (c.status === 'CANCELLED') {
-        <div class="card" style="margin-bottom:14px">
-          <div class="card-body small">
-            <span class="chip red">ยกเลิกแล้ว</span>
-            ยอดที่ตัดชำระคืนกลับไปที่ใบแจ้งหนี้แล้ว
-            · ยกเลิกเมื่อ {{ c.cancelledAt ? thaiDateTime(c.cancelledAt) : '—' }} โดย {{ c.cancelledByName || '—' }}
-            @if (c.cancelReason) { <div style="margin-top:6px">เหตุผล {{ c.cancelReason }}</div> }
-          </div>
-        </div>
+        <app-cancelled-note text="ยอดที่ตัดชำระคืนกลับไปที่ใบแจ้งหนี้แล้ว" [at]="c.cancelledAt" [by]="c.cancelledByName" [reason]="c.cancelReason" />
       }
 
       <div class="grid grid-4" style="margin-bottom:14px">
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">ยอดเช็ค</div>
-          <div class="value">{{ baht(c.amount) }}</div>
-          <div class="meta">วันที่หน้าเช็ค {{ thaiDate(c.chequeDate) }}</div>
-        </div>
-        <div class="kpi green">
-          <div class="bar"></div>
-          <div class="label">ตัดชำระแล้ว</div>
-          <div class="value">{{ baht(c.allocatedAmount) }}</div>
-          <div class="meta">{{ c.invoiceCount | number }} ใบแจ้งหนี้</div>
-        </div>
-        <div class="kpi amber">
-          <div class="bar"></div>
-          <div class="label">วันที่รับเช็ค</div>
-          <div class="value" style="font-size:20px">{{ thaiDate(c.receivedDate) }}</div>
-          <div class="meta">ผู้รับ {{ c.receivedByName || '—' }}</div>
-        </div>
-        <div class="kpi" [class.violet]="!c.atCompany">
-          <div class="bar"></div>
-          <div class="label">ถึงบริษัท</div>
-          <div class="value" style="font-size:20px">{{ c.atCompany ? thaiDate(c.companyReceivedDate) : 'ยังไม่ถึง' }}</div>
-          <div class="meta">{{ deliveryLabel(c.deliveryMethod) }}</div>
-        </div>
+        <div class="kpi" app-kpi label="ยอดเช็ค" [value]="baht(c.amount)" [meta]="'วันที่หน้าเช็ค ' + thaiDate(c.chequeDate)"></div>
+        <div class="kpi green" app-kpi label="ตัดชำระแล้ว" [value]="baht(c.allocatedAmount)" [meta]="(c.invoiceCount | number) + ' ใบแจ้งหนี้'"></div>
+        <div class="kpi amber" app-kpi label="วันที่รับเช็ค" small [value]="thaiDate(c.receivedDate)" [meta]="'ผู้รับ ' + (c.receivedByName || '—')"></div>
+        <div class="kpi" [class.violet]="!c.atCompany" app-kpi label="ถึงบริษัท" small
+             [value]="c.atCompany ? thaiDate(c.companyReceivedDate) : 'ยังไม่ถึง'" [meta]="deliveryLabel(c.deliveryMethod)"></div>
       </div>
 
       <div class="grid" style="grid-template-columns:1.3fr 1fr;align-items:start">
@@ -95,25 +70,7 @@ import {
               {{ statusLabel(c.status) }}
             </span>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>ใบแจ้งหนี้</th><th>วันที่ออก</th><th>ครบกำหนด</th><th class="num">ยอดใบ</th><th class="num">ตัดชำระ</th><th>สถานะใบ</th></tr></thead>
-              <tbody>
-                @for (a of c.allocations; track a.id) {
-                  <tr class="clickable" [routerLink]="['/invoices', a.invoiceId]">
-                    <td class="mono small">{{ a.invoiceNo }}</td>
-                    <td class="small">{{ thaiDateShort(a.issueDate) }}</td>
-                    <td class="small">{{ thaiDateShort(a.dueDate) }}</td>
-                    <td class="num">{{ baht(a.invoiceTotal) }}</td>
-                    <td class="num"><b>{{ baht(a.amount) }}</b></td>
-                    <td><span [class]="'chip ' + paymentTone(a.paymentState)">{{ paymentState(a.paymentState) }}</span></td>
-                  </tr>
-                } @empty {
-                  <tr><td colspan="6" class="empty small">เช็คนี้ยังไม่ถูกตัดชำระใบแจ้งหนี้ใด</td></tr>
-                }
-              </tbody>
-            </table>
-          </div>
+          <app-allocation-table [rows]="c.allocations" emptyText="เช็คนี้ยังไม่ถูกตัดชำระใบแจ้งหนี้ใด" />
         </div>
 
         <div style="display:flex;flex-direction:column;gap:14px">
@@ -135,24 +92,15 @@ import {
           </div>
 
           <app-attachment-card title="ไฟล์ scan เช็ค" entityType="CHEQUE" [entityId]="c.id" [files]="c.attachments"
-                               [canUpload]="c.status !== 'CANCELLED'" emptyText="ยังไม่มีไฟล์ scan เช็ค" (changed)="load()" />
+                               [canUpload]="c.status !== 'CANCELLED'" emptyText="ยังไม่มีไฟล์ scan เช็ค" (changed)="detail.reload()" />
         </div>
       </div>
     } @else {
-      @if (loadError()) {
-        <div class="card"><div class="empty">
-          <div style="margin-bottom:10px">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</div>
-          <a routerLink="/cheques">← กลับไปรายการเช็ค</a>
-        </div></div>
-      } @else {
-        <div class="card"><div class="empty">กำลังโหลด…</div></div>
-      }
+      <app-load-state [error]="detail.error()" back="/cheques" backText="กลับไปรายการเช็ค" />
     }
   `,
 })
 export class ChequeDetailComponent {
-  // ข้อความเมื่อโหลดข้อมูลหลักของหน้าไม่สำเร็จ
-  readonly loadError = signal('');
   // กันกดปุ่มบันทึกซ้ำระหว่างรอผล
   readonly busy = signal(false);
   readonly id = input.required<string>();
@@ -162,7 +110,14 @@ export class ChequeDetailComponent {
   private toast = inject(ToastService);
   private request = inject(RequestService);
 
-  readonly ch = signal<ChequeDetail | null>(null);
+  // โหลดเสร็จแล้วตั้งช่องสถานะเป็นสถานะปัจจุบันของเช็ค
+  readonly detail = detailLoader(this.id, (id) => this.api.cheque(id), {
+    loaded: (c) => {
+      this.newStatus = c.status;
+      this.statusDate = '';
+    },
+  });
+  readonly ch = this.detail.data;
   newStatus = 'RECEIVED';
   // วันที่ของสถานะใหม่ ใช้ตอนเปลี่ยนเป็นนำฝากแล้วหรือเงินเข้าแล้ว ค่าเริ่มต้นคือวันนี้
   statusDate = '';
@@ -182,12 +137,8 @@ export class ChequeDetailComponent {
 
   readonly baht = baht;
   readonly thaiDate = thaiDate;
-  readonly thaiDateShort = thaiDateShort;
-  readonly thaiDateTime = thaiDateTime;
   readonly statusLabel = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
   readonly deliveryLabel = (m: string) => CHEQUE_DELIVERY_LABEL[m] ?? m;
-  readonly paymentState = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
-  readonly paymentTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
 
   // ตัวเลือกสถานะ คนทั่วไปเลือกได้แค่ขั้นถัดไป ผู้ดูแลระบบและผู้จัดการเลือกได้ทุกสถานะไว้แก้กรณีกดผิด
   readonly statusChoices = computed(() => {
@@ -200,46 +151,12 @@ export class ChequeDetailComponent {
 
   // ยกเลิกเช็คที่บันทึกผิด ยังเก็บประวัติไว้ ยอดที่ตัดชำระคืนกลับไปที่ใบแจ้งหนี้
   cancelCheque(c: ChequeDetail) {
-    if (this.busy()) return;
-    const reason = prompt(
+    this.request.cancelWithReason(
       `ยกเลิกเช็คเลขที่ ${c.chequeNo} ยอด ${baht(c.amount)} หรือไม่\n`
       + 'ยอดที่ตัดชำระใบแจ้งหนี้จะคืนกลับ ระบุเหตุผล (ไม่บังคับ)',
-      '',
+      (reason) => this.api.cancelCheque(c.id, reason),
+      { busy: this.busy, success: `ยกเลิกเช็คเลขที่ ${c.chequeNo} แล้ว`, done: this.detail.reload },
     );
-    if (reason === null) return;
-    this.request.run(this.api.cancelCheque(c.id, reason.trim()), {
-      busy: this.busy,
-      success: `ยกเลิกเช็คเลขที่ ${c.chequeNo} แล้ว`,
-      done: () => this.load(),
-    });
-  }
-
-  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
-  constructor() {
-    effect(() => {
-      this.id();
-      untracked(() => {
-        this.ch.set(null);
-        this.loadError.set('');
-        this.load();
-      });
-    });
-  }
-
-  load() {
-    const id = this.id();
-    this.api.cheque(id).subscribe({
-      // ข้ามผลที่มาช้าของใบก่อนหน้า
-      next: (c) => {
-        if (id !== this.id()) return;
-        this.ch.set(c);
-        this.newStatus = c.status;
-        this.statusDate = '';
-      },
-      error: (e) => {
-        if (id === this.id()) this.loadError.set(errorMessage(e));
-      },
-    });
   }
 
   updateStatus() {
@@ -257,7 +174,7 @@ export class ChequeDetailComponent {
     this.request.run(this.api.updateCheque(this.id(), body), {
       busy: this.busy,
       success: 'อัปเดตสถานะเช็คแล้ว',
-      done: () => this.load(),
+      done: this.detail.reload,
     });
   }
 }

@@ -4,14 +4,15 @@ import { finalize } from 'rxjs';
 import { ApiService } from './api.service';
 import { ToastService } from './toast.service';
 import { errorMessage } from './auth.interceptor';
-import { Hospital, Region, User } from './models';
+import { Hospital, Region } from './models';
+import { RepSelectComponent } from './ui.components';
 import { ModalDirective } from './modal.directive';
 
 // หน้าต่างเพิ่มหรือแก้ไขโรงพยาบาล ใช้ได้ทั้งหน้าโรงพยาบาลและหน้าสร้างสัญญา
 @Component({
   selector: 'app-hospital-form',
   standalone: true,
-  imports: [FormsModule, ModalDirective],
+  imports: [FormsModule, ModalDirective, RepSelectComponent],
   template: `
     <div class="modal-backdrop" appModal (dismiss)="closed.emit()">
       <div class="modal" (click)="$event.stopPropagation()">
@@ -34,10 +35,7 @@ import { ModalDirective } from './modal.directive';
           </div>
           <div class="field">
             <label>ผู้แทนผู้รับผิดชอบ</label>
-            <select [(ngModel)]="form.repId">
-              <option [ngValue]="null">— ไม่ระบุ —</option>
-              @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-            </select>
+            <app-rep-select [(value)]="form.repId" emptyLabel="— ไม่ระบุ —" />
           </div>
           <div class="grid grid-3">
             <div class="field"><label>ผู้ประสานงาน</label><input [(ngModel)]="form.contactName" /></div>
@@ -66,7 +64,6 @@ export class HospitalFormComponent implements OnInit {
   private api = inject(ApiService);
   private toast = inject(ToastService);
   readonly regions = signal<Region[]>([]);
-  readonly reps = signal<User[]>([]);
   readonly busy = signal(false);
 
   form = {
@@ -77,7 +74,6 @@ export class HospitalFormComponent implements OnInit {
 
   ngOnInit(): void {
     this.api.regions().subscribe((r) => this.regions.set(r));
-    this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     const h = this.hospital();
     if (h) {
       this.form = {

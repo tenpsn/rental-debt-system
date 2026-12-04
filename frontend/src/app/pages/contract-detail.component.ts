@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, signal, effect, untracked } from '@angular/core';
+import { Component, computed, inject, input, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -6,21 +6,18 @@ import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
-import { errorMessage } from '../core/auth.interceptor';
 import { ContractDetail, Period } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
-import {
-  BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, PAYMENT_STATE_LABEL,
-  baht, compactBaht, percent, thaiDate, thaiDateShort,
-  todayIso,
-} from '../core/format';
+import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, PAYMENT_STATE_LABEL, baht, compactBaht, percent, thaiDate, thaiDateShort, todayIso, round2, withVat } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
 import { Pager, PagerComponent } from '../core/pager.component';
+import { detailLoader } from '../core/page-helpers';
+import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-contract-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent, KpiComponent, LoadStateComponent],
   template: `
     @if (contract(); as c) {
       <div class="page-head">
@@ -48,30 +45,12 @@ import { Pager, PagerComponent } from '../core/pager.component';
       </div>
 
       <div class="grid grid-4" style="margin-bottom:14px">
-        <div class="kpi violet">
-          <div class="bar"></div>
-          <div class="label">งวดที่ยังไม่แจ้งหนี้</div>
-          <div class="value">{{ c.totalPeriods - c.invoicedPeriods }}<small> / {{ c.totalPeriods | number }} งวด</small></div>
-          <div class="meta">{{ c.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้ (ประมาณการจากค่าเฉลี่ย)' }}</div>
-        </div>
-        <div class="kpi">
-          <div class="bar"></div>
-          <div class="label">มูลค่าคงเหลือในสัญญา</div>
-          <div class="value">{{ compactBaht(c.remainingValue) }}</div>
-          <div class="meta">VAT {{ baht(withVat(c.remainingValue, c.vatRate) - (c.remainingValue || 0)) }} · รวม {{ baht(withVat(c.remainingValue, c.vatRate)) }}</div>
-        </div>
-        <div class="kpi green">
-          <div class="bar"></div>
-          <div class="label">รับชำระแล้ว (เงินเข้าแล้ว)</div>
-          <div class="value">{{ compactBaht(c.collectedAmount) }}</div>
-          <div class="meta">จากใบแจ้งหนี้ {{ baht(c.invoicedAmount) }}</div>
-        </div>
-        <div class="kpi amber">
-          <div class="bar"></div>
-          <div class="label">ค้างรับชำระ</div>
-          <div class="value">{{ compactBaht(c.outstandingAmount) }}</div>
-          <div class="meta">งวดถัดไปควรวางบิล {{ thaiDate(c.nextDueDate) }}</div>
-        </div>
+        <div class="kpi violet" app-kpi label="งวดที่ยังไม่แจ้งหนี้" [value]="c.totalPeriods - c.invoicedPeriods"
+             [unit]="'/ ' + (c.totalPeriods | number) + ' งวด'" [meta]="c.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้ (ประมาณการจากค่าเฉลี่ย)'"></div>
+        <div class="kpi" app-kpi label="มูลค่าคงเหลือในสัญญา" [value]="compactBaht(c.remainingValue)"
+             [meta]="'VAT ' + baht(withVat(c.remainingValue, c.vatRate) - (c.remainingValue || 0)) + ' · รวม ' + baht(withVat(c.remainingValue, c.vatRate))"></div>
+        <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="compactBaht(c.collectedAmount)" [meta]="'จากใบแจ้งหนี้ ' + baht(c.invoicedAmount)"></div>
+        <div class="kpi amber" app-kpi label="ค้างรับชำระ" [value]="compactBaht(c.outstandingAmount)" [meta]="'งวดถัดไปควรวางบิล ' + thaiDate(c.nextDueDate)"></div>
       </div>
 
       <div class="grid grid-3" style="margin-bottom:14px;align-items:start">
@@ -216,14 +195,7 @@ import { Pager, PagerComponent } from '../core/pager.component';
         <app-pager [pager]="periodPager" />
       </div>
     } @else {
-      @if (loadError()) {
-        <div class="card"><div class="empty">
-          <div style="margin-bottom:10px">โหลดข้อมูลไม่สำเร็จ: {{ loadError() }}</div>
-          <a routerLink="/contracts">← กลับไปรายการสัญญา</a>
-        </div></div>
-      } @else {
-        <div class="card"><div class="empty">กำลังโหลดสัญญา…</div></div>
-      }
+      <app-load-state [error]="detail.error()" back="/contracts" backText="กลับไปรายการสัญญา" loadingText="กำลังโหลดสัญญา…" />
     }
 
     <!-- issue invoice dialog -->
@@ -318,8 +290,6 @@ import { Pager, PagerComponent } from '../core/pager.component';
 
 })
 export class ContractDetailComponent {
-  // ข้อความเมื่อโหลดข้อมูลหลักของหน้าไม่สำเร็จ
-  readonly loadError = signal('');
   readonly id = input.required<string>();
 
   private api = inject(ApiService);
@@ -328,7 +298,16 @@ export class ContractDetailComponent {
   private request = inject(RequestService);
   private router = inject(Router);
 
-  readonly contract = signal<ContractDetail | null>(null);
+  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน ปิดหน้าต่างที่เปิดค้างของสัญญาเดิมด้วย
+  readonly detail = detailLoader(this.id, (id) => this.api.contract(id), {
+    reset: () => {
+      this.issuePeriod.set(null);
+      this.renewOpen.set(false);
+      this.periodPager.reset();
+    },
+    loaded: (c) => (this.renewForm = { ...renewalRange(c.endDate) }),
+  });
+  readonly contract = this.detail.data;
   readonly issuePeriod = signal<Period | null>(null);
   // งวดที่กำลังแก้วันควรวางบิล และวันที่ที่เลือกในหน้าต่างแก้
   readonly dueEditPeriod = signal<Period | null>(null);
@@ -341,10 +320,7 @@ export class ContractDetailComponent {
   // จำนวนที่ใช้ของสัญญาแบบจ่ายตามใช้ เป็น signal ยอดเงินถึงจะคำนวณใหม่ทุกครั้งที่พิมพ์
   readonly usageQty = signal(0);
   readonly Math = Math;
-  // ยอดรวม VAT ของสัญญา คิดจากยอดก่อน VAT กับอัตรา VAT ของสัญญา
-  withVat(amount: number | null | undefined, rate: number | null | undefined): number {
-    return Math.round((Number(amount) || 0) * (100 + (Number(rate) || 0))) / 100;
-  }
+  readonly withVat = withVat;
 
   renewForm = { startDate: '', endDate: '' };
   // เลขที่สัญญาใหม่ที่จะได้ แสดงให้ดูก่อนบันทึก
@@ -379,42 +355,10 @@ export class ContractDetailComponent {
     const c = this.contract();
     const p = this.issuePeriod();
     if (!c || !p) return 0;
-    if (c.pricingMode === 'PAY_PER_USE') return Math.round((c.unitPrice ?? 0) * (this.usageQty() || 0) * 100) / 100;
+    if (c.pricingMode === 'PAY_PER_USE') return round2((c.unitPrice ?? 0) * (this.usageQty() || 0));
     return p.expectedAmount ?? c.periodAmount ?? 0;
   });
-  readonly issueVat = computed(() => Math.round(this.issueAmount() * ((this.contract()?.vatRate ?? 0) / 100) * 100) / 100);
-
-  // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน กดไปอีกใบจากหน้าเดิมจะได้ไม่เห็นข้อมูลใบเก่า
-  constructor() {
-    effect(() => {
-      this.id();
-      untracked(() => {
-        this.contract.set(null);
-        this.loadError.set('');
-        this.issuePeriod.set(null);
-        this.renewOpen.set(false);
-        this.periodPager.reset();
-        this.load();
-      });
-    });
-  }
-
-  load() {
-    const id = this.id();
-    this.api.contract(id).subscribe({
-      // ข้ามผลที่มาช้าของสัญญาก่อนหน้า
-      next: (c) => {
-        if (id !== this.id()) return;
-        this.contract.set(c);
-        this.renewForm = {
-          ...renewalRange(c.endDate),
-        };
-      },
-      error: (e) => {
-        if (id === this.id()) this.loadError.set(errorMessage(e));
-      },
-    });
-  }
+  readonly issueVat = computed(() => round2(this.issueAmount() * ((this.contract()?.vatRate ?? 0) / 100)));
 
   openIssue(p: Period) {
     this.issueForm = {
@@ -446,7 +390,7 @@ export class ContractDetailComponent {
       success: (res) => `ออกใบแจ้งหนี้ ${res.invoiceNo} แล้ว`,
       done: () => {
         this.issuePeriod.set(null);
-        this.load();
+        this.detail.reload();
       },
     });
   }
@@ -465,7 +409,7 @@ export class ContractDetailComponent {
       success: `แก้วันควรวางบิลงวดที่ ${p.periodNo} แล้ว`,
       done: () => {
         this.dueEditPeriod.set(null);
-        this.load();
+        this.detail.reload();
       },
     });
   }
@@ -477,7 +421,7 @@ export class ContractDetailComponent {
     this.request.run(this.api.cancelContract(this.id()), {
       busy: this.saving,
       success: `ยกเลิกสัญญา ${contractNo} แล้ว`,
-      done: () => this.load(),
+      done: () => this.detail.reload(),
     });
   }
 
@@ -518,7 +462,9 @@ function shiftDate(iso: string, years: number, days: number): string {
 
 // ช่วงสัญญาต่อเนื่อง เริ่มวันถัดจากวันสิ้นสุดสัญญาเดิม และยาว 1 ปี
 // เช่น สัญญาเดิมสิ้นสุด 31 ธ.ค. 2569 สัญญาใหม่ 1 ม.ค. ถึง 31 ธ.ค. 2570
-function renewalRange(oldEndDate: string): { startDate: string; endDate: string } {
+function renewalRange(oldEndDate: string | null): { startDate: string; endDate: string } {
+  // สัญญาที่ยังไม่มีวันสิ้นสุด ให้ผู้ใช้กรอกวันเอง
+  if (!oldEndDate) return { startDate: '', endDate: '' };
   const startDate = shiftDate(oldEndDate, 0, 1);
   return { startDate, endDate: shiftDate(startDate, 1, -1) };
 }

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { asyncHandler, ApiError } from '../lib/errors.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { lookupDocRef } from '../lib/doc-ref.js';
+import { UUID_PATTERN, lookupDocRef } from '../lib/doc-ref.js';
 import { config } from '../config.js';
 import { todayIso } from '../lib/dates.js';
 
@@ -18,8 +18,6 @@ const EXT_BY_MIME = {
   'image/tiff': '.tif',
   'image/webp': '.webp',
 };
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ประเภทเอกสาร กับชื่อตารางและชื่อโฟลเดอร์ที่ใช้เก็บไฟล์
 const ENTITIES = {

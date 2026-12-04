@@ -9,7 +9,8 @@ import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital } from '../core/models';
-import { baht, thaiDate } from '../core/format';
+import { baht, thaiDate, round2 } from '../core/format';
+import { KpiComponent } from '../core/ui.components';
 import { DateInputComponent } from '../core/date-input.component';
 
 type EquipmentRow = { name: string; model: string; serialNo: string; qty: number };
@@ -19,7 +20,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
 @Component({
   selector: 'app-contract-form',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, SearchSelectComponent, HospitalFormComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, SearchSelectComponent, HospitalFormComponent, KpiComponent],
   template: `
     <div class="page-head">
       <div>
@@ -176,10 +177,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
         <div class="card-head"><h2>ตัวอย่างงวดที่จะสร้าง</h2></div>
         <div class="card-body">
           @if (preview(); as pv) {
-            <div class="kpi violet" style="margin-bottom:12px">
-              <div class="bar"></div>
-              <div class="label">จำนวนงวดทั้งหมด</div>
-              <div class="value">{{ pv.count }}<small> งวด</small></div>
+            <div class="kpi violet" style="margin-bottom:12px" app-kpi label="จำนวนงวดทั้งหมด" [value]="pv.count" unit="งวด">
               <div class="meta">
                 @if (form.pricingMode === 'FIXED') {
                   มูลค่ารวม {{ baht((form.periodAmount || 0) * pv.count) }} ก่อน VAT
@@ -280,8 +278,8 @@ export class ContractFormComponent {
   // ยอดต่องวดรวม VAT ปัดสองตำแหน่งแบบเดียวกับตอนออกใบแจ้งหนี้
   withVat(amount: number | null | undefined) {
     const base = Number(amount) || 0;
-    const vat = Math.round(((base * (Number(this.form.vatRate) || 0)) / 100) * 100) / 100;
-    return Math.round((base + vat) * 100) / 100;
+    const vat = round2((base * (Number(this.form.vatRate) || 0)) / 100);
+    return round2(base + vat);
   }
   readonly thaiDate = thaiDate;
 
