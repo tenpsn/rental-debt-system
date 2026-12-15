@@ -136,12 +136,14 @@ function invoicesAsOfCte(asOfRef) {
       LEFT JOIN LATERAL (
         SELECT COUNT(*) AS n FROM attachments at WHERE at.entity_type = 'INVOICE' AND at.entity_id = i.id
       ) att ON TRUE
-      -- วันครบกำหนด ณ วันที่เลือก นับจากวันที่โรงพยาบาลได้รับใบแจ้งหนี้ครั้งแรกภายในวันนั้น
+      -- วันครบกำหนด ณ วันที่เลือก นับจากวันที่โรงพยาบาลได้รับครั้งแรกภายในวันนั้น
+      -- การส่งให้ผู้แทนไม่นับ
       LEFT JOIN LATERAL (
         SELECT MIN(d.delivered_on)
                + COALESCE((SELECT ct.payment_term_days FROM contracts ct WHERE ct.id = i.contract_id), i.payment_term_days, 30) AS due_date
           FROM invoice_deliveries d
-         WHERE d.invoice_id = i.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED') AND d.delivered_on <= ${asOfRef}::date
+         WHERE d.invoice_id = i.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED') AND d.recipient_type = 'HOSPITAL'
+           AND d.delivered_on <= ${asOfRef}::date
         HAVING MIN(d.delivered_on) IS NOT NULL
       ) rcv ON TRUE
      WHERE (i.issue_date IS NULL OR i.issue_date <= ${asOfRef}::date)

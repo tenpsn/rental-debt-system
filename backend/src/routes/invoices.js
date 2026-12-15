@@ -146,13 +146,14 @@ function computeMoney({ amount, totalAmount, vatRate, whtRate }) {
   return { amount: net, vat, total, wht };
 }
 
-// คำนวณวันครบกำหนดใหม่ จากวันที่โรงพยาบาลได้รับใบแจ้งหนี้ครั้งแรก บวกเครดิตเทอม
-// ใบที่ไม่มีสัญญาใช้เครดิตเทอมของใบนั้น ถ้าไม่ได้กรอกใช้ 30 วัน
+// คำนวณวันครบกำหนดจากวันที่โรงพยาบาลได้รับครั้งแรก บวกเครดิตเทอม
+// การส่งให้ผู้แทนไม่นับ เครดิตเทอมใช้ของสัญญาก่อน ถ้าไม่มีใช้ของใบ ถ้าไม่ได้กรอกใช้ 30 วัน
 async function syncDueDate(client, invoiceId) {
   await client.query(
     `UPDATE invoices i SET due_date = (
         SELECT MIN(d.delivered_on) FROM invoice_deliveries d
          WHERE d.invoice_id = i.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED')
+           AND d.recipient_type = 'HOSPITAL'
       ) + COALESCE((SELECT c.payment_term_days FROM contracts c WHERE c.id = i.contract_id), i.payment_term_days, 30)
       WHERE i.id = $1`,
     [invoiceId],

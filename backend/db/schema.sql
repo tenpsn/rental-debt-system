@@ -452,14 +452,15 @@ CREATE INDEX IF NOT EXISTS idx_invoices_import_batch ON invoices(import_batch) W
 -- due_date ของงวด คือวันควรวางบิล เท่ากับวันสิ้นงวด รันซ้ำได้
 UPDATE contract_periods SET due_date = period_end WHERE due_date IS DISTINCT FROM period_end;
 
--- วันครบกำหนดนับจากวันที่โรงพยาบาลได้รับใบแจ้งหนี้ครั้งแรก บวกเครดิตเทอม
--- ถ้ายังส่งไม่ถึงจะยังไม่มีวันครบกำหนด คำสั่งนี้รันซ้ำได้ ค่าจะคำนวณใหม่ให้ตรงเสมอ
+-- วันครบกำหนดนับจากวันที่โรงพยาบาลได้รับครั้งแรก บวกเครดิตเทอม การส่งให้ผู้แทนไม่นับ
+-- ถ้าโรงพยาบาลยังไม่ได้รับจะไม่มีวันครบกำหนด รันซ้ำได้ ค่าจะคำนวณใหม่ให้ตรงเสมอ
 ALTER TABLE invoices ALTER COLUMN due_date DROP NOT NULL;
 UPDATE invoices i SET due_date = r.due
   FROM (
     SELECT i2.id,
            (SELECT MIN(d.delivered_on) FROM invoice_deliveries d
-             WHERE d.invoice_id = i2.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED'))
+             WHERE d.invoice_id = i2.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED')
+               AND d.recipient_type = 'HOSPITAL')
            + COALESCE(c.payment_term_days, i2.payment_term_days, 30) AS due
       FROM invoices i2 LEFT JOIN contracts c ON c.id = i2.contract_id
   ) r
