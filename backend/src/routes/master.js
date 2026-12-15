@@ -65,6 +65,23 @@ export default function masterRoutes(db) {
     }),
   );
 
+  // ---------- rep areas ----------
+  // คู่ของจังหวัดกับผู้แทนที่ดูแลโรงพยาบาลในจังหวัดนั้น ใช้ทำตัวเลือกในช่องกรอง
+  router.get(
+    '/rep-areas',
+    asyncHandler(async (req, res) => {
+      const { params, where } = new Filters(['TRUE']).rep(req);
+      const { rows } = await db.query(
+        `SELECT NULLIF(TRIM(h.province), '') AS province, h.rep_id, count(*)::int AS hospital_count
+           FROM hospitals h
+          WHERE ${where.join(' AND ')}
+          GROUP BY 1, 2 ORDER BY NULLIF(TRIM(h.province), '') COLLATE "th-x-icu" NULLS LAST`,
+        params,
+      );
+      res.json(rows.map((r) => ({ province: r.province, repId: r.rep_id, hospitalCount: r.hospital_count })));
+    }),
+  );
+
   // ---------- hospitals ----------
   router.get(
     '/hospitals',

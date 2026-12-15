@@ -5,67 +5,35 @@ import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { Category, Overview, Region, UninvoicedPeriod, UnpaidInvoice } from '../core/models';
-import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, money, monthRangeParams, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { Category, Overview, RepArea, UninvoicedPeriod } from '../core/models';
+import { MONTH_BUCKETS, MonthBucket, baht, compactBaht, monthRangeParams, percent, thaiDate } from '../core/format';
 import { KpiComponent, RepSelectComponent } from '../core/ui.components';
+import { SearchOption, SearchSelectComponent } from '../core/search-select.component';
+import { TableSort } from '../core/table-sort';
 import { MonthInputComponent } from '../core/month-input.component';
+
+// คอลัมน์ที่กดเรียงได้ในตารางสรุปตามผู้แทน
+type RepSortKey = 'hospitalCount' | 'dueNotInvoicedPeriods' | 'invoiceAmount' | 'chequeAmount' | 'awaitingAmount' | 'collectionRate';
+// คอลัมน์ที่กดเรียงได้ในตารางสรุปตามหมวดหมู่
+type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'outstandingAmount' | 'collectionRate';
 
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, KpiComponent, RepSelectComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, KpiComponent, RepSelectComponent, SearchSelectComponent],
   template: `
     <div class="page-head">
       <div>
         <h1>ภาพรวมการติดตามหนี้</h1>
         <p>สรุปสถานะการแจ้งหนี้ การรับชำระ และอายุหนี้ ข้อมูล ณ วันที่ {{ thaiDate(overview()?.asOf) }}</p>
       </div>
-      <div class="filters">
-        <div class="field" style="flex:0 0 170px">
-          <label>ตั้งแต่เดือน</label>
-          <app-month-input ariaLabel="ตั้งแต่เดือน" placeholder="เริ่มต้น" [(ngModel)]="monthFrom" (ngModelChange)="load()" />
-        </div>
-        <div class="field" style="flex:0 0 170px">
-          <label>ถึงเดือน</label>
-          <app-month-input ariaLabel="ถึงเดือน" placeholder="ปัจจุบัน" [(ngModel)]="monthTo" (ngModelChange)="load()" />
-        </div>
-        @if (!auth.isRep()) {
-        <div class="field">
-          <label>ภาค</label>
-          <select [(ngModel)]="regionId" (ngModelChange)="load()">
-            <option [ngValue]="null">ทุกภาค</option>
-            @for (r of regions(); track r.id) { <option [ngValue]="r.id">{{ r.name }}</option> }
-          </select>
-        </div>
-        }
-        @if (!auth.isRep()) {
-        <div class="field">
-          <label>ผู้แทน</label>
-          <app-rep-select [(value)]="repId" (valueChange)="load()" />
-        </div>
-        }
-        <div class="field">
-          <label>หมวดหมู่</label>
-          <select [(ngModel)]="category" (ngModelChange)="load()">
-            <option value="">ทุกหมวด</option>
-            @for (c of categories(); track c.code) {
-              <option [value]="c.code">{{ c.code }} · {{ c.name }}</option>
-            }
-            <option value="NONE">ยังไม่ระบุหมวด</option>
-          </select>
-        </div>
-        <button class="btn" (click)="load()">↻ รีเฟรช</button>
-      </div>
     </div>
 
-    @if (loading()) {
-      <div class="card"><div class="empty">กำลังโหลดข้อมูล…</div></div>
-    } @else if (overview(); as ov) {
-      <!-- KPI -->
-      <div class="grid grid-kpi kpi-6" style="margin-bottom:14px">
+    @if (overview(); as ov) {
+      <!-- KPI อยู่เหนือตัวกรอง และค้างไว้ระหว่างโหลด ตัวกรองจะได้ไม่ขยับ -->
+      <div class="grid grid-kpi kpi-5" [class.is-loading]="loading()" style="margin-bottom:14px">
         <div class="kpi violet" app-kpi label="ถึงรอบแล้วยังไม่แจ้งหนี้" [value]="ov.kpi.dueNotInvoicedPeriods | number" unit="งวด"
              [meta]="baht(ov.kpi.dueNotInvoicedAmount) + ' · ยังไม่แจ้งทั้งหมด ' + (ov.kpi.notInvoicedPeriods | number) + ' จาก ' + (ov.kpi.totalPeriods | number) + ' งวด'"></div>
-        <div class="kpi" app-kpi label="มูลค่าคงเหลือในสัญญา" [value]="compactBaht(ov.kpi.remainingValue)" meta="ยังไม่ออกใบแจ้งหนี้ · ตามราคาในสัญญา"></div>
         <div class="kpi" app-kpi label="ใบแจ้งหนี้ที่ออกแล้ว" [value]="ov.kpi.invoiceCount | number" unit="ใบ" [meta]="baht(ov.kpi.invoiceAmount)"></div>
         <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="compactBaht(ov.kpi.chequeAmount)"
              [meta]="'คิดเป็น ' + percent(ov.kpi.collectionRate) + ' ของยอดที่ออกใบแจ้งหนี้'"></div>
@@ -73,7 +41,44 @@ import { MonthInputComponent } from '../core/month-input.component';
         <a class="kpi violet kpi-link" routerLink="/cheques" title="ดูเช็คที่รอเงินเข้า" app-kpi label="เช็ครอเงินเข้า"
            [value]="ov.kpi.pendingChequeCount | number" unit="ใบ" [meta]="baht(ov.kpi.pendingChequeAmount) + ' · ยังไม่นับเป็นรับชำระ'"></a>
       </div>
+    }
 
+    <div class="filters" style="margin-bottom:14px">
+      <div class="field" style="flex:0 0 170px">
+        <label>ตั้งแต่เดือน</label>
+        <app-month-input ariaLabel="ตั้งแต่เดือน" [(ngModel)]="monthFrom" (ngModelChange)="load()" />
+      </div>
+      <div class="field" style="flex:0 0 170px">
+        <label>ถึงเดือน</label>
+        <app-month-input ariaLabel="ถึงเดือน" [(ngModel)]="monthTo" (ngModelChange)="load()" />
+      </div>
+      @if (!auth.isRep()) {
+      <div class="field">
+        <label>ผู้แทน</label>
+        <app-rep-select [(value)]="repId" [onlyIds]="repIdsInProvince()" (valueChange)="load()" />
+      </div>
+      <div class="field">
+        <label>จังหวัด</label>
+        <app-search-select ariaLabel="จังหวัด" emptyLabel="ทุกจังหวัด" [options]="provinceOptions()"
+                           [(ngModel)]="province" (ngModelChange)="load()" />
+      </div>
+      }
+      <div class="field">
+        <label>หมวดหมู่</label>
+        <select [(ngModel)]="category" (ngModelChange)="load()">
+          <option value="">ทุกหมวด</option>
+          @for (c of categories(); track c.code) {
+            <option [value]="c.code">{{ c.code }} · {{ c.name }}</option>
+          }
+          <option value="NONE">ยังไม่ระบุหมวด</option>
+        </select>
+      </div>
+      <button class="btn" (click)="load()">↻ รีเฟรช</button>
+    </div>
+
+    @if (loading()) {
+      <div class="card"><div class="empty">กำลังโหลดข้อมูล…</div></div>
+    } @else if (overview(); as ov) {
       <div style="margin-bottom:14px">
         <!-- สรุปตามหมวดหมู่ -->
         <div class="card">
@@ -85,13 +90,16 @@ import { MonthInputComponent } from '../core/month-input.component';
             <table>
               <thead>
                 <tr>
-                  <th>หมวดหมู่</th><th class="num">ใบแจ้งหนี้</th><th class="num">ออกใบแจ้งหนี้</th>
-                  <th class="num">รับชำระแล้ว</th><th class="num">ค้างรับ</th><th class="num">เกินกำหนด</th>
-                  <th style="width:120px">อัตราจัดเก็บ</th>
+                  <th>หมวดหมู่</th>
+                  <th class="num sortable" (click)="categorySort.toggle('invoiceCount')">จำนวนใบแจ้งหนี้ที่ออก <span class="sort-mark" [class.on]="categorySort.isActive('invoiceCount')">{{ categorySort.mark('invoiceCount') }}</span></th>
+                  <th class="num sortable" (click)="categorySort.toggle('invoiceAmount')">จำนวนยอดที่ออกใบแจ้งหนี้ <span class="sort-mark" [class.on]="categorySort.isActive('invoiceAmount')">{{ categorySort.mark('invoiceAmount') }}</span></th>
+                  <th class="num sortable" (click)="categorySort.toggle('receivedAmount')">รับชำระแล้ว <span class="sort-mark" [class.on]="categorySort.isActive('receivedAmount')">{{ categorySort.mark('receivedAmount') }}</span></th>
+                  <th class="num sortable" (click)="categorySort.toggle('outstandingAmount')">ค้างรับ <span class="sort-mark" [class.on]="categorySort.isActive('outstandingAmount')">{{ categorySort.mark('outstandingAmount') }}</span></th>
+                  <th class="sortable" style="width:140px" (click)="categorySort.toggle('collectionRate')">อัตราจัดเก็บ <span class="sort-mark" [class.on]="categorySort.isActive('collectionRate')">{{ categorySort.mark('collectionRate') }}</span></th>
                 </tr>
               </thead>
               <tbody>
-                @for (c of ov.byCategory; track c.code) {
+                @for (c of sortedCategories(); track c.code) {
                   <tr>
                     <td>
                       @if (c.code) { <span class="chip blue">{{ c.code }}</span> }
@@ -104,7 +112,6 @@ import { MonthInputComponent } from '../core/month-input.component';
                       {{ baht(c.outstandingAmount) }}
                       <div class="small muted">{{ c.outstandingCount | number }} ใบ</div>
                     </td>
-                    <td class="num" style="color:var(--red)">{{ baht(c.overdueAmount) }}</td>
                     <td>
                       <div class="row" style="gap:6px">
                         <div class="progress" style="flex:1"><span [style.width.%]="c.collectionRate"></span></div>
@@ -113,7 +120,7 @@ import { MonthInputComponent } from '../core/month-input.component';
                     </td>
                   </tr>
                 } @empty {
-                  <tr><td colspan="7" class="empty">ยังไม่มีใบแจ้งหนี้</td></tr>
+                  <tr><td colspan="6" class="empty">ยังไม่มีใบแจ้งหนี้</td></tr>
                 }
               </tbody>
             </table>
@@ -172,23 +179,24 @@ import { MonthInputComponent } from '../core/month-input.component';
           <table>
             <thead>
               <tr>
-                <th>ผู้แทน</th><th class="num">โรงพยาบาล</th>
-                <th class="num">งวดยังไม่แจ้ง</th><th class="num">มูลค่าคงเหลือ</th>
-                <th class="num">ออกใบแจ้งหนี้</th><th class="num">รับชำระแล้ว</th>
-                <th class="num">ค้างรับ</th><th class="num">เกินกำหนด</th><th style="width:120px">อัตราจัดเก็บ</th>
+                <th>ผู้แทน</th>
+                <th class="num sortable" (click)="repSort.toggle('hospitalCount')">โรงพยาบาล <span class="sort-mark" [class.on]="repSort.isActive('hospitalCount')">{{ repSort.mark('hospitalCount') }}</span></th>
+                <th class="num sortable" (click)="repSort.toggle('dueNotInvoicedPeriods')">งวดยังไม่แจ้ง <span class="sort-mark" [class.on]="repSort.isActive('dueNotInvoicedPeriods')">{{ repSort.mark('dueNotInvoicedPeriods') }}</span></th>
+                <th class="num sortable" (click)="repSort.toggle('invoiceAmount')">ออกใบแจ้งหนี้ <span class="sort-mark" [class.on]="repSort.isActive('invoiceAmount')">{{ repSort.mark('invoiceAmount') }}</span></th>
+                <th class="num sortable" (click)="repSort.toggle('chequeAmount')">รับชำระแล้ว <span class="sort-mark" [class.on]="repSort.isActive('chequeAmount')">{{ repSort.mark('chequeAmount') }}</span></th>
+                <th class="num sortable" (click)="repSort.toggle('awaitingAmount')">ค้างรับ <span class="sort-mark" [class.on]="repSort.isActive('awaitingAmount')">{{ repSort.mark('awaitingAmount') }}</span></th>
+                <th class="sortable" style="width:140px" (click)="repSort.toggle('collectionRate')">อัตราจัดเก็บ <span class="sort-mark" [class.on]="repSort.isActive('collectionRate')">{{ repSort.mark('collectionRate') }}</span></th>
               </tr>
             </thead>
             <tbody>
-              @for (r of ov.byRep; track r.id) {
+              @for (r of sortedReps(); track r.id) {
                 <tr>
                   <td><b>{{ r.name }}</b><div class="small muted">{{ r.subLabel }}</div></td>
                   <td class="num">{{ r.hospitalCount | number }}</td>
                   <td class="num">{{ r.dueNotInvoicedPeriods | number }} <span class="small muted">/ {{ r.totalPeriods | number }}</span></td>
-                  <td class="num">{{ compactBaht(r.remainingValue) }}</td>
                   <td class="num">{{ baht(r.invoiceAmount) }}</td>
                   <td class="num" style="color:var(--green)">{{ baht(r.chequeAmount) }}</td>
                   <td class="num" style="color:var(--amber)">{{ baht(r.awaitingAmount) }}</td>
-                  <td class="num" style="color:var(--red)">{{ baht(r.invoiceOverdueAmount) }}</td>
                   <td>
                     <div class="row" style="gap:6px">
                       <div class="progress" style="flex:1"><span [style.width.%]="r.collectionRate"></span></div>
@@ -197,82 +205,65 @@ import { MonthInputComponent } from '../core/month-input.component';
                   </td>
                 </tr>
               } @empty {
-                <tr><td colspan="9" class="empty">ยังไม่มีข้อมูล</td></tr>
+                <tr><td colspan="7" class="empty">ยังไม่มีข้อมูล</td></tr>
               }
             </tbody>
           </table>
         </div>
       </div>
 
-      <div class="grid grid-2">
-        <!-- uninvoiced list -->
-        <div class="card">
-          <div class="card-head">
-            <h2>งวดที่ถึงรอบแล้วแต่ยังไม่แจ้งหนี้</h2>
-            <span class="chip amber">{{ uninvoiced().length | number }} รายการ</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>โรงพยาบาล / สัญญา</th><th>งวด</th><th class="num">มูลค่า</th><th>เลยกำหนดวางบิล</th></tr></thead>
-              <tbody>
-                @for (p of uninvoiced().slice(0, 8); track p.id) {
-                  <tr class="clickable" [routerLink]="['/contracts', p.contractId]">
-                    <td><b>{{ p.hospitalName }}</b><div class="small muted">{{ p.contractNo }} · {{ p.repName }}</div></td>
-                    <td>{{ thaiDate(p.periodStart) }}</td>
-                    <td class="num">{{ baht(p.estimatedAmount) }}</td>
-                    <td>
-                      @if (p.daysOverdue > 0) {
-                        <span class="chip red">{{ p.daysOverdue }} วัน</span>
-                      } @else {
-                        <span class="chip">ตามกำหนด</span>
-                      }
-                    </td>
-                  </tr>
-                } @empty {
-                  <tr><td colspan="4" class="empty">ไม่มีงวดค้างแจ้งหนี้</td></tr>
-                }
-              </tbody>
-            </table>
-          </div>
+      <!-- uninvoiced list -->
+      <div class="card">
+        <div class="card-head">
+          <h2>งวดที่ถึงรอบแล้วแต่ยังไม่แจ้งหนี้</h2>
+          <span class="chip amber">{{ uninvoiced().length | number }} รายการ</span>
         </div>
-
-        <!-- unpaid invoices -->
-        <div class="card">
-          <div class="card-head">
-            <h2>ใบแจ้งหนี้ที่ยังไม่ได้รับเงิน</h2>
-            <a routerLink="/invoices" class="small">ดูทั้งหมด →</a>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>เลขที่ / โรงพยาบาล</th><th>ครบกำหนด</th><th class="num">ค้างรับ</th><th>สถานะ</th></tr></thead>
-              <tbody>
-                @for (i of unpaid().slice(0, 8); track i.id) {
-                  <tr class="clickable" [routerLink]="['/invoices', i.id]">
-                    <td><b class="mono">{{ i.invoiceNo }}</b><div class="small muted">{{ i.hospitalName }}</div></td>
-                    <td>{{ thaiDateShort(i.dueDate) }}</td>
-                    <td class="num">{{ baht(i.outstandingAmount) }}</td>
-                    <td>
-                      @if (i.daysOverdue > 90) { <span class="chip red">เกิน {{ i.daysOverdue }} วัน</span> }
-                      @else if (i.daysOverdue > 0) { <span class="chip amber">{{ i.daysOverdue }} วัน</span> }
-                      @else { <span class="chip">ยังไม่ครบกำหนด</span> }
-                    </td>
-                  </tr>
-                } @empty {
-                  <tr><td colspan="4" class="empty">ไม่มีใบแจ้งหนี้ค้างรับ</td></tr>
-                }
-              </tbody>
-            </table>
-          </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>โรงพยาบาล / สัญญา</th><th>งวด</th><th class="num sortable" (click)="uninvoicedSort.toggle('estimatedAmount')">มูลค่า <span class="sort-mark" [class.on]="uninvoicedSort.isActive('estimatedAmount')">{{ uninvoicedSort.mark('estimatedAmount') }}</span></th><th>เลยกำหนดวางบิล</th></tr></thead>
+            <tbody>
+              @for (p of topUninvoiced(); track p.id) {
+                <tr class="clickable" [routerLink]="['/contracts', p.contractId]">
+                  <td><b>{{ p.hospitalName }}</b><div class="small muted">{{ p.contractNo }} · {{ p.repName }}</div></td>
+                  <td>{{ thaiDate(p.periodStart) }}</td>
+                  <td class="num">{{ baht(p.estimatedAmount) }}</td>
+                  <td>
+                    @if (p.daysOverdue > 0) {
+                      <span class="chip red">{{ p.daysOverdue }} วัน</span>
+                    } @else {
+                      <span class="chip">ตามกำหนด</span>
+                    }
+                  </td>
+                </tr>
+              } @empty {
+                <tr><td colspan="4" class="empty">ไม่มีงวดค้างแจ้งหนี้</td></tr>
+              }
+            </tbody>
+          </table>
         </div>
       </div>
     }
   `,
   styles: `
-    /* กล่องสรุป 6 กล่อง ให้เต็มแถวพอดี จอแคบค่อยตัดขึ้นบรรทัดใหม่ */
-    .grid-kpi.kpi-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-    @media (max-width: 1379px) { .grid-kpi.kpi-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-    @media (max-width: 639px) { .grid-kpi.kpi-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    @media (max-width: 479px) { .grid-kpi.kpi-6 { grid-template-columns: minmax(0, 1fr); } }
+    /* กล่องสรุป 5 กล่อง จอกว้างอยู่แถวเดียว จอแคบแบ่งเป็นแถวละ 3 และ 2 ให้เต็มแถวพอดี */
+    .grid-kpi.kpi-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); transition: opacity .15s; }
+    .grid-kpi.kpi-5.is-loading { opacity: .55; }
+    @media (max-width: 1379px) {
+      .grid-kpi.kpi-5 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+      .kpi-5 > .kpi { grid-column: span 2; }
+      .kpi-5 > .kpi:nth-child(n + 4) { grid-column: span 3; }
+    }
+    @media (max-width: 639px) {
+      .kpi-5 > .kpi, .kpi-5 > .kpi:nth-child(n + 4) { grid-column: span 3; }
+      .kpi-5 > .kpi:last-child { grid-column: 1 / -1; }
+    }
+    @media (max-width: 479px) {
+      .kpi-5 > .kpi, .kpi-5 > .kpi:nth-child(n + 4) { grid-column: 1 / -1; }
+    }
+    .sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+    .sortable:hover { color: var(--brand); }
+    .sort-mark { display: inline-block; width: 1em; text-align: center; opacity: .45; }
+    .sort-mark.on { opacity: 1; color: var(--brand); }
     .kpi-link { display: block; color: inherit; text-decoration: none; }
     .kpi-link:hover { border-color: var(--violet); text-decoration: none; }
   `,
@@ -283,25 +274,47 @@ export class DashboardComponent {
   readonly auth = inject(AuthService);
 
   readonly overview = signal<Overview | null>(null);
-  readonly regions = signal<Region[]>([]);
+  readonly repAreas = signal<RepArea[]>([]);
+  readonly repId = signal<string | null>(null);
+  readonly province = signal<string | null>(null);
+
+  // เลือกผู้แทนแล้ว เหลือเฉพาะจังหวัดของโรงพยาบาลที่ผู้แทนคนนั้นดูแล
+  readonly provinceOptions = computed<SearchOption[]>(() => {
+    const repId = this.repId();
+    const counts = new Map<string, number>();
+    for (const a of this.repAreas()) {
+      if (repId && a.repId !== repId) continue;
+      const key = a.province ?? 'NONE';
+      counts.set(key, (counts.get(key) ?? 0) + a.hospitalCount);
+    }
+    return [...counts].map(([value, count]) => ({
+      value,
+      label: value === 'NONE' ? 'ยังไม่ระบุจังหวัด' : value,
+      sub: `${count.toLocaleString()} แห่ง`,
+    }));
+  });
+
+  // เลือกจังหวัดแล้ว เหลือเฉพาะผู้แทนที่ดูแลโรงพยาบาลในจังหวัดนั้น
+  readonly repIdsInProvince = computed<string[] | null>(() => {
+    const province = this.province();
+    if (!province) return null;
+    return this.repAreas()
+      .filter((a) => (a.province ?? 'NONE') === province)
+      .flatMap((a) => (a.repId ? [a.repId] : []));
+  });
   readonly categories = signal<Category[]>([]);
   readonly uninvoiced = signal<UninvoicedPeriod[]>([]);
-  readonly unpaid = signal<UnpaidInvoice[]>([]);
   readonly loading = signal(true);
 
-  regionId: number | null = null;
-  repId: string | null = null;
   category = '';
-  // ค่าเริ่มต้นคือเดือนมกราคมของปีนี้ถึงเดือนนี้ เหมือนหน้ารายงานใบแจ้งหนี้
-  monthFrom = todayIso().slice(0, 4) + '-01';
-  monthTo = todayIso().slice(0, 7);
+  // เริ่มต้นเว้นว่างไว้ ดึงข้อมูลทั้งหมด ผู้ใช้เลือกช่วงเดือนเอง
+  monthFrom = '';
+  monthTo = '';
 
   readonly baht = baht;
   readonly compactBaht = compactBaht;
   readonly percent = percent;
-  readonly money = money;
   readonly thaiDate = thaiDate;
-  readonly thaiDateShort = thaiDateShort;
 
   // สีของกลุ่มอายุหนี้ ใช้ชุดเดียวกับหน้ากราฟการจ่ายเงิน
   bucketColor(bucket: string) {
@@ -310,10 +323,20 @@ export class DashboardComponent {
 
   readonly maxAging = computed(() => Math.max(1, ...(this.overview()?.aging.map((a) => a.amount) ?? [1])));
 
+  // ตอนเปิดหน้ายังไม่เลือกคอลัมน์ ใช้ลำดับจากเซิร์ฟเวอร์
+  // ผู้แทนเรียงตามยอดค้างรับมากไปน้อย หมวดหมู่เรียงตามลำดับที่ตั้งไว้
+  readonly repSort = new TableSort<RepSortKey>();
+  readonly categorySort = new TableSort<CategorySortKey>();
+  readonly uninvoicedSort = new TableSort<'estimatedAmount'>();
+  readonly sortedReps = computed(() => this.repSort.apply(this.overview()?.byRep ?? []));
+  readonly sortedCategories = computed(() => this.categorySort.apply(this.overview()?.byCategory ?? []));
+  // เรียงจากทุกงวดก่อน แล้วแสดงแค่ 8 งวดแรก
+  readonly topUninvoiced = computed(() => this.uninvoicedSort.apply(this.uninvoiced()).slice(0, 8));
+
   constructor() {
-    forkJoin({ regions: this.api.regions(), categories: this.api.categories() }).subscribe({
-      next: ({ regions, categories }) => {
-        this.regions.set(regions);
+    forkJoin({ repAreas: this.api.repAreas(), categories: this.api.categories() }).subscribe({
+      next: ({ repAreas, categories }) => {
+        this.repAreas.set(repAreas);
         this.categories.set(categories);
         this.load();
       },
@@ -340,16 +363,14 @@ export class DashboardComponent {
 
   load() {
     this.loading.set(true);
-    const params = { region_id: this.regionId, rep_id: this.repId, category: this.category, ...monthRangeParams(this.monthFrom, this.monthTo) };
+    const params = { rep_id: this.repId(), province: this.province(), category: this.category, ...monthRangeParams(this.monthFrom, this.monthTo) };
     forkJoin({
       overview: this.api.overview(params),
       uninvoiced: this.api.uninvoicedPeriods(params),
-      unpaid: this.api.unpaidInvoices(params),
     }).subscribe({
       next: (res) => {
         this.overview.set(res.overview);
         this.uninvoiced.set(res.uninvoiced);
-        this.unpaid.set(res.unpaid);
         this.loading.set(false);
       },
       error: () => this.loading.set(false),

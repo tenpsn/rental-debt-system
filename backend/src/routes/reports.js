@@ -9,6 +9,7 @@ function filtersFrom(req) {
   const f = {
     regionId: req.query.region_id ? Number(req.query.region_id) : null,
     repId: req.query.rep_id || null,
+    province: req.query.province || null,
     hospitalId: req.query.hospital_id || null,
     contractId: req.query.contract_id || null,
     dateFrom: req.query.date_from || null,

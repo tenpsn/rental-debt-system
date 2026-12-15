@@ -4,7 +4,7 @@ import { map, tap } from 'rxjs';
 import { NextNumber } from './invoice-number';
 import {
   AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
-  GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, UninvoicedPeriod,
+  GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, RepArea, UninvoicedPeriod,
   UnpaidInvoice, User,
   PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail,
 } from './models';
@@ -29,6 +29,10 @@ export class ApiService {
   // ---------- master ----------
   regions() {
     return this.http.get<Region[]>('/api/master/regions');
+  }
+  // คู่ของจังหวัดกับผู้แทนที่ดูแล ใช้ทำตัวเลือกในช่องกรอง
+  repAreas() {
+    return this.http.get<RepArea[]>('/api/master/rep-areas');
   }
   hospitals(params?: Params) {
     return this.http.get<Hospital[]>('/api/master/hospitals', { params: toParams(params) });

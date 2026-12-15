@@ -1,4 +1,4 @@
-import { Component, booleanAttribute, inject, input, model } from '@angular/core';
+import { Component, booleanAttribute, computed, inject, input, model } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -157,7 +157,7 @@ export class ActiveSwitchComponent {
   template: `
     <select [ngModel]="value()" (ngModelChange)="value.set($event)">
       <option [ngValue]="null">{{ emptyLabel() }}</option>
-      @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
+      @for (u of shownReps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
     </select>
   `,
   styles: `:host { display: block; }`,
@@ -165,5 +165,11 @@ export class ActiveSwitchComponent {
 export class RepSelectComponent {
   readonly value = model<string | null>(null);
   readonly emptyLabel = input('ทุกคน');
+  // ใส่รหัสผู้แทนที่ให้เลือกได้ ถ้าเป็น null คือเลือกได้ทุกคน
+  readonly onlyIds = input<string[] | null>(null);
   readonly reps = toSignal(inject(ApiService).reps(), { initialValue: [] });
+  readonly shownReps = computed(() => {
+    const ids = this.onlyIds();
+    return ids ? this.reps().filter((u) => ids.includes(u.id)) : this.reps();
+  });
 }

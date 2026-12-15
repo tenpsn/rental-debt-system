@@ -14,6 +14,13 @@ export interface User {
   hospitalCount?: number;
 }
 
+// จังหวัดหรือผู้แทนเป็น null คือโรงพยาบาลที่ยังไม่ได้ระบุ
+export interface RepArea {
+  province: string | null;
+  repId: string | null;
+  hospitalCount: number;
+}
+
 export interface Region {
   id: number;
   code: string;
@@ -384,8 +391,6 @@ export interface GroupRow {
   invoiceAmount: number;
   chequeAmount: number;
   awaitingAmount: number;
-  invoiceOverdueCount: number;
-  invoiceOverdueAmount: number;
   totalPeriods: number;
   invoicedPeriods: number;
   dueNotInvoicedPeriods: number;
@@ -398,36 +403,26 @@ export interface Overview {
   asOf: string;
   kpi: {
     totalPeriods: number;
-    invoicedPeriods: number;
     notInvoicedPeriods: number;
     dueNotInvoicedPeriods: number;
     dueNotInvoicedAmount: number;
-    remainingValue: number;
     invoiceCount: number;
     invoiceAmount: number;
     deliveredCount: number;
-    deliveredAmount: number;
     undeliveredCount: number;
     undeliveredAmount: number;
-    chequeCount: number;
     chequeAmount: number;
-    clearedAmount: number;
     awaitingCount: number;
     awaitingAmount: number;
-    overdueCount: number;
-    overdueAmount: number;
     invoicesWithoutFile: number;
     collectionRate: number;
     deliveryRate: number;
-    activeCount: number;
-    expiredCount: number;
     expiringSoonCount: number;
     pendingChequeAmount: number;
     pendingChequeCount: number;
   };
   aging: AgingRow[];
   byRep: GroupRow[];
-  byHospital: GroupRow[];
   byCategory: CategoryRow[];
 }
 
@@ -440,8 +435,6 @@ export interface CategoryRow {
   receivedAmount: number;
   outstandingAmount: number;
   outstandingCount: number;
-  overdueAmount: number;
-  pendingChequeAmount: number;
   collectionRate: number;
 }
 

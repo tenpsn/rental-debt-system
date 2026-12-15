@@ -34,14 +34,17 @@ function categoryPart(p, category, column) {
   return `${column} = ${p.add(category)}`;
 }
 
-// ขอบเขตข้อมูลตามภาค ผู้แทน โรงพยาบาล สัญญา และหมวดหมู่
+// ขอบเขตข้อมูลตามภาค จังหวัด ผู้แทน โรงพยาบาล สัญญา และหมวดหมู่
 // หมวดหมู่ใช้คอลัมน์ที่ส่งมา รายงานตามใบแจ้งหนี้ใช้หมวดของใบ รายงานตามงวดใช้หมวดของสัญญา
-function scopeClause(p, { repId, regionId, hospitalId, contractId, category } = {}, prefix = 'h', categoryColumn = null) {
+function scopeClause(p, { repId, regionId, province, hospitalId, contractId, category } = {}, prefix = 'h', categoryColumn = null) {
   const parts = [];
   const cat = categoryPart(p, category, categoryColumn);
   if (cat) parts.push(cat);
   if (repId) parts.push(`${prefix}.rep_id = ${p.add(repId)}`);
   if (regionId) parts.push(`${prefix}.region_id = ${p.add(regionId)}`);
+  // NONE คือโรงพยาบาลที่ยังไม่ระบุจังหวัด
+  if (province === 'NONE') parts.push(`COALESCE(TRIM(${prefix}.province), '') = ''`);
+  else if (province) parts.push(`TRIM(${prefix}.province) = ${p.add(province)}`);
   if (hospitalId) parts.push(`${prefix}.id = ${p.add(hospitalId)}`);
   if (contractId) parts.push(`c.id = ${p.add(contractId)}`);
   return parts.length ? ` AND ${parts.join(' AND ')}` : '';
@@ -163,24 +166,17 @@ export function createReportsService(db) {
       )
       SELECT
         COUNT(*)::int                                                              AS total_periods,
-        COUNT(invoice_id)::int                                                     AS invoiced_periods,
         (COUNT(*) - COUNT(invoice_id))::int                                        AS not_invoiced_periods,
         COUNT(*) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOf})::int AS due_not_invoiced_periods,
-        COALESCE(SUM(estimated_amount) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOf}), 0) AS due_not_invoiced_amount,
-        COALESCE(SUM(estimated_amount) FILTER (WHERE invoice_id IS NULL), 0)       AS remaining_value,
-        COUNT(*) FILTER (WHERE invoice_id IS NULL AND due_date <= ${asOf} AND due_date > ${asOf} - 30)::int AS overdue_1_30,
-        COUNT(*) FILTER (WHERE invoice_id IS NULL AND due_date <= ${asOf} - 30 AND due_date > ${asOf} - 60)::int AS overdue_31_60,
-        COUNT(*) FILTER (WHERE invoice_id IS NULL AND due_date <= ${asOf} - 60)::int AS overdue_60_plus
+        COALESCE(SUM(estimated_amount) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOf}), 0) AS due_not_invoiced_amount
       FROM base`;
     const { rows } = await db.query(sql, p.values);
     const r = rows[0] || {};
     return {
       totalPeriods: num(r.total_periods),
-      invoicedPeriods: num(r.invoiced_periods),
       notInvoicedPeriods: num(r.not_invoiced_periods),
       dueNotInvoicedPeriods: num(r.due_not_invoiced_periods),
       dueNotInvoicedAmount: round2(r.due_not_invoiced_amount),
-      remainingValue: round2(r.remaining_value),
     };
   }
 
@@ -196,17 +192,12 @@ export function createReportsService(db) {
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED')::int AS invoice_count,
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS invoice_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NOT NULL)::int AS delivered_count,
-        COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NOT NULL), 0) AS delivered_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NULL)::int AS undelivered_count,
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NULL), 0) AS undelivered_amount,
         -- รับชำระแล้ว นับเฉพาะเงินที่เข้าแล้ว เช็คที่ยังไม่เข้าไม่นับ
-        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.cleared_amount > 0)::int AS cheque_count,
         COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
-        COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cleared_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0)::int AS awaiting_count,
         COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS awaiting_amount,
-        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0 AND v.outstanding_amount > 0)::int AS overdue_count,
-        COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0), 0) AS overdue_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.attachment_count = 0)::int AS invoices_without_file,
         COALESCE(SUM(v.pending_cheque_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS pending_cheque_amount
       FROM inv v
@@ -219,16 +210,11 @@ export function createReportsService(db) {
       invoiceCount: num(r.invoice_count),
       invoiceAmount: round2(r.invoice_amount),
       deliveredCount: num(r.delivered_count),
-      deliveredAmount: round2(r.delivered_amount),
       undeliveredCount: num(r.undelivered_count),
       undeliveredAmount: round2(r.undelivered_amount),
-      chequeCount: num(r.cheque_count),
       chequeAmount: round2(r.cheque_amount),
-      clearedAmount: round2(r.cleared_amount),
       awaitingCount: num(r.awaiting_count),
       awaitingAmount: round2(r.awaiting_amount),
-      overdueCount: num(r.overdue_count),
-      overdueAmount: round2(r.overdue_amount),
       invoicesWithoutFile: num(r.invoices_without_file),
       pendingChequeAmount: round2(r.pending_cheque_amount),
     };
@@ -290,8 +276,6 @@ export function createReportsService(db) {
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       SELECT
-        COUNT(*) FILTER (WHERE c.status = 'ACTIVE')::int AS active_count,
-        COUNT(*) FILTER (WHERE c.status <> 'CANCELLED' AND c.end_date < ${asOf})::int AS expired_count,
         COUNT(*) FILTER (WHERE c.status <> 'CANCELLED' AND c.end_date BETWEEN ${asOf} AND ${asOf}::date + 90)::int AS expiring_soon
       FROM contracts c
       JOIN hospitals h ON h.id = c.hospital_id
@@ -299,8 +283,6 @@ export function createReportsService(db) {
     const { rows } = await db.query(sql, p.values);
     const r = rows[0] || {};
     return {
-      activeCount: num(r.active_count),
-      expiredCount: num(r.expired_count),
       expiringSoonCount: num(r.expiring_soon),
     };
   }
@@ -326,9 +308,7 @@ export function createReportsService(db) {
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED')::int AS invoice_count,
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS invoice_amount,
         COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
-        COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS awaiting_amount,
-        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0 AND v.outstanding_amount > 0)::int AS overdue_count,
-        COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.days_overdue > 0), 0) AS overdue_amount
+        COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS awaiting_amount
       FROM inv v
       JOIN hospitals h ON h.id = v.hospital_id
       LEFT JOIN contracts c ON c.id = v.contract_id
@@ -377,8 +357,6 @@ export function createReportsService(db) {
         invoiceAmount: round2(r.invoice_amount),
         chequeAmount: round2(r.cheque_amount),
         awaitingAmount: round2(r.awaiting_amount),
-        invoiceOverdueCount: num(r.overdue_count),
-        invoiceOverdueAmount: round2(r.overdue_amount),
         totalPeriods: num(pm.total_periods),
         invoicedPeriods: num(pm.invoiced_periods),
         dueNotInvoicedPeriods: num(pm.due_not_invoiced_periods),
@@ -402,8 +380,6 @@ export function createReportsService(db) {
           invoiceAmount: 0,
           chequeAmount: 0,
           awaitingAmount: 0,
-          invoiceOverdueCount: 0,
-          invoiceOverdueAmount: 0,
           totalPeriods: num(pr.total_periods),
           invoicedPeriods: num(pr.invoiced_periods),
           dueNotInvoicedPeriods: num(pr.due_not_invoiced_periods),
@@ -452,9 +428,7 @@ export function createReportsService(db) {
               COALESCE(SUM(v.total_amount), 0) AS invoice_amount,
               COALESCE(SUM(v.cleared_amount), 0) AS received_amount,
               COALESCE(SUM(v.outstanding_amount), 0) AS outstanding_amount,
-              COUNT(*) FILTER (WHERE v.outstanding_amount > 0)::int AS outstanding_count,
-              COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.days_overdue > 0), 0) AS overdue_amount,
-              COALESCE(SUM(v.pending_cheque_amount), 0) AS pending_cheque_amount
+              COUNT(*) FILTER (WHERE v.outstanding_amount > 0)::int AS outstanding_count
          FROM inv v
          JOIN hospitals h ON h.id = v.hospital_id
          LEFT JOIN contracts c ON c.id = v.contract_id
@@ -472,20 +446,17 @@ export function createReportsService(db) {
       receivedAmount: round2(r.received_amount),
       outstandingAmount: round2(r.outstanding_amount),
       outstandingCount: num(r.outstanding_count),
-      overdueAmount: round2(r.overdue_amount),
-      pendingChequeAmount: round2(r.pending_cheque_amount),
       collectionRate: num(r.invoice_amount) > 0 ? round2((num(r.received_amount) / num(r.invoice_amount)) * 100) : 0,
     }));
   }
 
   async function overview(filters = {}) {
-    const [periods, invoices, age, contracts, byRep, byHospital, categories, pendingChequeCount] = await Promise.all([
+    const [periods, invoices, age, contracts, byRep, categories, pendingChequeCount] = await Promise.all([
       periodMetrics(filters),
       invoiceMetrics(filters),
       aging(filters),
       contractSummary(filters),
       grouped(filters, 'rep'),
-      grouped(filters, 'hospital'),
       byCategory(filters),
       pendingCheques(filters),
     ]);
@@ -497,12 +468,10 @@ export function createReportsService(db) {
 
     return {
       asOf: filters.asOf || todayIso(),
-      filters,
       kpi: { ...periods, ...invoices, collectionRate, deliveryRate, ...contracts, pendingChequeCount },
       byCategory: categories,
       aging: age,
       byRep: byRep.sort((a, b) => b.awaitingAmount - a.awaitingAmount),
-      byHospital: byHospital.sort((a, b) => b.awaitingAmount - a.awaitingAmount),
     };
   }
 
@@ -778,5 +747,5 @@ export function createReportsService(db) {
     }));
   }
 
-  return { overview, byCategory, pendingCheques, periodMetrics, invoiceMetrics, aging, contractSummary, grouped, uninvoicedPeriods, unpaidInvoices, deliveryCoverage, paymentTimeliness, invoiceLedger };
+  return { overview, aging, grouped, uninvoicedPeriods, unpaidInvoices, deliveryCoverage, paymentTimeliness, invoiceLedger };
 }
