@@ -135,7 +135,7 @@ export const DELIVERY_METHOD_LABEL: Record<string, string> = {
   COURIER_TO_REP: 'ขนส่ง → ผู้แทนพื้นที่',
   COURIER_TO_HOSPITAL: 'ขนส่ง → โรงพยาบาล',
   HAND_TO_REP: 'ผู้แทนรับที่บริษัท',
-  HAND_TO_HOSPITAL: 'พนักงานนำส่งโรงพยาบาล',
+  HAND_TO_HOSPITAL: 'ผู้แทนนำส่งโรงพยาบาล',
   EMAIL: 'อีเมล',
   POST: 'ไปรษณีย์',
 };
@@ -167,6 +167,12 @@ export const CONTRACT_TYPE_TONE: Record<string, string> = {
   SHORT_TERM: 'amber',
   SALE: 'green',
 };
+
+// ส่งออกไปแล้วแต่ยังไม่ถึงโรงพยาบาล ให้ขึ้นว่ากำลังส่ง ใบที่ตีกลับถือว่ายังไม่ส่ง
+export function invoiceStateLabel(state: string, stage: string | null): string {
+  if (state === 'NOT_SENT' && stage && stage !== 'RETURNED') return 'กำลังส่ง';
+  return PAYMENT_STATE_LABEL[state]?.text ?? state;
+}
 
 // สถานะการจัดส่งใบแจ้งหนี้
 export const DELIVERY_STATUS_LABEL: Record<string, { text: string; tone: string }> = {
@@ -253,6 +259,11 @@ export function withVat(amount: number | null | undefined, rate: number | null |
   return Math.round((Number(amount) || 0) * (100 + (Number(rate) || 0))) / 100;
 }
 
+// ถอด VAT ออกจากราคารวม เก็บ 4 ตำแหน่ง คิดกลับแล้วได้ราคารวมเดิมพอดี
+export function withoutVat(total: number | null | undefined, rate: number | null | undefined): number {
+  return Math.round(((Number(total) || 0) * 1000000) / (100 + (Number(rate) || 0))) / 10000;
+}
+
 // ปัดเศษเป็นทศนิยมสองตำแหน่ง ใช้กับยอดเงิน
 export function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -267,13 +278,18 @@ export function monthRangeParams(monthFrom: string, monthTo: string) {
 }
 
 // กลุ่มอายุหนี้ตามจำนวนเดือน ใช้สีและชื่อเดียวกันทุกหน้า
+// ค่าสีจริงอยู่ในไฟล์ styles.css
 export type MonthBucket = 'M0_2' | 'M3_5' | 'M6_8' | 'M9';
 export const MONTH_BUCKETS: Record<MonthBucket, { label: string; color: string }> = {
-  M0_2: { label: '0-2 เดือน', color: '#12805c' },
-  M3_5: { label: '3-5 เดือน', color: '#d9a21b' },
-  M6_8: { label: '6-8 เดือน', color: '#7c3aed' },
-  M9: { label: '9 เดือนขึ้นไป', color: '#c02b2b' },
+  M0_2: { label: '0-2 เดือน', color: 'var(--age-0-2)' },
+  M3_5: { label: '3-5 เดือน', color: 'var(--age-3-5)' },
+  M6_8: { label: '6-8 เดือน', color: 'var(--age-6-8)' },
+  M9: { label: '9 เดือนขึ้นไป', color: 'var(--age-9)' },
 };
+
+// สีของกลุ่มอายุหนี้ ใบที่ไม่มีวันที่ออกใช้สีเทา
+export const NO_DATE_COLOR = 'var(--age-none)';
+export const bucketColor = (bucket: string) => MONTH_BUCKETS[bucket as MonthBucket]?.color ?? NO_DATE_COLOR;
 export const MONTH_BUCKET_ORDER: MonthBucket[] = ['M0_2', 'M3_5', 'M6_8', 'M9'];
 
 const THAI_DIGITS = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
@@ -314,4 +330,10 @@ export function thaiBahtText(value?: number | null): string {
   if (!bahtText && !satangPart) return 'ศูนย์บาทถ้วน';
   const prefix = bahtText ? bahtText + 'บาท' : '';
   return satangPart ? prefix + readThaiNumber(String(satangPart)) + 'สตางค์' : prefix + 'ถ้วน';
+}
+
+// เปอร์เซ็นต์เงินที่เข้าแล้ว เทียบกับเงินที่ต้องเข้าจริงหลังหัก ณ ที่จ่าย
+export function collectedPercent(received: number, total: number, wht: number): number {
+  const expected = Number(total) - Number(wht || 0);
+  return expected > 0 ? (Number(received) / expected) * 100 : 0;
 }

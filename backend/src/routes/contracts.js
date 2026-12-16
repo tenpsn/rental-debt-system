@@ -1,13 +1,11 @@
 import { Router } from 'express';
-import { todayIso } from '../lib/dates.js';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
+import { dateStr, nonNegativePrice, parse } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { Filters, buildSet, ilikeAny } from '../lib/query.js';
 import { assertActiveCategory, throwMissingOr } from '../lib/checks.js';
-import { docPrefix, nextDocNo } from '../lib/doc-no.js';
 import { regeneratePeriods, buildPeriods, openEndDate, syncPeriods } from '../services/periods.js';
 
 
@@ -16,7 +14,7 @@ const COLUMN_OF = {
   contractNo: 'contract_no', hospitalId: 'hospital_id', contractType: 'contract_type', title: 'title',
   startDate: 'start_date', endDate: 'end_date', billingCycle: 'billing_cycle', pricingMode: 'pricing_mode',
   periodAmount: 'period_amount', unitPrice: 'unit_price', unitName: 'unit_name',
-  paymentTermDays: 'payment_term_days', vatRate: 'vat_rate', status: 'status', note: 'note',
+  paymentTermDays: 'payment_term_days', vatRate: 'vat_rate', priceIncludesVat: 'price_includes_vat', whtRate: 'wht_rate', status: 'status', note: 'note',
   categoryCode: 'category_code',
 };
 
@@ -71,8 +69,8 @@ function sameValue(next, prev) {
 }
 
 const contractSchema = z.object({
-  // ระบบรันเลขที่สัญญาให้เอง ค่าที่ส่งมาจะไม่ถูกใช้
-  contractNo: z.string().optional().nullable(),
+  // ผู้ใช้พิมพ์เลขที่สัญญาเอง ซ้ำกันได้เหมือนใน Access
+  contractNo: z.string({ error: 'กรุณากรอกเลขที่สัญญา' }).trim().min(1, 'กรุณากรอกเลขที่สัญญา').max(100, 'เลขที่สัญญายาวเกินไป'),
   hospitalId: z.string().uuid('รหัสลูกค้าไม่ถูกต้อง').optional().nullable(),
   contractType: z.enum(['LEASE', 'PURCHASE_ORDER', 'SHORT_TERM', 'SALE']).default('LEASE'),
   title: z.string().optional().nullable(),
@@ -80,11 +78,15 @@ const contractSchema = z.object({
   endDate: dateStr.optional().nullable(),
   billingCycle: z.enum(['MONTHLY', 'EVERY_10_DAYS', 'EVERY_15_DAYS']).default('MONTHLY'),
   pricingMode: z.enum(['FIXED', 'PAY_PER_USE']).default('FIXED'),
-  periodAmount: nonNegativeMoney.optional().nullable(),
-  unitPrice: nonNegativeMoney.optional().nullable(),
+  periodAmount: nonNegativePrice.optional().nullable(),
+  unitPrice: nonNegativePrice.optional().nullable(),
   unitName: z.string().optional().nullable(),
   paymentTermDays: z.number().int().min(0).max(365).default(30),
   vatRate: z.number().min(0).max(100).default(7),
+  // ราคาที่ส่งมาเป็นก่อน VAT เสมอ ช่องนี้บอกแค่ว่าผู้ใช้กรอกแบบรวม VAT
+  priceIncludesVat: z.boolean().default(false),
+  // ใช้กับใบแจ้งหนี้ที่ออกใหม่เท่านั้น แก้แล้วใบเดิมไม่เปลี่ยน
+  whtRate: z.number().min(0).max(100).default(0),
   status: z.enum(['DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED']).default('ACTIVE'),
   renewalOfId: z.string().uuid().optional().nullable(),
   note: z.string().optional().nullable(),
@@ -115,7 +117,7 @@ const mapContract = (c) => ({
   hospitalCode: c.hospital_code,
   repId: c.rep_id,
   repName: c.rep_name,
-  regionName: c.region_name,
+  province: c.province,
   contractType: c.contract_type,
   title: c.title,
   startDate: c.start_date,
@@ -127,21 +129,20 @@ const mapContract = (c) => ({
   unitName: c.unit_name,
   paymentTermDays: c.payment_term_days,
   vatRate: c.vat_rate,
+  priceIncludesVat: c.price_includes_vat,
+  whtRate: c.wht_rate,
   status: c.status,
   note: c.note,
   categoryCode: c.category_code,
   totalPeriods: Number(c.total_periods || 0),
   invoicedPeriods: Number(c.invoiced_periods || 0),
   invoicedAmount: Number(c.invoiced_amount || 0),
+  // เงินที่เข้าแล้วจริง ไม่รวมหัก ณ ที่จ่าย ซึ่งแยกไว้อีกช่อง
   collectedAmount: Number(c.collected_amount || 0),
+  whtAmount: Number(c.wht_total || 0),
   outstandingAmount: Number(c.outstanding_amount || 0),
-  remainingValue: Number(c.remaining_value || 0),
   nextDueDate: c.next_due_date,
 });
-
-// เลขที่สัญญาถัดไป รันตามเดือนของวันที่สร้าง เช่น GD-CT69-12/001
-// lock เป็นเท็จใช้แสดงในหน้าจอก่อนบันทึก ไม่ล็อกเลข
-const nextContractNo = (client, lock = true) => nextDocNo(client, 'contracts', 'contract_no', docPrefix('CT', todayIso()), lock);
 
 export default function contractRoutes(db) {
   const router = Router();
@@ -155,7 +156,7 @@ export default function contractRoutes(db) {
       const { params, where } = new Filters(showCancelled ? ['TRUE'] : ["c.status <> 'CANCELLED'"])
         .rep(req)
         .eq('c.hospital_id', q.hospital_id)
-        .eq('h.region_id', q.region_id && Number(q.region_id))
+        .province(q.province)
         .eq('c.status', q.status)
         // กรองตามประเภทสัญญา เช่น สัญญาเช่า หรือสัญญาขาย
         .eq('c.contract_type::text', q.type)
@@ -169,24 +170,18 @@ export default function contractRoutes(db) {
 
       const { rows } = await db.query(
         `SELECT c.*, h.name AS hospital_name, h.code AS hospital_code, h.rep_id,
-                u.full_name AS rep_name, r.name AS region_name,
-                per.total_periods, per.invoiced_periods, per.remaining_value, per.next_due_date,
+                u.full_name AS rep_name, NULLIF(TRIM(h.province), '') AS province,
+                per.total_periods, per.invoiced_periods, per.next_due_date,
                 COALESCE(inv.invoiced_amount, 0) AS invoiced_amount,
                 COALESCE(inv.collected_amount, 0) AS collected_amount,
+                COALESCE(inv.wht_total, 0) AS wht_total,
                 COALESCE(inv.outstanding_amount, 0) AS outstanding_amount
            FROM contracts c
            LEFT JOIN hospitals h ON h.id = c.hospital_id
            LEFT JOIN users u ON u.id = h.rep_id
-           LEFT JOIN regions r ON r.id = h.region_id
-           -- งวดแบบจ่ายตามใช้ยังไม่รู้ยอด ประมาณจากค่าเฉลี่ยใบแจ้งหนี้ของสัญญานั้น แบบเดียวกับหน้าภาพรวม
-           LEFT JOIN LATERAL (
-             SELECT AVG(i.amount) AS avg_amount FROM invoices i
-              WHERE i.contract_id = c.id AND i.status <> 'CANCELLED'
-           ) est ON TRUE
            LEFT JOIN LATERAL (
              SELECT COUNT(*) AS total_periods,
                     COUNT(*) FILTER (WHERE inv.invoice_id IS NOT NULL) AS invoiced_periods,
-                    COALESCE(SUM(COALESCE(cp.expected_amount, est.avg_amount, 0)) FILTER (WHERE inv.invoice_id IS NULL), 0) AS remaining_value,
                     MIN(cp.due_date) FILTER (WHERE inv.invoice_id IS NULL) AS next_due_date
                FROM contract_periods cp
                LEFT JOIN LATERAL (
@@ -197,7 +192,8 @@ export default function contractRoutes(db) {
            ) per ON TRUE
            LEFT JOIN LATERAL (
              SELECT SUM(v.total_amount) AS invoiced_amount,
-                    SUM(v.cleared_amount) AS collected_amount,
+                    SUM(v.cleared_amount - v.wht_amount) AS collected_amount,
+                    SUM(v.wht_amount) AS wht_total,
                     SUM(v.outstanding_amount) AS outstanding_amount
                FROM v_invoice_receivable v
               WHERE v.contract_id = c.id AND v.status <> 'CANCELLED'
@@ -207,14 +203,6 @@ export default function contractRoutes(db) {
         params,
       );
       res.json(rows.map(mapContract));
-    }),
-  );
-
-  /** เลขที่สัญญาถัดไป แสดงให้ดูก่อนบันทึก */
-  router.get(
-    '/next-number',
-    asyncHandler(async (_req, res) => {
-      res.json({ next: await nextContractNo(db, false) });
     }),
   );
 
@@ -244,11 +232,10 @@ export default function contractRoutes(db) {
       const { rows } = await db.query(
         `SELECT c.*, h.name AS hospital_name, h.code AS hospital_code, h.province, h.rep_id,
                 h.address AS hospital_address, h.tax_id AS hospital_tax_id, h.contact_name AS hospital_contact_name,
-                u.full_name AS rep_name, r.name AS region_name
+                u.full_name AS rep_name, NULLIF(TRIM(h.province), '') AS province
            FROM contracts c
            LEFT JOIN hospitals h ON h.id = c.hospital_id
            LEFT JOIN users u ON u.id = h.rep_id
-           LEFT JOIN regions r ON r.id = h.region_id
           WHERE c.id = $1`,
         [req.params.id],
       );
@@ -258,7 +245,7 @@ export default function contractRoutes(db) {
       const [periods, equipment, estimate] = await Promise.all([
         db.query(
           `SELECT cp.*, v.id AS invoice_id, v.invoice_no, v.total_amount, v.outstanding_amount,
-                  v.payment_state, v.last_delivered_on, v.days_overdue, v.cheque_received_amount, v.cleared_amount,
+                  v.payment_state, v.hospital_received_on, v.delivery_stage, v.days_overdue, v.cheque_received_amount, v.cleared_amount - v.wht_amount AS cash_amount, v.wht_amount,
                   v.due_date AS invoice_due_date,
                   (cp.due_date < CURRENT_DATE AND v.id IS NULL) AS is_overdue_uninvoiced
              FROM contract_periods cp
@@ -294,7 +281,8 @@ export default function contractRoutes(db) {
         totalPeriods: periods.rowCount,
         invoicedPeriods: invoicedRows.length,
         invoicedAmount: sumBy(invoicedRows, 'total_amount'),
-        collectedAmount: sumBy(invoicedRows, 'cleared_amount'),
+        collectedAmount: sumBy(invoicedRows, 'cash_amount'),
+        whtAmount: sumBy(invoicedRows, 'wht_amount'),
         outstandingAmount: sumBy(invoicedRows, 'outstanding_amount'),
         remainingValue: estimatedRemaining(uninvoicedRows),
         nextDueDate: uninvoicedDueDates[0] || null,
@@ -311,7 +299,8 @@ export default function contractRoutes(db) {
           totalAmount: p.total_amount,
           outstandingAmount: p.outstanding_amount,
           paymentState: p.payment_state,
-          lastDeliveredOn: p.last_delivered_on,
+          hospitalReceivedOn: p.hospital_received_on,
+          deliveryStage: p.delivery_stage,
           daysOverdue: Number(p.days_overdue || 0),
           isOverdueUninvoiced: p.is_overdue_uninvoiced,
         })),
@@ -337,14 +326,14 @@ export default function contractRoutes(db) {
           `INSERT INTO contracts
              (contract_no, hospital_id, contract_type, title, start_date, end_date, billing_cycle,
               pricing_mode, period_amount, unit_price, unit_name, payment_term_days, vat_rate,
-              status, renewal_of_id, note, created_by, category_code)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+              status, renewal_of_id, note, created_by, category_code, price_includes_vat, wht_rate)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
            RETURNING *`,
           [
-            await nextContractNo(client), b.hospitalId ?? null, b.contractType, b.title, b.startDate ?? null, b.endDate ?? null, b.billingCycle,
+            b.contractNo, b.hospitalId ?? null, b.contractType, b.title, b.startDate ?? null, b.endDate ?? null, b.billingCycle,
             b.pricingMode, b.periodAmount ?? null, b.unitPrice ?? null, b.unitName ?? null,
             b.paymentTermDays, b.vatRate, b.status, b.renewalOfId ?? null, b.note ?? null, req.user.id,
-            b.categoryCode || null,
+            b.categoryCode || null, b.priceIncludesVat, b.whtRate,
           ],
         );
         const contract = rows[0];
@@ -383,11 +372,6 @@ export default function contractRoutes(db) {
         const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1 FOR UPDATE', [req.params.id]);
         const current = rows[0];
         if (!current) throw ApiError.notFound('ไม่พบสัญญา');
-        // เลขที่สัญญาระบบเป็นคนออก บันทึกแล้วแก้ไม่ได้
-        if (b.contractNo !== undefined && b.contractNo !== current.contract_no) {
-          throw ApiError.badRequest('เลขที่สัญญาแก้ไขไม่ได้');
-        }
-        delete b.contractNo;
         if (b.categoryCode && b.categoryCode !== current.category_code) await assertActiveCategory(client, b.categoryCode);
 
         const { sets, params } = buildSet(b, COLUMN_OF);
@@ -554,7 +538,7 @@ export default function contractRoutes(db) {
     '/:id/renew',
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
-      const b = onlySent(parse(contractSchema.partial({ contractNo: true, hospitalId: true }).extend({
+      const b = onlySent(parse(contractSchema.partial({ hospitalId: true }).extend({
         startDate: dateStr,
         endDate: dateStr,
       }), req.body), req.body);
@@ -573,16 +557,17 @@ export default function contractRoutes(db) {
           `INSERT INTO contracts
              (contract_no, hospital_id, contract_type, title, start_date, end_date, billing_cycle,
               pricing_mode, period_amount, unit_price, unit_name, payment_term_days, vat_rate, status,
-              renewal_of_id, note, created_by, category_code)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'ACTIVE',$14,$15,$16,$17)
+              renewal_of_id, note, created_by, category_code, price_includes_vat, wht_rate)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'ACTIVE',$14,$15,$16,$17,$18,$19)
            RETURNING *`,
           [
-            await nextContractNo(client), b.hospitalId || prev.hospital_id, b.contractType || prev.contract_type,
+            b.contractNo, b.hospitalId || prev.hospital_id, b.contractType || prev.contract_type,
             b.title ?? prev.title, b.startDate, b.endDate, b.billingCycle || prev.billing_cycle,
             b.pricingMode || prev.pricing_mode, b.periodAmount ?? prev.period_amount,
             b.unitPrice ?? prev.unit_price, b.unitName ?? prev.unit_name,
             b.paymentTermDays ?? prev.payment_term_days, b.vatRate ?? prev.vat_rate,
             prev.id, b.note ?? null, req.user.id, b.categoryCode ?? prev.category_code,
+            b.priceIncludesVat ?? prev.price_includes_vat, b.whtRate ?? prev.wht_rate,
           ],
         );
         const contract = newRows[0];

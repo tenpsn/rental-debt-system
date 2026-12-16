@@ -92,7 +92,7 @@ import { AllocationTableComponent, CancelledNoteComponent, KpiComponent, LoadSta
           </div>
 
           <app-attachment-card title="ไฟล์ scan เช็ค" entityType="CHEQUE" [entityId]="c.id" [files]="c.attachments"
-                               [canUpload]="c.status !== 'CANCELLED'" emptyText="ยังไม่มีไฟล์ scan เช็ค" (changed)="detail.reload()" />
+                               [canUpload]="c.status !== 'CANCELLED' && !c.attachments.length" emptyText="ยังไม่มีไฟล์ scan เช็ค" (changed)="detail.reload()" />
         </div>
       </div>
     } @else {

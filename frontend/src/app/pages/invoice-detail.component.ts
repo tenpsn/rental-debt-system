@@ -11,7 +11,7 @@ import { AttachmentActions, AttachmentCardComponent } from '../core/attachment-c
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
-import { CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_STATE_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, percent, thaiDate, thaiDateShort, todayIso, round2 } from '../core/format';
+import { collectedPercent, invoiceStateLabel, CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, percent, thaiDate, thaiDateShort, todayIso, round2 } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
 import { detailLoader } from '../core/page-helpers';
 import { KpiComponent, LoadStateComponent } from '../core/ui.components';
@@ -57,24 +57,23 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
              [meta]="'ก่อน VAT ' + baht4(i.amount) + ' · VAT ' + baht4(i.vatAmount)"></div>
         <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="baht(i.clearedAmount - i.whtAmount)">
           <div class="meta">
-            {{ percent(i.totalAmount ? (i.clearedAmount / i.totalAmount) * 100 : 0) }} ของใบนี้
+            {{ percent(collectedPercent(i.clearedAmount - i.whtAmount, i.totalAmount, i.whtAmount)) }} ของใบนี้
             @if (i.whtAmount) { · หัก ณ ที่จ่าย {{ baht(i.whtAmount) }} }
             @if (pendingCheque(i) > 0) { · เช็ครอเงินเข้า {{ baht(pendingCheque(i)) }} }
           </div>
         </div>
-        <div class="kpi amber" app-kpi label="คงค้าง" [value]="baht(i.outstandingAmount)" [meta]="'สถานะ ' + stateLabel(i.paymentState)"></div>
+        <div class="kpi amber" app-kpi label="คงค้าง" [value]="baht(i.outstandingAmount)" [meta]="'สถานะ ' + stateLabel(i.paymentState, i.deliveryStage)"></div>
         <div class="kpi" [class.red]="i.daysOverdue > 0" app-kpi label="ครบกำหนด / อายุหนี้" small
              [value]="i.dueDate ? thaiDate(i.dueDate) : 'รอส่งถึง'"
-             [meta]="!i.dueDate ? 'นับเครดิตเทอมเมื่อบันทึกว่าส่งถึงหรือผู้รับตอบรับ' : i.daysOverdue > 0 ? 'เกินกำหนด ' + i.daysOverdue + ' วัน' : 'ยังไม่เกินกำหนด'"></div>
+             [meta]="!i.dueDate ? 'นับเครดิตเทอมเมื่อถึงโรงพยาบาล' : i.daysOverdue > 0 ? 'เกินกำหนด ' + i.daysOverdue + ' วัน' : 'ยังไม่เกินกำหนด'"></div>
       </div>
 
       <div class="grid" style="grid-template-columns:1.35fr 1fr;align-items:start;margin-bottom:14px">
         <div class="card">
           <div class="card-head">
             <h2>ประวัติการจัดส่ง</h2>
-            <span class="chip" [class.green]="i.deliveryCount > 0" [class.amber]="!i.deliveryCount">
-              {{ i.deliveryCount > 0 ? 'ส่งแล้ว ' + i.deliveryCount + ' ครั้ง' : 'ยังไม่ส่ง' }}
-            </span>
+            @if (i.hospitalReceivedOn) { <span class="chip green">ถึง รพ. {{ thaiDateShort(i.hospitalReceivedOn) }}</span> }
+            @else { <span class="chip amber">{{ stateLabel('NOT_SENT', i.deliveryStage) }}</span> }
           </div>
           <div class="card-body">
             <div class="timeline">
@@ -196,6 +195,11 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                 </tbody>
                 @if (history().length || i.whtAmount) {
                   <tfoot>
+                    <tr class="history-total">
+                      <td colspan="2"><b>รวมรับชำระ</b></td>
+                      <td class="num"><b>{{ baht(i.clearedAmount - i.whtAmount, 2) }}</b></td>
+                      <td></td>
+                    </tr>
                     @if (i.whtAmount) {
                       <tr>
                         <td class="small muted" colspan="2">หัก ณ ที่จ่าย {{ i.whtRate }}%</td>
@@ -203,11 +207,6 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                         <td></td>
                       </tr>
                     }
-                    <tr class="history-total">
-                      <td colspan="2"><b>รวมรับชำระ (เงินเข้าแล้ว)</b></td>
-                      <td class="num"><b>{{ baht(i.clearedAmount) }}</b></td>
-                      <td></td>
-                    </tr>
                     @if (pendingCheque(i) > 0) {
                       <tr>
                         <td class="small" colspan="2" style="color:var(--amber)">เช็ครอเงินเข้า ยังไม่นับเป็นยอดรับชำระ</td>
@@ -236,7 +235,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
           <div class="modal-head"><h2>แก้ไขใบแจ้งหนี้</h2></div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <div class="grid grid-2">
-              <div class="field"><label>เลขที่ IV</label><input [value]="i.invoiceNo" disabled title="ระบบรันเลขให้เอง แก้ไขไม่ได้" /></div>
+              <div class="field"><label>เลขที่ IV *</label><input [(ngModel)]="edit.invoiceNo" maxlength="60" /></div>
               <div class="field"><label>วันที่</label><app-date-input [(ngModel)]="edit.issueDate" /></div>
             </div>
             @if (!edit.contractId) {
@@ -321,11 +320,11 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
               <div class="field"><label>วันที่ส่ง</label><app-date-input [(ngModel)]="delivery.deliveredOn" /></div>
               <div class="field">
                 <label>วิธีจัดส่ง</label>
-                <select [(ngModel)]="delivery.method">
+                <select [(ngModel)]="delivery.method" (ngModelChange)="matchRecipient($event)">
                   <option value="COURIER_TO_REP">ขนส่ง → ผู้แทนพื้นที่</option>
                   <option value="COURIER_TO_HOSPITAL">ขนส่ง → โรงพยาบาล</option>
                   <option value="HAND_TO_REP">ผู้แทนรับที่บริษัท</option>
-                  <option value="HAND_TO_HOSPITAL">พนักงานนำส่งโรงพยาบาล</option>
+                  <option value="HAND_TO_HOSPITAL">ผู้แทนนำส่งโรงพยาบาล</option>
                   <option value="EMAIL">อีเมล</option>
                   <option value="POST">ไปรษณีย์</option>
                 </select>
@@ -444,7 +443,8 @@ export class InvoiceDetailComponent {
   readonly thaiDateShort = thaiDateShort;
   readonly fileIcon = fileIcon;
   readonly percent = percent;
-  readonly stateLabel = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
+  readonly collectedPercent = collectedPercent;
+  readonly stateLabel = invoiceStateLabel;
   readonly methodLabel = (m: string) => DELIVERY_METHOD_LABEL[m] ?? m;
   readonly chequeState = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
   readonly chequeTone = (s: string) => CHEQUE_STATUS_LABEL[s]?.tone ?? '';
@@ -456,6 +456,11 @@ export class InvoiceDetailComponent {
   constructor() {
     this.api.categories().subscribe((c) => this.categories.set(c));
     this.api.users().subscribe((u) => this.users.set(u));
+  }
+
+  // เลือกผู้รับให้ตรงกับวิธีส่ง กันเลือกขัดกันเอง
+  matchRecipient(method: string) {
+    this.delivery.recipientType = method.endsWith('_TO_REP') ? 'REP' : 'HOSPITAL';
   }
 
   private blankDelivery() {
@@ -556,7 +561,12 @@ export class InvoiceDetailComponent {
   saveEdit(i: InvoiceDetail) {
     if (this.busy()) return;
     const e = this.edit;
+    if (!e.invoiceNo.trim()) {
+      this.toast.error('กรุณากรอกเลขที่ IV');
+      return;
+    }
     const body: Record<string, unknown> = {};
+    if (e.invoiceNo.trim() !== i.invoiceNo) body['invoiceNo'] = e.invoiceNo.trim();
     const text = (v: string) => v.trim() || null;
     if ((e.issueDate || null) !== (i.issueDate || null)) body['issueDate'] = e.issueDate || null;
     if (!e.contractId && e.hospitalId !== i.hospitalId) body['hospitalId'] = e.hospitalId;

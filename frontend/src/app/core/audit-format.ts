@@ -45,7 +45,7 @@ const FIELD_LABEL: Record<string, string> = {
   note: 'หมายเหตุ', title: 'ชื่อสัญญา',
   fileName: 'ชื่อไฟล์', sizeBytes: 'ขนาดไฟล์', size: 'ขนาดไฟล์', entityType: 'แนบกับ',
   contractType: 'ประเภทสัญญา', billingCycle: 'รอบการจ่าย', pricingMode: 'รูปแบบคิดเงิน',
-  paymentTermDays: 'เครดิตเทอม (วัน)', vatRate: 'VAT (%)',
+  paymentTermDays: 'เครดิตเทอม (วัน)', vatRate: 'VAT (%)', priceIncludesVat: 'กรอกราคาแบบรวม VAT', whtRate: 'หัก ณ ที่จ่าย (%)', wht: 'ยอดหัก ณ ที่จ่าย',
   equipmentList: 'รายการเครื่อง', regenerated: 'สร้างงวดใหม่',
   name: 'ชื่อ', code: 'รหัส', province: 'จังหวัด', hospitalType: 'ประเภท',
   contactName: 'ผู้ประสานงาน', contactPhone: 'โทรศัพท์ผู้ประสานงาน', contactEmail: 'อีเมลผู้ประสานงาน', address: 'ที่อยู่',
@@ -83,7 +83,7 @@ function formatValue(key: string, value: unknown): string {
   if (key === 'pricingMode') return value === 'PAY_PER_USE' ? 'จ่ายตามใช้' : value === 'FIXED' ? 'เหมารายงวด' : String(value);
   if (key === 'role') return ROLE_LABEL[String(value)] ?? String(value);
   if (key === 'isActive') return value ? 'ใช้งาน' : 'ปิดใช้งาน';
-  if (key === 'regenerated') return value ? 'ใช่' : 'ไม่';
+  if (key === 'regenerated' || key === 'priceIncludesVat') return value ? 'ใช่' : 'ไม่';
   if (typeof value === 'string' && ISO_DATE.test(value.slice(0, 10)) && value.length <= 10) return thaiDate(value);
   if (typeof value === 'object') return '';
   return String(value);
@@ -94,7 +94,7 @@ const ORDER = [
   'receiptNo', 'receiptType', 'invoiceNos', 'invoiceNo', 'invoice_no', 'contractNo', 'contract_no', 'chequeNo', 'cheque_no', 'name', 'fullName', 'code', 'email',
   'fileName', 'entityType', 'sizeBytes',
   'delivered_on', 'deliveredOn', 'issueDate', 'chequeDate', 'receivedDate', 'companyReceivedDate', 'depositedDate', 'clearedDate', 'startDate', 'endDate', 'dueDate', 'billingDate',
-  'contractType', 'billingCycle', 'pricingMode', 'periodAmount', 'unitPrice', 'unitName', 'paymentTermDays', 'vatRate', 'periods',
+  'contractType', 'billingCycle', 'pricingMode', 'periodAmount', 'unitPrice', 'unitName', 'paymentTermDays', 'vatRate', 'priceIncludesVat', 'whtRate', 'periods',
   'method', 'deliveryMethod', 'recipient_type', 'recipientType', 'recipient_name', 'recipientName',
   'courier_name', 'courierName', 'tracking_no', 'trackingNo',
   'bankName', 'bankBranch', 'amount', 'vat', 'total', 'totalAmount', 'allocatedTotal', 'count',

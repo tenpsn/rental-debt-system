@@ -1,21 +1,24 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
+import { SortHeaderComponent } from '../core/sort-header.component';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
-import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
+import { TableSort } from '../core/table-sort';
+import { AreaFilterComponent, RepProvinceFilter } from '../core/rep-province-filter';
 import { PagerComponent, ServerPager } from '../core/pager.component';
 import { TableStateComponent } from '../core/ui.components';
 import { AuthService } from '../core/auth.service';
-import { Category, Hospital, Invoice, User } from '../core/models';
-import { PAYMENT_STATE_LABEL, baht, thaiDate, thaiDateShort } from '../core/format';
-import { DateInputComponent } from '../core/date-input.component';
+import { Category, Invoice } from '../core/models';
+import { PAYMENT_STATE_LABEL, invoiceStateLabel, baht, thaiDate, thaiDateShort } from '../core/format';
 import { debounce } from '../core/page-helpers';
+
+type InvoiceSortKey = 'issueDate' | 'dueDate' | 'totalAmount' | 'outstandingAmount' | 'daysOverdue';
 
 @Component({
   selector: 'app-invoices',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, SearchSelectComponent, TableStateComponent],
+  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, AreaFilterComponent, TableStateComponent, SortHeaderComponent],
   template: `
     <div class="page-head">
       <div>
@@ -31,24 +34,12 @@ import { debounce } from '../core/page-helpers';
 
     <div class="card" style="margin-bottom:14px">
       <div class="card-body">
-        <div class="filters filters-grid">
+        <div class="filters filters-grid" [style.--filter-cols]="auth.isRep() ? 3 : 5">
           <div class="field">
             <label>ค้นหา</label>
-            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="เลขที่ใบแจ้งหนี้ / PO / ใบเสร็จ / ลูกค้า / สินค้า" />
+            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="โรงพยาบาล / เลขที่ IV / PO / ใบเสร็จ / สินค้า" />
           </div>
-          <div class="field">
-            <label>โรงพยาบาล</label>
-            <app-search-select [(ngModel)]="hospitalId" (ngModelChange)="load()" [options]="hospitalOptions()" emptyLabel="ทั้งหมด" />
-          </div>
-          @if (!auth.isRep()) {
-          <div class="field">
-            <label>ผู้แทน</label>
-            <select [(ngModel)]="repId" (ngModelChange)="load()">
-              <option [ngValue]="null">ทั้งหมด</option>
-              @for (u of reps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
-            </select>
-          </div>
-          }
+          <app-area-filter [area]="area" (changed)="load()" />
           <div class="field">
             <label>หมวดหมู่</label>
             <select [(ngModel)]="category" (ngModelChange)="load()">
@@ -60,18 +51,11 @@ import { debounce } from '../core/page-helpers';
             <label>สถานะการชำระ</label>
             <select [(ngModel)]="state" (ngModelChange)="load()">
               <option value="">ทั้งหมด</option>
-              <option value="OUTSTANDING">ยังไม่ชำระครบ</option>
+              <option value="SENT_UNPAID">ส่งแล้ว ยังไม่ชำระ</option>
               <option value="NOT_SENT">ยังไม่ส่ง</option>
-              <option value="SENT">ส่งแล้ว รอชำระ</option>
-              <option value="PARTIAL">ชำระบางส่วน</option>
-              <option value="AWAITING_CLEARANCE">รับเช็คแล้ว รอเงินเข้า</option>
               <option value="PAID">ชำระครบ</option>
               <option value="CANCELLED">ยกเลิก</option>
             </select>
-          </div>
-          <div class="field">
-            <label>วันที่ออกตั้งแต่</label>
-            <app-date-input [(ngModel)]="from" (ngModelChange)="load()" />
           </div>
         </div>
       </div>
@@ -84,13 +68,12 @@ import { debounce } from '../core/page-helpers';
             <tr>
               <th>เลขที่ / โรงพยาบาล</th>
               <th>งวด</th>
-              <th>วันที่ออก</th>
-              <th>ครบกำหนด</th>
-              <th class="num">ยอดรวม</th>
-              <th class="num">คงค้าง</th>
-              <th>การส่ง</th>
+              <th appSort="issueDate" [sort]="sort" (sorted)="load()">วันที่ออก</th>
+              <th appSort="dueDate" [sort]="sort" (sorted)="load()">ครบกำหนด</th>
+              <th class="num" appSort="totalAmount" [sort]="sort" (sorted)="load()">ยอดรวม</th>
+              <th class="num" appSort="outstandingAmount" [sort]="sort" (sorted)="load()">คงค้าง</th>
               <th>สถานะ</th>
-              <th class="num">อายุหนี้</th>
+              <th class="num" appSort="daysOverdue" [sort]="sort" (sorted)="load()">อายุหนี้</th>
               <th></th>
             </tr>
           </thead>
@@ -112,17 +95,12 @@ import { debounce } from '../core/page-helpers';
                 <td class="num">{{ baht(i.totalAmount) }}</td>
                 <td class="num" [style.color]="i.outstandingAmount > 0 ? 'var(--amber)' : ''">{{ baht(i.outstandingAmount) }}</td>
                 <td>
-                  @if (i.deliveryCount > 0) {
-                    <span class="chip green">ส่งแล้ว {{ i.deliveryCount | number }} ครั้ง</span>
-                    <div class="small muted">{{ thaiDateShort(i.lastDeliveredOn) }}</div>
-                  } @else {
-                    <span class="chip amber">ยังไม่ส่ง</span>
-                  }
-                </td>
-                <td>
                   <span [class]="'chip ' + stateTone(i.paymentState)">
-                    {{ stateLabel(i.paymentState) }}
+                    {{ stateLabel(i.paymentState, i.deliveryStage) }}
                   </span>
+                  @if (i.hospitalReceivedOn) {
+                    <div class="small muted">ถึง รพ. {{ thaiDateShort(i.hospitalReceivedOn) }}</div>
+                  }
                   @if (i.attachmentCount) { <div class="small muted">📎 {{ i.attachmentCount }}</div> }
                 </td>
                 <td class="num small" [style.color]="i.daysOverdue > 0 ? 'var(--red)' : 'var(--muted)'">
@@ -136,7 +114,7 @@ import { debounce } from '../core/page-helpers';
                 </td>
               </tr>
             } @empty {
-              <tr app-table-state [cols]="10" [loading]="pager.loading()" [error]="pager.error()" empty="ไม่พบใบแจ้งหนี้"></tr>
+              <tr app-table-state [cols]="9" [loading]="pager.loading()" [error]="pager.error()" empty="ไม่พบใบแจ้งหนี้"></tr>
             }
           </tbody>
         </table>
@@ -151,30 +129,25 @@ export class InvoicesComponent {
 
   // ขอข้อมูลจาก server ทีละหน้า หน้าละ 10 รายการ ข้อมูลมากแค่ไหนก็ดูได้ครบ
   readonly pager: ServerPager<Invoice> = new ServerPager((page) => this.fetch(page), 10);
-  readonly hospitals = signal<Hospital[]>([]);
-  readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
-  readonly reps = signal<User[]>([]);
+  // ตอนเปิดหน้าเรียงใบที่ค้างมากที่สุดก่อน
+  readonly sort = new TableSort<InvoiceSortKey>('outstandingAmount');
+  readonly area = new RepProvinceFilter();
   readonly categories = signal<Category[]>([]);
 
   search = '';
-  hospitalId: string | null = null;
-  repId: string | null = null;
   state = '';
   category = '';
-  from = '';
 
   readonly baht = baht;
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
-  readonly stateLabel = (s: string) => PAYMENT_STATE_LABEL[s]?.text ?? s;
+  readonly stateLabel = invoiceStateLabel;
   readonly stateTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
 
   // รอพิมพ์เสร็จก่อนค่อยค้นหา
   readonly debouncedLoad = debounce(() => this.load());
 
   constructor() {
-    this.api.hospitals().subscribe((r) => this.hospitals.set(r));
-    this.api.users().subscribe((u) => this.reps.set(u.filter((x) => x.role === 'REP')));
     this.api.categories().subscribe((c) => this.categories.set(c));
     this.load();
   }
@@ -189,15 +162,13 @@ export class InvoicesComponent {
       page,
       page_size: this.pager.pageSize,
       search: this.search,
-      hospital_id: this.hospitalId,
-      rep_id: this.repId,
-      // ยังไม่ชำระครบ ไม่ใช่สถานะเดียว ส่งเป็นเงื่อนไขยอดคงค้างแทน
-      state: this.state === 'OUTSTANDING' ? '' : this.state,
-      outstanding: this.state === 'OUTSTANDING' ? 'true' : '',
+      ...this.sort.params(),
+      rep_id: this.area.repId(),
+      province: this.area.province(),
+      state: this.state,
       // เลือกทั้งหมด ให้เห็นใบที่ยกเลิกด้วย
       include_cancelled: this.state ? '' : 'true',
       category: this.category,
-      date_from: this.from,
     });
   }
 }

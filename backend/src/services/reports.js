@@ -12,9 +12,9 @@
 
 import { todayIso } from '../lib/dates.js';
 import { ilikeAny } from '../lib/query.js';
+import { round2 } from '../lib/numbers.js';
 
 const num = (v) => (v === null || v === undefined ? 0 : Number(v));
-const round2 = (v) => Math.round(num(v) * 100) / 100;
 
 class Params {
   constructor() {
@@ -107,7 +107,8 @@ function invoicesAsOfCte(asOfRef) {
            -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้ว เงินโอน และยอดหัก ณ ที่จ่าย
            (i.total_amount - COALESCE(paid.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
            (i.total_amount - COALESCE(paid.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
-           deliv.last_delivered_on,
+           -- นับว่าส่งแล้วเมื่อโรงพยาบาลได้รับเท่านั้น
+           rcv.hospital_received_on,
            COALESCE(att.n, 0) AS attachment_count,
            COALESCE(GREATEST(${asOfRef}::date - rcv.due_date, 0), 0) AS days_overdue,
            CASE
@@ -116,7 +117,7 @@ function invoicesAsOfCte(asOfRef) {
              WHEN COALESCE(paid.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'AWAITING_CLEARANCE'
              WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) > 0 THEN 'PARTIAL'
              WHEN COALESCE(paid.allocated, 0) > 0 THEN 'AWAITING_CLEARANCE'
-             WHEN deliv.last_delivered_on IS NOT NULL THEN 'SENT'
+             WHEN rcv.hospital_received_on IS NOT NULL THEN 'SENT'
              ELSE 'NOT_SENT'
            END AS payment_state
       FROM invoices i
@@ -133,16 +134,13 @@ function invoicesAsOfCte(asOfRef) {
          WHERE ip.invoice_id = i.id AND (ip.paid_on IS NULL OR ip.paid_on <= ${asOfRef}::date)
       ) oth ON TRUE
       LEFT JOIN LATERAL (
-        SELECT MAX(d.delivered_on) AS last_delivered_on FROM invoice_deliveries d
-         WHERE d.invoice_id = i.id AND d.status <> 'RETURNED' AND d.delivered_on <= ${asOfRef}::date
-      ) deliv ON TRUE
-      LEFT JOIN LATERAL (
         SELECT COUNT(*) AS n FROM attachments at WHERE at.entity_type = 'INVOICE' AND at.entity_id = i.id
       ) att ON TRUE
       -- วันครบกำหนด ณ วันที่เลือก นับจากวันที่โรงพยาบาลได้รับครั้งแรกภายในวันนั้น
       -- การส่งให้ผู้แทนไม่นับ
       LEFT JOIN LATERAL (
-        SELECT MIN(d.delivered_on)
+        SELECT MIN(d.delivered_on) AS hospital_received_on,
+               MIN(d.delivered_on)
                + COALESCE((SELECT ct.payment_term_days FROM contracts ct WHERE ct.id = i.contract_id), i.payment_term_days, 30) AS due_date
           FROM invoice_deliveries d
          WHERE d.invoice_id = i.id AND d.status IN ('DELIVERED', 'ACKNOWLEDGED') AND d.recipient_type = 'HOSPITAL'
@@ -151,6 +149,13 @@ function invoicesAsOfCte(asOfRef) {
       ) rcv ON TRUE
      WHERE (i.issue_date IS NULL OR i.issue_date <= ${asOfRef}::date)
   )`;
+}
+
+// อัตราจัดเก็บ เทียบเงินที่เข้าแล้วกับเงินที่ต้องเข้าจริง
+// หัก ณ ที่จ่าย ลูกค้านำส่งสรรพากร ไม่ได้เข้าบัญชีเรา จึงไม่นับทั้งสองฝั่ง
+function collectionRateOf(received, invoiced, wht) {
+  const expected = num(invoiced) - num(wht);
+  return expected > 0 ? round2((num(received) / expected) * 100) : 0;
 }
 
 export function createReportsService(db) {
@@ -191,11 +196,12 @@ export function createReportsService(db) {
       SELECT
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED')::int AS invoice_count,
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS invoice_amount,
-        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NOT NULL)::int AS delivered_count,
-        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NULL)::int AS undelivered_count,
-        COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.last_delivered_on IS NULL), 0) AS undelivered_amount,
-        -- รับชำระแล้ว นับเฉพาะเงินที่เข้าแล้ว เช็คที่ยังไม่เข้าไม่นับ
-        COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
+        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.hospital_received_on IS NOT NULL)::int AS delivered_count,
+        COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.hospital_received_on IS NULL)::int AS undelivered_count,
+        COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED' AND v.hospital_received_on IS NULL), 0) AS undelivered_amount,
+        -- รับชำระแล้ว นับเฉพาะเงินที่เข้าแล้ว เช็คที่ยังไม่เข้ากับหัก ณ ที่จ่ายไม่นับ
+        COALESCE(SUM(v.cleared_amount - v.wht_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
+        COALESCE(SUM(v.wht_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS wht_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0)::int AS awaiting_count,
         COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS awaiting_amount,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED' AND v.attachment_count = 0)::int AS invoices_without_file,
@@ -213,6 +219,7 @@ export function createReportsService(db) {
       undeliveredCount: num(r.undelivered_count),
       undeliveredAmount: round2(r.undelivered_amount),
       chequeAmount: round2(r.cheque_amount),
+      whtAmount: round2(r.wht_amount),
       awaitingCount: num(r.awaiting_count),
       awaitingAmount: round2(r.awaiting_amount),
       invoicesWithoutFile: num(r.invoices_without_file),
@@ -307,7 +314,8 @@ export function createReportsService(db) {
         COUNT(DISTINCT h.id)::int AS hospital_count,
         COUNT(*) FILTER (WHERE v.status <> 'CANCELLED')::int AS invoice_count,
         COALESCE(SUM(v.total_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS invoice_amount,
-        COALESCE(SUM(v.cleared_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
+        COALESCE(SUM(v.cleared_amount - v.wht_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS cheque_amount,
+        COALESCE(SUM(v.wht_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS wht_amount,
         COALESCE(SUM(v.outstanding_amount) FILTER (WHERE v.status <> 'CANCELLED'), 0) AS awaiting_amount
       FROM inv v
       JOIN hospitals h ON h.id = v.hospital_id
@@ -356,13 +364,14 @@ export function createReportsService(db) {
         invoiceCount: num(r.invoice_count),
         invoiceAmount: round2(r.invoice_amount),
         chequeAmount: round2(r.cheque_amount),
+        whtAmount: round2(r.wht_amount),
         awaitingAmount: round2(r.awaiting_amount),
         totalPeriods: num(pm.total_periods),
         invoicedPeriods: num(pm.invoiced_periods),
         dueNotInvoicedPeriods: num(pm.due_not_invoiced_periods),
         dueNotInvoicedAmount: round2(pm.due_not_invoiced_amount),
         remainingValue: round2(pm.remaining_value),
-        collectionRate: num(r.invoice_amount) > 0 ? round2((num(r.cheque_amount) / num(r.invoice_amount)) * 100) : 0,
+        collectionRate: collectionRateOf(r.cheque_amount, r.invoice_amount, r.wht_amount),
       };
     });
 
@@ -379,6 +388,7 @@ export function createReportsService(db) {
           invoiceCount: 0,
           invoiceAmount: 0,
           chequeAmount: 0,
+          whtAmount: 0,
           awaitingAmount: 0,
           totalPeriods: num(pr.total_periods),
           invoicedPeriods: num(pr.invoiced_periods),
@@ -426,7 +436,8 @@ export function createReportsService(db) {
        SELECT v.category_code, pc.name AS category_name, MIN(pc.sort_order) AS sort_order,
               COUNT(*)::int AS invoice_count,
               COALESCE(SUM(v.total_amount), 0) AS invoice_amount,
-              COALESCE(SUM(v.cleared_amount), 0) AS received_amount,
+              COALESCE(SUM(v.cleared_amount - v.wht_amount), 0) AS received_amount,
+              COALESCE(SUM(v.wht_amount), 0) AS wht_amount,
               COALESCE(SUM(v.outstanding_amount), 0) AS outstanding_amount,
               COUNT(*) FILTER (WHERE v.outstanding_amount > 0)::int AS outstanding_count
          FROM inv v
@@ -444,9 +455,10 @@ export function createReportsService(db) {
       invoiceCount: num(r.invoice_count),
       invoiceAmount: round2(r.invoice_amount),
       receivedAmount: round2(r.received_amount),
+      whtAmount: round2(r.wht_amount),
       outstandingAmount: round2(r.outstanding_amount),
       outstandingCount: num(r.outstanding_count),
-      collectionRate: num(r.invoice_amount) > 0 ? round2((num(r.received_amount) / num(r.invoice_amount)) * 100) : 0,
+      collectionRate: collectionRateOf(r.received_amount, r.invoice_amount, r.wht_amount),
     }));
   }
 
@@ -461,8 +473,7 @@ export function createReportsService(db) {
       pendingCheques(filters),
     ]);
 
-    const collectionRate =
-      invoices.invoiceAmount > 0 ? round2((invoices.chequeAmount / invoices.invoiceAmount) * 100) : 0;
+    const collectionRate = collectionRateOf(invoices.chequeAmount, invoices.invoiceAmount, invoices.whtAmount);
     const deliveryRate =
       invoices.invoiceCount > 0 ? round2((invoices.deliveredCount / invoices.invoiceCount) * 100) : 0;
 
@@ -530,7 +541,7 @@ export function createReportsService(db) {
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
       SELECT v.id, v.invoice_no, v.issue_date, v.due_date, v.total_amount, v.outstanding_amount, v.unallocated_amount,
-             v.days_overdue, v.payment_state, v.last_delivered_on,
+             v.days_overdue, v.payment_state, v.hospital_received_on,
              h.id AS hospital_id, h.name AS hospital_name,
              COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name,
              c.contract_no
@@ -553,7 +564,7 @@ export function createReportsService(db) {
       unallocatedAmount: round2(r.unallocated_amount),
       daysOverdue: num(r.days_overdue),
       paymentState: r.payment_state,
-      lastDeliveredOn: r.last_delivered_on,
+      hospitalReceivedOn: r.hospital_received_on,
       hospitalId: r.hospital_id,
       hospitalName: r.hospital_name,
       repName: r.rep_name,
@@ -573,16 +584,16 @@ export function createReportsService(db) {
       SELECT c.id AS contract_id, c.contract_no, h.name AS hospital_name,
              COALESCE(u.full_name,'ยังไม่กำหนดผู้แทน') AS rep_name,
              COUNT(v.id)::int AS invoice_count,
-             COUNT(v.last_delivered_on)::int AS delivered_count,
-             (COUNT(v.id) - COUNT(v.last_delivered_on))::int AS undelivered_count
+             COUNT(v.hospital_received_on)::int AS delivered_count,
+             (COUNT(v.id) - COUNT(v.hospital_received_on))::int AS undelivered_count
         FROM contracts c
         JOIN hospitals h ON h.id = c.hospital_id
         LEFT JOIN users u ON u.id = h.rep_id
         LEFT JOIN inv v ON v.contract_id = c.id AND v.status <> 'CANCELLED' ${dates}
        WHERE c.status <> 'CANCELLED' ${filter}
        GROUP BY 1,2,3,4
-      -- แสดงเฉพาะสัญญาที่ยังมีใบแจ้งหนี้ที่ยังไม่ได้บันทึกการส่ง
-      HAVING COUNT(v.id) - COUNT(v.last_delivered_on) > 0
+      -- แสดงเฉพาะสัญญาที่ยังมีใบแจ้งหนี้ที่ยังไม่ถึงโรงพยาบาล
+      HAVING COUNT(v.id) - COUNT(v.hospital_received_on) > 0
        ORDER BY undelivered_count DESC, invoice_count DESC`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
@@ -742,7 +753,6 @@ export function createReportsService(db) {
       receivedAmount: round2(num(r.cleared_amount) - num(r.wht_amount)),
       outstandingAmount: round2(r.outstanding_amount),
       paymentState: r.payment_state,
-      lastPaidOn: r.last_paid_on,
       note: r.note,
     }));
   }

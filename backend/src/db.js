@@ -8,7 +8,8 @@ pg.types.setTypeParser(1082, (v) => v);
 
 export function createPool(overrides = {}) {
   // ให้ฐานข้อมูลคิดวันที่ปัจจุบันเป็นเวลาประเทศไทยเสมอ ไม่ขึ้นกับการตั้งค่าของ server
-  const pool = new pg.Pool({ options: `-c timezone=${BUSINESS_TIME_ZONE}`, ...config.db, ...overrides });
+  // ปิด jit เพราะข้อมูลไม่มาก เวลาที่ใช้เตรียมคำสั่งนานกว่าเวลาค้นจริงหลายเท่า
+  const pool = new pg.Pool({ options: `-c timezone=${BUSINESS_TIME_ZONE} -c jit=off`, ...config.db, ...overrides });
   pool.on('error', (err) => {
     // eslint-disable-next-line no-console
     console.error('Unexpected PG pool error', err);

@@ -92,6 +92,12 @@ export class Filters {
     return this.eq(column, req.query.rep_id);
   }
 
+  // กรองตามจังหวัดของโรงพยาบาล ค่า NONE คือโรงพยาบาลที่ยังไม่ได้ระบุจังหวัด
+  province(value, column = 'h.province') {
+    if (value === 'NONE') return this.raw(`COALESCE(TRIM(${column}), '') = ''`);
+    return this.eq(`TRIM(${column})`, value);
+  }
+
   // ค้นหาคำเดียวในหลายคอลัมน์
   search(text, columns, extra) {
     if (text) this.where.push(searchClause(this.params, text, columns, extra));

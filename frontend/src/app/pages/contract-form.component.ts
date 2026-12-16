@@ -9,8 +9,8 @@ import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Hospital } from '../core/models';
-import { baht, thaiDate, round2 } from '../core/format';
-import { KpiComponent } from '../core/ui.components';
+import { baht, thaiDate, withVat, withoutVat } from '../core/format';
+import { ActiveSwitchComponent, KpiComponent } from '../core/ui.components';
 import { DateInputComponent } from '../core/date-input.component';
 
 type EquipmentRow = { name: string; model: string; serialNo: string; qty: number };
@@ -20,7 +20,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
 @Component({
   selector: 'app-contract-form',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, SearchSelectComponent, HospitalFormComponent, KpiComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, SearchSelectComponent, HospitalFormComponent, KpiComponent, ActiveSwitchComponent],
   template: `
     <div class="page-head">
       <div>
@@ -49,9 +49,8 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
                                  emptyLabel="— เลือกโรงพยาบาล —" emptyValue="" createLabel="เพิ่มโรงพยาบาลใหม่" (create)="openAddHospital($event)" />
             </div>
             <div class="field">
-              <label>เลขที่สัญญา / ใบสั่งซื้อ</label>
-              <input [value]="form.contractNo || nextNo() || 'กำลังโหลดเลข…'" disabled title="ระบบรันเลขให้เอง แก้ไขไม่ได้" />
-              @if (!form.contractNo) { <small class="muted">ถ้ามีคนบันทึกก่อน เลขจะขยับเป็นเลขถัดไป</small> }
+              <label>เลขที่สัญญา / ใบสั่งซื้อ *</label>
+              <input [(ngModel)]="form.contractNo" maxlength="100" placeholder="พิมพ์เลขที่สัญญาหรือใบสั่งซื้อ" />
             </div>
           </div>
 
@@ -103,12 +102,12 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
           <div class="grid grid-3">
             @if (form.pricingMode === 'FIXED') {
               <div class="field">
-                <label>ค่าเช่าต่องวด (ก่อน VAT)</label>
+                <label>ค่าเช่าต่องวด ({{ form.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }})</label>
                 <input type="number" min="0" step="0.01" [(ngModel)]="form.periodAmount" (ngModelChange)="refreshPreview()" />
               </div>
             } @else {
               <div class="field">
-                <label>ราคาต่อหน่วย (ก่อน VAT) *</label>
+                <label>ราคาต่อหน่วย ({{ form.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }}) *</label>
                 <input type="number" min="0" step="0.01" [(ngModel)]="form.unitPrice" />
               </div>
               <div class="field">
@@ -117,8 +116,8 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
               </div>
             }
             <div class="field">
-              <label>VAT (%)</label>
-              <input type="number" min="0" max="100" [(ngModel)]="form.vatRate" />
+              <label>หัก ณ ที่จ่าย (%)</label>
+              <input type="number" min="0" max="100" step="0.5" [(ngModel)]="form.whtRate" placeholder="0 = ไม่หัก" />
             </div>
             <div class="field">
               <label>สถานะ</label>
@@ -129,6 +128,8 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
               </select>
             </div>
           </div>
+
+          <app-active-switch [(on)]="form.priceIncludesVat" [label]="'รวม VAT ' + (form.vatRate || 0) + '%'" />
 
           <div class="grid" style="grid-template-columns:2fr 1fr">
             <div class="field">
@@ -180,8 +181,8 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
             <div class="kpi violet" style="margin-bottom:12px" app-kpi label="จำนวนงวดทั้งหมด" [value]="pv.count" unit="งวด">
               <div class="meta">
                 @if (form.pricingMode === 'FIXED') {
-                  มูลค่ารวม {{ baht((form.periodAmount || 0) * pv.count) }} ก่อน VAT
-                  <div>รวม VAT {{ form.vatRate || 0 }}% {{ baht(withVat(form.periodAmount) * pv.count) }} · งวดละ {{ baht(withVat(form.periodAmount)) }}</div>
+                  <div class="money-line">มูลค่ารวม <b>{{ baht(netPrice() * pv.count) }}</b> ก่อน VAT</div>
+                  <div class="money-line">รวม VAT {{ form.vatRate || 0 }}% <b>{{ baht(grossPrice() * pv.count) }}</b> · งวดละ <b>{{ baht(grossPrice()) }}</b></div>
                 } @else {
                   คิดตามปริมาณการใช้จริงแต่ละงวด
                 }
@@ -226,6 +227,8 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
     }
   `,
   styles: `
+    .money-line { font-size: 13px; font-weight: 400; color: var(--muted); line-height: 1.8; }
+    .money-line b { font-size: 14px; font-weight: 600; color: var(--ink); }
     .period-row { display: flex; justify-content: space-between; align-items: center; gap: 10px;
                   padding: 7px 0; border-bottom: 1px solid var(--line); }
     .period-date { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -268,6 +271,8 @@ export class ContractFormComponent {
     unitName: '',
     paymentTermDays: 30,
     vatRate: 7,
+    priceIncludesVat: false,
+    whtRate: 0,
     status: 'ACTIVE',
     note: '',
     categoryCode: '',
@@ -275,11 +280,20 @@ export class ContractFormComponent {
 
   readonly baht = baht;
 
-  // ยอดต่องวดรวม VAT ปัดสองตำแหน่งแบบเดียวกับตอนออกใบแจ้งหนี้
-  withVat(amount: number | null | undefined) {
-    const base = Number(amount) || 0;
-    const vat = round2((base * (Number(this.form.vatRate) || 0)) / 100);
-    return round2(base + vat);
+  // ราคาที่กรอกในช่อง ตามรูปแบบการคิดเงินที่เลือก
+  private enteredPrice() {
+    return this.form.pricingMode === 'FIXED' ? this.form.periodAmount : this.form.unitPrice;
+  }
+
+  // ราคาก่อน VAT คือค่าที่บันทึก ถ้ากรอกแบบรวม VAT จะถอดออกให้
+  netPrice() {
+    const price = this.enteredPrice();
+    return this.form.priceIncludesVat ? withoutVat(price, this.form.vatRate) : Number(price) || 0;
+  }
+
+  // ราคารวม VAT คิดแบบเดียวกับตอนออกใบแจ้งหนี้
+  grossPrice() {
+    return withVat(this.netPrice(), this.form.vatRate);
   }
   readonly thaiDate = thaiDate;
 
@@ -288,19 +302,15 @@ export class ContractFormComponent {
     this.api.categories().subscribe((rows) => this.categories.set(rows.filter((c) => c.isActive)));
   }
 
-  // เลขที่สัญญาที่จะได้ แสดงให้ดูก่อนบันทึก
-  readonly nextNo = signal('');
-
   ngOnInit() {
     const id = this.id();
-    if (!id) {
-      this.api.nextContractNumber().subscribe({ next: (r) => this.nextNo.set(r.next), error: () => {} });
-      return;
-    }
+    if (!id) return;
     // หน้าแก้ไข เติมค่าเดิมของสัญญาลงฟอร์ม
     this.api.contract(id).subscribe({
       next: (c) => {
         this.originalNo.set(c.contractNo);
+        // ราคาเก็บก่อน VAT ถ้าตอนกรอกเป็นแบบรวม VAT ให้แสดงราคารวมเหมือนเดิม
+        const shown = (price: number | null) => (c.priceIncludesVat && price !== null ? withVat(price, c.vatRate) : price);
         this.form = {
           hospitalId: c.hospitalId,
           contractNo: c.contractNo,
@@ -310,11 +320,13 @@ export class ContractFormComponent {
           endDate: c.endDate,
           billingCycle: c.billingCycle,
           pricingMode: c.pricingMode,
-          periodAmount: c.periodAmount,
-          unitPrice: c.unitPrice,
+          periodAmount: shown(c.periodAmount),
+          unitPrice: shown(c.unitPrice),
           unitName: c.unitName ?? '',
           paymentTermDays: c.paymentTermDays,
           vatRate: c.vatRate,
+          priceIncludesVat: c.priceIncludesVat,
+          whtRate: c.whtRate,
           status: c.status,
           note: c.note ?? '',
           categoryCode: c.categoryCode ?? '',
@@ -368,7 +380,7 @@ export class ContractFormComponent {
         cycle: this.form.billingCycle,
         term: this.form.paymentTermDays,
         mode: this.form.pricingMode,
-        amount: this.form.periodAmount ?? null,
+        amount: this.form.pricingMode === 'FIXED' ? this.netPrice() : null,
       })
       .subscribe({
         next: (pv) => {
@@ -425,24 +437,28 @@ export class ContractFormComponent {
   }
 
   save() {
+    if (!this.form.contractNo.trim()) {
+      this.toast.error('กรุณากรอกเลขที่สัญญา / ใบสั่งซื้อ');
+      return;
+    }
     if (this.form.startDate && this.form.endDate && this.form.endDate < this.form.startDate) {
       this.toast.error('วันสิ้นสุดสัญญาต้องไม่อยู่ก่อนวันเริ่มสัญญา');
       return;
     }
     const body: Record<string, unknown> = {
       ...this.form,
+      contractNo: this.form.contractNo.trim(),
       hospitalId: this.form.hospitalId || null,
       startDate: this.form.startDate || null,
       endDate: this.form.endDate || null,
       categoryCode: this.form.categoryCode || null,
-      periodAmount: this.form.pricingMode === 'FIXED' ? this.form.periodAmount : null,
-      unitPrice: this.form.pricingMode === 'PAY_PER_USE' ? this.form.unitPrice : null,
+      whtRate: Number(this.form.whtRate) || 0,
+      periodAmount: this.form.pricingMode === 'FIXED' && this.form.periodAmount !== null ? this.netPrice() : null,
+      unitPrice: this.form.pricingMode === 'PAY_PER_USE' && this.form.unitPrice !== null ? this.netPrice() : null,
       unitName: this.form.pricingMode === 'PAY_PER_USE' ? this.form.unitName || 'หน่วย' : null,
       equipment: this.equipment().filter((e) => e.name.trim()).map((e) => ({ ...e, name: e.name.trim() })),
       periodDueDates: Object.entries(this.billingOverrides()).map(([periodNo, dueDate]) => ({ periodNo: Number(periodNo), dueDate })),
     };
-    // เลขที่สัญญาระบบเป็นคนออก ไม่ต้องส่งไป
-    delete body['contractNo'];
     this.saving.set(true);
     const id = this.id();
     if (id) {

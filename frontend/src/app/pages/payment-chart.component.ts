@@ -1,4 +1,6 @@
 import { Component, computed, inject, signal } from '@angular/core';
+import { SortHeaderComponent } from '../core/sort-header.component';
+import { TableSort } from '../core/table-sort';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
@@ -6,7 +8,8 @@ import { AuthService } from '../core/auth.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { TimelinessHospital, TimelinessInvoice } from '../core/models';
 import { MONTH_BUCKETS, MONTH_BUCKET_ORDER, MonthBucket } from '../core/format';
-import { KpiComponent } from '../core/ui.components';
+import { ListLoader } from '../core/page-helpers';
+import { KpiComponent, LoadStateComponent, TableStateComponent } from '../core/ui.components';
 
 type Bucket = MonthBucket;
 
@@ -40,7 +43,7 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
 @Component({
   selector: 'app-payment-chart',
   standalone: true,
-  imports: [CommonModule, FormsModule, PagerComponent, KpiComponent],
+  imports: [CommonModule, FormsModule, PagerComponent, KpiComponent, LoadStateComponent, TableStateComponent, SortHeaderComponent],
   template: `
     <div class="page-head">
       <div>
@@ -85,14 +88,14 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
           <table>
             <thead>
               <tr>
-                <th class="num sortable" style="width:70px" (click)="sortBy('rank')">อันดับ{{ sortMark('rank') }}</th>
-                <th class="sortable" (click)="sortBy('name')">โรงพยาบาล{{ sortMark('name') }}</th>
-                <th class="num sortable" (click)="sortBy('rank')">เฉลี่ยเดือนที่ใช้จ่าย{{ sortMark('rank') }}</th>
-                <th class="num sortable" (click)="sortBy('paid')">ชำระครบ{{ sortMark('paid') }}</th>
+                <th class="num" style="width:80px" appSort="rank" [sort]="sort" (sorted)="rankPager.reset()">อันดับ</th>
+                <th appSort="name" [sort]="sort" (sorted)="rankPager.reset()">โรงพยาบาล</th>
+                <th class="num" appSort="rank" [sort]="sort" (sorted)="rankPager.reset()">เฉลี่ยเดือนที่ใช้จ่าย</th>
+                <th class="num" appSort="paid" [sort]="sort" (sorted)="rankPager.reset()">ชำระครบ</th>
                 @for (s of bucketOrder; track s) {
-                  <th class="num sortable" (click)="sortBy(s)"><i class="dot" [style.background]="info[s].color"></i>{{ info[s].label }}{{ sortMark(s) }}</th>
+                  <th class="num" [appSort]="s" [sort]="sort" (sorted)="rankPager.reset()"><i class="dot" [style.background]="info[s].color"></i>{{ info[s].label }}</th>
                 }
-                <th class="num sortable" (click)="sortBy('unpaid')">ยังค้าง{{ sortMark('unpaid') }}</th>
+                <th class="num" appSort="unpaid" [sort]="sort" (sorted)="rankPager.reset()">ยังค้าง</th>
               </tr>
             </thead>
             <tbody>
@@ -120,7 +123,7 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
                   </td>
                 </tr>
               } @empty {
-                <tr><td colspan="9" class="empty">ไม่พบโรงพยาบาลตามเงื่อนไข</td></tr>
+                <tr app-table-state [cols]="9" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบโรงพยาบาลตามเงื่อนไข"></tr>
               }
             </tbody>
           </table>
@@ -144,8 +147,8 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
            [label]="!search().trim() ? 'ค่าเฉลี่ยทุกโรงพยาบาล' : filteredHospitals().length === 1 ? 'ค่าเฉลี่ย' : 'ค่าเฉลี่ยของ ' + filteredHospitals().length + ' โรงพยาบาลที่ค้นหา'"
            [meta]="'จากใบที่ชำระครบ ' + (overallPaid() | number) + ' ใบ และค้างเลยกำหนด ' + (overallOverdue() | number) + ' ใบ'"></div>
       @for (s of bucketOrder; track s) {
-        <div class="kpi">
-          <div class="bar" [style.background]="info[s].color"></div>
+        <div class="kpi" style="--tint: 6%" [style.--tone]="info[s].color">
+          <div class="bar"></div>
           <div class="label">{{ info[s].label }}</div>
           <div class="value">{{ totals()[s] }} <small>งวด</small></div>
           <div class="meta">{{ share(totals()[s]) }} ของทั้งหมด</div>
@@ -155,6 +158,8 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
 
     @if (!search().trim()) {
       <div class="card"><div class="empty">พิมพ์ชื่อโรงพยาบาลในช่องค้นหา เพื่อดูกราฟการจ่ายเงิน</div></div>
+    } @else if (list.loading() || list.error()) {
+      <app-load-state [error]="list.error()" />
     } @else {
     <div class="card" style="margin-bottom:14px">
       <div class="card-head">
@@ -221,7 +226,7 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
               <svg class="donut" viewBox="0 0 120 120" role="img" [attr.aria-label]="'สัดส่วนงวดตามกลุ่มเดือน ทั้งหมด ' + selectedInvoices().length + ' งวด'">
                 <circle cx="60" cy="60" r="46" fill="none" stroke="var(--line)" stroke-width="18" />
                 @for (d of donut(); track d.bucket) {
-                  <circle cx="60" cy="60" r="46" fill="none" [attr.stroke]="info[d.bucket].color" stroke-width="18"
+                  <circle cx="60" cy="60" r="46" fill="none" [style.stroke]="info[d.bucket].color" stroke-width="18"
                           [attr.stroke-dasharray]="d.dash" [attr.stroke-dashoffset]="d.offset" transform="rotate(-90 60 60)" />
                 }
                 <text x="60" y="58" text-anchor="middle" class="donut-num">{{ selectedInvoices().length | number }}</text>
@@ -279,8 +284,6 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
     .donut-item i { width: 12px; height: 12px; border-radius: 3px; }
     .donut-item .muted { text-align: right; }
 
-    .sortable { cursor: pointer; user-select: none; white-space: nowrap; }
-    .sortable:hover { color: var(--brand); }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: middle; }
 
     .chart-tip { position: fixed; z-index: 50; pointer-events: none; background: #16202c; color: #fff;
@@ -358,14 +361,15 @@ export class PaymentChartComponent {
 
 
   // คอลัมน์ที่ใช้เรียง และทิศทาง ค่าเริ่มต้นคืออันดับจากเร็วไปช้า
-  readonly sortKey = signal<SortKey>('rank');
-  readonly sortAsc = signal(true);
+  // อันดับและชื่อเริ่มจากน้อยไปมาก ตัวเลขอื่นเริ่มจากมากไปน้อย
+  readonly sort = new TableSort<SortKey>('rank', ['rank', 'name']);
 
   readonly rankRows = computed(() => {
     const keyword = this.rankSearch().trim().toLowerCase();
     const rows = keyword ? this.rankAll().filter((r) => r.hospitalName.toLowerCase().includes(keyword)) : this.rankAll();
-    const key = this.sortKey();
-    const dir = this.sortAsc() ? 1 : -1;
+    const { sort, dir: direction } = this.sort.params();
+    const key = sort ?? 'rank';
+    const dir = direction === 'asc' ? 1 : -1;
     const value = (r: (typeof rows)[number]): number | string => {
       if (key === 'rank') return r.rank;
       if (key === 'name') return r.hospitalName;
@@ -381,22 +385,8 @@ export class PaymentChartComponent {
       return diff * dir || a.rank - b.rank;
     });
   });
-  readonly rankPager = new Pager(this.rankRows, 10);
-
-  // กดหัวคอลัมน์เดิมสลับทิศทาง กดคอลัมน์ใหม่เริ่มจากค่าที่น่าดูก่อน
-  // อันดับและชื่อเริ่มจากน้อยไปมาก ตัวเลขอื่นเริ่มจากมากไปน้อย
-  sortBy(key: SortKey) {
-    if (this.sortKey() === key) this.sortAsc.set(!this.sortAsc());
-    else {
-      this.sortKey.set(key);
-      this.sortAsc.set(key === 'rank' || key === 'name');
-    }
-    this.rankPager.reset();
-  }
-
-  sortMark(key: SortKey) {
-    return this.sortKey() === key ? (this.sortAsc() ? ' ↑' : ' ↓') : '';
-  }
+  readonly list = new ListLoader();
+  readonly rankPager = new Pager(this.rankRows, 10, () => this.list);
 
   // รายชื่อโรงพยาบาลที่ชื่อตรงกับคำค้นหา ถ้าไม่ได้พิมพ์อะไรจะแสดงทั้งหมด
   readonly filteredHospitals = computed(() => {
@@ -497,7 +487,7 @@ export class PaymentChartComponent {
   load() {
     this.hospitalPager.reset();
     // ใช้ข้อมูลทั้งหมดจนถึงวันนี้ ระบบหลังบ้านใช้วันนี้เองเมื่อไม่ได้ส่งวันที่ไป
-    this.api.paymentTimeliness().subscribe((r) => {
+    this.list.run(this.api.paymentTimeliness(), (r) => {
       this.hospitals.set(r.hospitals);
       this.invoices.set(r.invoices);
     });

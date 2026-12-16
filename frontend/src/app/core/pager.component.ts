@@ -1,4 +1,4 @@
-import { Component, ElementRef, Signal, computed, inject, input, signal } from '@angular/core';
+import { Component, ElementRef, Signal, afterRenderEffect, computed, inject, input, signal } from '@angular/core';
 import { Observable } from 'rxjs';
 import { ListLoader } from './page-helpers';
 
@@ -9,17 +9,26 @@ export interface PagerLike {
   readonly currentPage: Signal<number>;
   readonly firstIndex: Signal<number>;
   readonly lastIndex: Signal<number>;
+  readonly loading?: () => boolean;
   goTo(page: number): void;
 }
 
+// สถานะการโหลดที่ตารางต้องรู้ ใช้กับ ListLoader ได้เลย
+interface LoadStatus {
+  readonly loading: Signal<boolean>;
+  readonly error: Signal<string>;
+}
+
 // ตัวช่วยแบ่งรายการเป็นหน้า หน้าละกี่รายการก็ได้
-// ถ้าข้อมูลลดลงจนหน้าที่เลือกไม่มีแล้ว จะเลื่อนไปหน้าสุดท้ายให้เอง
+// ส่ง status มาด้วย ตารางจะซ่อนข้อมูลเก่าและขึ้นว่ากำลังโหลดระหว่างรอ
 export class Pager<T> implements PagerLike {
   readonly page = signal(1);
   readonly total = computed(() => this.source().length);
   readonly totalPages = computed(() => Math.max(1, Math.ceil(this.total() / this.pageSize)));
   readonly currentPage = computed(() => Math.min(this.page(), this.totalPages()));
+  readonly loading = () => this.status?.().loading() ?? false;
   readonly rows = computed(() => {
+    if (this.loading() || this.status?.().error()) return [];
     const start = (this.currentPage() - 1) * this.pageSize;
     return this.source().slice(start, start + this.pageSize);
   });
@@ -28,7 +37,7 @@ export class Pager<T> implements PagerLike {
   // ทุกแถวไม่แบ่งหน้า ใช้ตอนสั่งพิมพ์
   readonly allRows = computed(() => this.source());
 
-  constructor(private source: Signal<T[]>, readonly pageSize = 10) {}
+  constructor(private source: Signal<T[]>, readonly pageSize = 10, private status?: () => LoadStatus) {}
 
   goTo(page: number) {
     this.page.set(Math.min(Math.max(1, page), this.totalPages()));
@@ -44,7 +53,9 @@ export class Pager<T> implements PagerLike {
 export class ServerPager<T> implements PagerLike {
   readonly page = signal(1);
   readonly total = signal(0);
-  readonly rows = signal<T[]>([]);
+  private readonly loadedRows = signal<T[]>([]);
+  // ระหว่างโหลดไม่แสดงข้อมูลเก่า ตารางจะขึ้นว่ากำลังโหลดแทน
+  readonly rows = computed(() => (this.loading() || this.error() ? [] : this.loadedRows()));
   readonly totalPages = computed(() => Math.max(1, Math.ceil(this.total() / this.pageSize)));
   readonly currentPage = computed(() => this.page());
   readonly firstIndex = computed(() => (this.total() ? (this.page() - 1) * this.pageSize + 1 : 0));
@@ -61,7 +72,7 @@ export class ServerPager<T> implements PagerLike {
 
   private load(page: number) {
     this.loader.run(this.fetch(page), (res) => {
-      this.rows.set(res.rows);
+      this.loadedRows.set(res.rows);
       this.total.set(res.total);
     });
   }
@@ -123,6 +134,19 @@ export class ServerPager<T> implements PagerLike {
 export class PagerComponent {
   readonly pager = input.required<PagerLike>();
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  constructor() {
+    // จำความสูงของแถวไว้หลังโหลดเสร็จ ใช้เป็นความสูงของช่องกำลังโหลดรอบถัดไป
+    afterRenderEffect(() => {
+      const pager = this.pager();
+      pager.currentPage();
+      pager.total();
+      if (pager.loading?.()) return;
+      const card = this.host.nativeElement.closest<HTMLElement>('.card');
+      const body = card?.querySelector('tbody');
+      if (card && body) card.style.setProperty('--rows-height', `${body.offsetHeight}px`);
+    });
+  }
 
   // ถ้าไม่เกิน 3 หน้า แสดงเลขครบทุกหน้า ถ้าเกินแสดงสามหน้าแรก ช่องกรอกเลขหน้า และสามหน้าสุดท้าย
   // ใช้ศูนย์แทนตำแหน่งของช่องกรอกเลขหน้า

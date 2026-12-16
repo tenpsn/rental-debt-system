@@ -1,33 +1,26 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { cancelSchema, dateStr, isoDate as isoDateRe, parse } from '../lib/validate.js';
-import { todayIso } from '../lib/dates.js';
+import { cancelSchema, dateStr, parse } from '../lib/validate.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
 import { Filters, ilikeAny, paginate } from '../lib/query.js';
 import { throwMissingOr } from '../lib/checks.js';
-import { docPrefix, nextDocNo } from '../lib/doc-no.js';
+import { round2, round4 } from '../lib/numbers.js';
 
-const round2 = (v) => Math.round(Number(v) * 100) / 100;
-const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
-
-// ตัวย่อหน้าเลขที่ของแต่ละแบบ ใบเสร็จธรรมดาคือ RE ใบกำกับภาษีคือ TX
-const TYPE_CODE = { RECEIPT: 'RE', TAX_INVOICE: 'TX' };
+// ผู้ใช้พิมพ์เลขที่ใบเสร็จเอง ห้ามซ้ำกับใบอื่นรวมถึงใบที่ยกเลิก
+const receiptNoSchema = z.string({ error: 'กรุณากรอกเลขที่ใบเสร็จ' }).trim()
+  .min(1, 'กรุณากรอกเลขที่ใบเสร็จ').max(60, 'เลขที่ใบเสร็จยาวเกินไป');
 
 const createSchema = z.object({
+  receiptNo: receiptNoSchema,
   hospitalId: z.string().uuid(),
   receiptType: z.enum(['RECEIPT', 'TAX_INVOICE']),
   issueDate: dateStr,
   invoiceIds: z.array(z.string().uuid()).min(1, 'กรุณาเลือกใบแจ้งหนี้อย่างน้อย 1 ใบ').max(200),
   note: z.string().max(1000).optional().nullable(),
 });
-
-// เลขที่ใบเสร็จถัดไป เช่น GD-RE69-12/001 รันใหม่ทุกเดือน แยกชุดตามแบบ
-// lock เป็นเท็จใช้แสดงในหน้าจอก่อนบันทึก ไม่ล็อกเลข
-const nextReceiptNo = (client, type, issueDate, lock = true) =>
-  nextDocNo(client, 'receipts', 'receipt_no', docPrefix(TYPE_CODE[type], issueDate), lock);
 
 const mapReceipt = (r) => ({
   id: r.id,
@@ -60,6 +53,16 @@ const RECEIPT_SELECT = `
     LEFT JOIN users cu ON cu.id = r.created_by
     LEFT JOIN users xu ON xu.id = r.cancelled_by`;
 
+// คอลัมน์ที่กดเรียงได้ ถ้าไม่ได้เลือกหรือไม่รู้จัก ให้เรียงใบล่าสุดก่อน
+const SORT_COLUMNS = { issueDate: 'r.issue_date', totalAmount: 'r.total_amount' };
+
+function receiptOrder(sort, dir) {
+  const column = Object.hasOwn(SORT_COLUMNS, sort ?? '') ? SORT_COLUMNS[sort] : 'r.issue_date';
+  const direction = dir === 'asc' ? 'ASC' : 'DESC';
+  if (column === 'r.issue_date') return `${column} ${direction}, r.receipt_no ${direction}`;
+  return `${column} ${direction}, r.issue_date DESC, r.receipt_no DESC`;
+}
+
 export default function receiptRoutes(db) {
   const router = Router();
 
@@ -69,8 +72,9 @@ export default function receiptRoutes(db) {
     asyncHandler(async (req, res) => {
       const q = req.query;
       const { params, where } = new Filters(['TRUE'])
-        .eq('h.rep_id', req.user.role === 'REP' ? req.user.id : null)
+        .rep(req)
         .eq('r.hospital_id', q.hospital_id)
+        .province(q.province)
         .eq('r.receipt_type::text', q.type)
         .eq('r.status', q.status)
         .dateRange('r.issue_date', q)
@@ -82,22 +86,12 @@ export default function receiptRoutes(db) {
         ]);
       const whereSql = where.join(' AND ');
       res.json(await paginate(db, {
-        selectSql: `${RECEIPT_SELECT} WHERE ${whereSql} ORDER BY r.issue_date DESC, r.receipt_no DESC`,
+        selectSql: `${RECEIPT_SELECT} WHERE ${whereSql} ORDER BY ${receiptOrder(q.sort, q.dir)}`,
         countSql: `SELECT count(*)::int AS n FROM receipts r JOIN hospitals h ON h.id = r.hospital_id WHERE ${whereSql}`,
         params,
         query: req.query,
         mapRow: mapReceipt,
       }));
-    }),
-  );
-
-  /** เลขที่ใบเสร็จถัดไปตามแบบและวันที่ แสดงให้ดูก่อนบันทึก */
-  router.get(
-    '/next-number',
-    asyncHandler(async (req, res) => {
-      const { type } = parse(z.object({ type: z.enum(['RECEIPT', 'TAX_INVOICE']) }), req.query);
-      const date = isoDateRe.test(String(req.query.date || '')) ? String(req.query.date) : todayIso();
-      res.json({ next: await nextReceiptNo(db, type, date, false) });
     }),
   );
 
@@ -109,7 +103,7 @@ export default function receiptRoutes(db) {
       if (!req.query.hospital_id) return res.json([]);
       const { rows } = await db.query(
         `SELECT v.id, v.invoice_no, v.issue_date, v.description, v.period_label, v.period_no,
-                v.amount, v.vat_amount, v.total_amount, v.last_paid_on
+                v.amount, v.vat_amount, v.total_amount
            FROM v_invoice_receivable v
           WHERE v.hospital_id = $1 AND v.payment_state = 'PAID'
             AND NOT EXISTS (SELECT 1 FROM receipt_items ri WHERE ri.invoice_id = v.id AND ri.is_active)
@@ -126,7 +120,6 @@ export default function receiptRoutes(db) {
           amount: v.amount,
           vatAmount: v.vat_amount,
           totalAmount: v.total_amount,
-          lastPaidOn: v.last_paid_on,
         })),
       );
     }),
@@ -218,13 +211,15 @@ export default function receiptRoutes(db) {
         const amount = round4(invoices.reduce((s, i) => s + Number(i.amount), 0));
         const vat = round4(invoices.reduce((s, i) => s + Number(i.vat_amount), 0));
         const total = round2(invoices.reduce((s, i) => s + Number(i.total_amount), 0));
-        const receiptNo = await nextReceiptNo(client, b.receiptType, b.issueDate);
 
         const ins = await client.query(
           `INSERT INTO receipts (receipt_no, receipt_type, hospital_id, issue_date, amount, vat_amount, total_amount, note, created_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, receipt_no`,
-          [receiptNo, b.receiptType, b.hospitalId, b.issueDate, amount, vat, total, b.note ?? null, req.user.id],
-        );
+          [b.receiptNo, b.receiptType, b.hospitalId, b.issueDate, amount, vat, total, b.note ?? null, req.user.id],
+        ).catch((err) => {
+          if (err?.code === '23505') throw ApiError.conflict(`เลขที่ใบเสร็จ ${b.receiptNo} มีอยู่แล้ว`);
+          throw err;
+        });
         const receipt = ins.rows[0];
         for (const inv of invoices) {
           await client.query(

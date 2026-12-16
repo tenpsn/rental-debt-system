@@ -30,6 +30,11 @@ export const dateStr = z
 const MAX_MONEY = 999_999_999_999.99;
 const twoDecimals = (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
 const moneyBase = z.number().max(MAX_MONEY, 'จำนวนเงินมากเกินไป').refine(twoDecimals, 'จำนวนเงินมีทศนิยมได้ไม่เกิน 2 ตำแหน่ง');
+// ราคาก่อน VAT ที่ถอดมาจากราคารวม VAT มีทศนิยมได้ถึง 4 ตำแหน่ง
+const fourDecimals = (value) => Math.abs(value * 10000 - Math.round(value * 10000)) < 1e-4;
+export const nonNegativePrice = z.number().max(MAX_MONEY, 'จำนวนเงินมากเกินไป')
+  .refine(fourDecimals, 'ราคามีทศนิยมได้ไม่เกิน 4 ตำแหน่ง')
+  .refine((v) => v >= 0, 'จำนวนเงินต้องไม่ติดลบ');
 export const positiveMoney = moneyBase.refine((v) => v > 0, 'จำนวนเงินต้องมากกว่า 0');
 export const nonNegativeMoney = moneyBase.refine((v) => v >= 0, 'จำนวนเงินต้องไม่ติดลบ');
 

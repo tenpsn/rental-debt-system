@@ -3,7 +3,6 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
-import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
@@ -14,11 +13,16 @@ import { RECEIPT_TYPE_LABEL, baht, baht4, thaiDateShort, todayIso, round2 } from
 import { DateInputComponent } from '../core/date-input.component';
 import { ModalDirective } from '../core/modal.directive';
 import { debounce } from '../core/page-helpers';
+import { AreaFilterComponent, HospitalPickerComponent, RepProvinceFilter } from '../core/rep-province-filter';
+import { SortHeaderComponent } from '../core/sort-header.component';
+import { TableSort } from '../core/table-sort';
+
+type ReceiptSortKey = 'issueDate' | 'totalAmount';
 
 @Component({
   selector: 'app-receipts',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, ModalDirective, SearchSelectComponent, TableStateComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, PagerComponent, ModalDirective, AreaFilterComponent, HospitalPickerComponent, TableStateComponent, SortHeaderComponent],
   template: `
     <div class="page-head">
       <div>
@@ -34,15 +38,12 @@ import { debounce } from '../core/page-helpers';
 
     <div class="card" style="margin-bottom:14px">
       <div class="card-body">
-        <div class="filters filters-grid">
+        <div class="filters filters-grid" [style.--filter-cols]="auth.isRep() ? 4 : 6">
           <div class="field">
             <label>ค้นหา</label>
-            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="เลขที่ใบเสร็จ / ใบแจ้งหนี้ / PO / ลูกค้า" />
+            <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="โรงพยาบาล / เลขที่ใบเสร็จ / IV / PO" />
           </div>
-          <div class="field">
-            <label>โรงพยาบาล</label>
-            <app-search-select [(ngModel)]="hospitalId" (ngModelChange)="load()" [options]="hospitalOptions()" emptyLabel="ทั้งหมด" />
-          </div>
+          <app-area-filter [area]="area" (changed)="load()" />
           <div class="field">
             <label>แบบ</label>
             <select [(ngModel)]="type" (ngModelChange)="load()">
@@ -74,9 +75,9 @@ import { debounce } from '../core/page-helpers';
             <tr>
               <th>เลขที่ / โรงพยาบาล</th>
               <th>แบบ</th>
-              <th>วันที่ออก</th>
+              <th appSort="issueDate" [sort]="sort" (sorted)="load()">วันที่ออก</th>
               <th>ใบแจ้งหนี้</th>
-              <th class="num">ยอดรวม</th>
+              <th class="num" appSort="totalAmount" [sort]="sort" (sorted)="load()">ยอดรวม</th>
               <th>สถานะ</th>
               <th></th>
             </tr>
@@ -120,23 +121,26 @@ import { debounce } from '../core/page-helpers';
         <div class="modal" (click)="$event.stopPropagation()" style="max-width:760px">
           <div class="modal-head"><h2>ออกใบเสร็จ</h2></div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
-            <div class="field">
-              <label>โรงพยาบาล</label>
-              <app-search-select [(ngModel)]="form.hospitalId" (ngModelChange)="loadEligible()" [options]="hospitalOptions()" emptyLabel="เลือกโรงพยาบาล" />
-            </div>
+            <app-hospital-picker [hospitals]="hospitals()" [(hospitalId)]="form.hospitalId" (hospitalIdChange)="loadEligible()" />
             <div class="grid grid-2">
               <div class="field">
                 <label>แบบเอกสาร</label>
-                <select [(ngModel)]="form.receiptType" (ngModelChange)="loadNextNo()">
+                <select [(ngModel)]="form.receiptType">
                   <option value="TAX_INVOICE">ใบกำกับภาษี/ใบเสร็จรับเงิน</option>
                   <option value="RECEIPT">ใบเสร็จรับเงิน (ไม่มีใบกำกับภาษี)</option>
                 </select>
               </div>
-              <div class="field"><label>วันที่ออก</label><app-date-input [(ngModel)]="form.issueDate" (ngModelChange)="loadNextNo()" /></div>
+              <div class="field"><label>วันที่ออก</label><app-date-input [(ngModel)]="form.issueDate" /></div>
             </div>
-            <div class="field">
-              <label>เลขที่</label>
-              <input [value]="nextNo() || 'กำลังโหลดเลข…'" disabled title="ระบบรันเลขให้เอง ถ้ามีคนบันทึกก่อน เลขจะขยับเป็นเลขถัดไป" />
+            <div class="grid grid-2">
+              <div class="field">
+                <label>เลขที่ *</label>
+                <input [(ngModel)]="form.receiptNo" maxlength="60" placeholder="พิมพ์เลขที่ใบเสร็จ" />
+              </div>
+              <div class="field">
+                <label>จำนวนเงิน</label>
+                <input class="auto-amount" readonly aria-label="จำนวนเงินรวมจากใบแจ้งหนี้ที่ติ๊ก" [value]="baht(pickedSum().total)" />
+              </div>
             </div>
 
             <div class="field">
@@ -158,7 +162,7 @@ import { debounce } from '../core/page-helpers';
                     @if (!form.hospitalId) {
                       <tr><td colspan="5" class="empty small">เลือกโรงพยาบาลก่อน</td></tr>
                     } @else if (eligibleLoading()) {
-                      <tr><td colspan="5" class="empty small">กำลังโหลด…</td></tr>
+                      <tr app-table-state [cols]="5" [loading]="true" small></tr>
                     } @else {
                       @for (e of eligible(); track e.id) {
                         <tr class="clickable" (click)="toggle(e.id)">
@@ -180,7 +184,7 @@ import { debounce } from '../core/page-helpers';
             @if (picked().size) {
               <div class="row between small" style="background:var(--bg);padding:10px 12px;border-radius:8px">
                 <span>เลือก {{ picked().size }} ใบ</span>
-                <span>ก่อน VAT {{ baht4(pickedSum().amount) }} · VAT {{ baht4(pickedSum().vat) }} · <b>รวม {{ baht(pickedSum().total) }}</b></span>
+                <span>ก่อน VAT {{ baht4(pickedSum().amount) }} · VAT {{ baht4(pickedSum().vat) }}</span>
               </div>
             }
             <div class="field"><label>หมายเหตุ</label><textarea rows="2" [(ngModel)]="form.note"></textarea></div>
@@ -204,10 +208,11 @@ export class ReceiptsComponent {
 
   readonly pager: ServerPager<Receipt> = new ServerPager((page) => this.fetch(page), 10);
   readonly hospitals = signal<Hospital[]>([]);
-  readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
+  // ตอนเปิดหน้าเรียงใบล่าสุดก่อน
+  readonly sort = new TableSort<ReceiptSortKey>('issueDate');
+  readonly area = new RepProvinceFilter();
 
   search = '';
-  hospitalId: string | null = null;
   type = '';
   status = '';
   from = '';
@@ -249,7 +254,7 @@ export class ReceiptsComponent {
   }
 
   private blankForm() {
-    return { hospitalId: null as string | null, receiptType: 'TAX_INVOICE' as ReceiptType, issueDate: todayIso() as string | null, note: '' };
+    return { receiptNo: '', hospitalId: null as string | null, receiptType: 'TAX_INVOICE' as ReceiptType, issueDate: todayIso() as string | null, note: '' };
   }
 
   load() {
@@ -261,7 +266,9 @@ export class ReceiptsComponent {
       page,
       page_size: this.pager.pageSize,
       search: this.search,
-      hospital_id: this.hospitalId,
+      ...this.sort.params(),
+      rep_id: this.area.repId(),
+      province: this.area.province(),
       type: this.type,
       status: this.status,
       date_from: this.from,
@@ -274,22 +281,7 @@ export class ReceiptsComponent {
     this.eligible.set([]);
     this.picked.set(new Set());
     this.createOpen.set(true);
-    this.loadNextNo();
     if (hospitalId) this.loadEligible(invoiceId);
-  }
-
-  // เลขที่ใบเสร็จที่จะได้ เปลี่ยนตามแบบเอกสารและเดือนของวันที่
-  readonly nextNo = signal('');
-  loadNextNo() {
-    const type = this.form.receiptType;
-    const date = this.form.issueDate;
-    this.nextNo.set('');
-    this.api.nextReceiptNumber(type, date).subscribe({
-      next: (r) => {
-        if (type === this.form.receiptType && date === this.form.issueDate) this.nextNo.set(r.next);
-      },
-      error: () => {},
-    });
   }
 
   // โหลดใบแจ้งหนี้ที่ออกใบเสร็จได้ของโรงพยาบาลที่เลือก
@@ -321,10 +313,12 @@ export class ReceiptsComponent {
 
   save() {
     if (!this.form.hospitalId) return this.toast.error('กรุณาเลือกโรงพยาบาล');
+    if (!this.form.receiptNo.trim()) return this.toast.error('กรุณากรอกเลขที่ใบเสร็จ');
     if (!this.form.issueDate) return this.toast.error('กรุณาระบุวันที่ออก');
     if (!this.picked().size) return this.toast.error('กรุณาเลือกใบแจ้งหนี้อย่างน้อย 1 ใบ');
     if (this.busy()) return;
     const body = {
+      receiptNo: this.form.receiptNo.trim(),
       hospitalId: this.form.hospitalId,
       receiptType: this.form.receiptType,
       issueDate: this.form.issueDate,

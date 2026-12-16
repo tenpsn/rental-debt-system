@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { listAttachments, mapAllocation } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
 import { cancelSchema, dateStr, parse, positiveMoney } from '../lib/validate.js';
 import { Filters } from '../lib/query.js';
@@ -7,8 +8,7 @@ import { assertNoActiveReceipt } from '../lib/checks.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
-
-const round2 = (v) => Math.round(Number(v) * 100) / 100;
+import { round2 } from '../lib/numbers.js';
 
 // รับชำระแบบโอนหรือเงินสด 1 ครั้ง ตัดชำระได้หลายใบแจ้งหนี้
 const createSchema = z.object({
@@ -55,6 +55,7 @@ export default function paymentRoutes(db) {
       const { params, where } = new Filters([`(p.status = 'CANCELLED' OR al.invoice_count > 0)`])
         .rep(req)
         .eq('p.hospital_id', q.hospital_id)
+        .province(q.province)
         .eq('p.method::text', q.method)
         .eq('p.status', ['ACTIVE', 'CANCELLED'].includes(q.status) ? q.status : null)
         .dateRange('p.paid_on', q);
@@ -120,37 +121,16 @@ export default function paymentRoutes(db) {
         );
       const [allocations, attachments] = await Promise.all([
         allocationQuery,
-        db.query(
-          `SELECT a.id, a.file_name, a.mime_type, a.size_bytes, a.created_at, u.full_name AS uploaded_by_name
-             FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
-            WHERE a.entity_type = 'PAYMENT' AND a.entity_id = $1 ORDER BY a.created_at`,
-          [req.params.id],
-        ),
+        listAttachments(db, 'PAYMENT', req.params.id),
       ]);
 
       res.json({
         ...mapPayment(payment),
         invoiceCount: allocations.rowCount,
         allocatedAmount: round2(allocations.rows.reduce((sum, a) => sum + Number(a.amount), 0)),
-        slipCount: attachments.rowCount,
-        allocations: allocations.rows.map((a) => ({
-          id: a.id,
-          invoiceId: a.invoice_id,
-          invoiceNo: a.invoice_no,
-          invoiceTotal: a.total_amount,
-          issueDate: a.issue_date,
-          dueDate: a.due_date,
-          paymentState: a.payment_state,
-          amount: a.amount,
-        })),
-        attachments: attachments.rows.map((a) => ({
-          id: a.id,
-          fileName: a.file_name,
-          mimeType: a.mime_type,
-          sizeBytes: Number(a.size_bytes),
-          uploadedByName: a.uploaded_by_name,
-          createdAt: a.created_at,
-        })),
+        slipCount: attachments.length,
+        allocations: allocations.rows.map(mapAllocation),
+        attachments,
       });
     }),
   );

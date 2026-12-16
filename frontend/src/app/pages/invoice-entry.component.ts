@@ -4,12 +4,12 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
-import { invoicePrefix } from '../core/invoice-number';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { Category, Contract, Hospital, Period, User } from '../core/models';
-import { baht, todayIso, round2 } from '../core/format';
+import { baht, todayIso, round2, withVat } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
+import { ActiveSwitchComponent } from '../core/ui.components';
 
 // หนึ่งแถวในตารางกรอก เหมือนหนึ่งแถวในฟอร์ม INV ของ Access
 interface EntryRow {
@@ -22,8 +22,10 @@ interface EntryRow {
   // งวดของสัญญาที่ใบนี้เรียกเก็บ ว่างได้ถ้าไม่ผูกงวด
   periodId: string | null;
   periodLabel: string;
-  totalAmount: number | null;
-  // อัตรา VAT หัก ณ ที่จ่าย และเครดิตเทอม ตั้งแยกได้ทีละใบ
+  // ยอดที่กรอก เป็นยอดรวม VAT หรือก่อน VAT ตามสวิตช์ของใบนั้น
+  enteredAmount: number | null;
+  includesVat: boolean;
+  // อัตรา VAT ใช้ตามสัญญา ถ้าไม่มีสัญญาใช้ 7 ส่วนหัก ณ ที่จ่ายและเครดิตเทอมตั้งได้ทีละใบ
   vatRate: number;
   whtRate: number;
   paymentTermDays: number;
@@ -36,13 +38,13 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
 @Component({
   selector: 'app-invoice-entry',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ActiveSwitchComponent],
   template: `
     <div class="page-head">
       <div>
         <a routerLink="/invoices" class="small">← กลับไปรายการใบแจ้งหนี้</a>
         <h1>บันทึกใบแจ้งหนี้</h1>
-        <p>กรอกได้หลายใบต่อกัน เว้นเลขที่ว่างไว้ ระบบจะออกเลขให้เอง · กรอกยอดรวม VAT แล้วระบบแยกยอดก่อน VAT ให้</p>
+        <p>กรอกได้หลายใบต่อกัน พิมพ์เลขที่ IV เอง ห้ามซ้ำกับใบอื่น · เปิดสวิตช์ถ้ายอดที่กรอกรวม VAT แล้ว ปิดถ้ายังไม่รวม</p>
       </div>
       <div class="row wrap">
         <button class="btn" (click)="addRow()">+ เพิ่มใบแจ้งหนี้</button>
@@ -69,11 +71,11 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
           <div class="entry-grid">
             <div class="field">
               <label>วันที่</label>
-              <app-date-input [(ngModel)]="r.issueDate" (ngModelChange)="refreshNumbers()" />
+              <app-date-input [(ngModel)]="r.issueDate" />
             </div>
             <div class="field">
-              <label>เลขที่ IV</label>
-              <input [value]="previewNo(r)" disabled title="ระบบรันเลขให้เอง ถ้ามีคนบันทึกก่อน เลขจะขยับเป็นเลขถัดไป" />
+              <label>เลขที่ IV *</label>
+              <input [(ngModel)]="r.invoiceNo" maxlength="60" placeholder="พิมพ์เลขที่ใบแจ้งหนี้" />
             </div>
             <div class="field span-2">
               <label>ชื่อลูกค้า</label>
@@ -130,13 +132,15 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
             </div>
 
             <div class="field">
-              <label>Total with VAT</label>
-              <input type="number" min="0" step="0.01" class="num" [(ngModel)]="r.totalAmount" />
-              <div class="hint">ก่อน VAT {{ split(r).amount | number: '1.2-4' }} · VAT {{ split(r).vat | number: '1.2-4' }}</div>
+              <label>ยอดเงิน ({{ r.includesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }})</label>
+              <input type="number" min="0" step="0.01" class="num" [(ngModel)]="r.enteredAmount" />
+              <div class="hint">
+                ก่อน VAT {{ split(r).amount | number: '1.2-4' }} · VAT {{ split(r).vat | number: '1.2-4' }} · รวม {{ split(r).total | number: '1.2-2' }}
+              </div>
             </div>
-            <div class="field">
-              <label>VAT (%)</label>
-              <input type="number" min="0" max="100" step="0.01" [(ngModel)]="r.vatRate" />
+            <div class="field vat-switch">
+              <label aria-hidden="true">&nbsp;</label>
+              <app-active-switch [(on)]="r.includesVat" [label]="'รวม VAT ' + (r.vatRate || 0) + '%'" />
             </div>
             <div class="field">
               <label>หัก ณ ที่จ่าย (%)</label>
@@ -230,29 +234,6 @@ export class InvoiceEntryComponent {
     this.api.contracts({ status: 'ACTIVE' }).subscribe((list) => this.contracts.set(list));
     this.api.categories().subscribe((list) => this.categories.set(list));
     this.api.users().subscribe((list) => this.users.set(list));
-    this.refreshNumbers();
-  }
-
-  // เลขล่าสุดที่ใช้ไปแล้วของแต่ละเดือน ใช้คำนวณเลขที่แต่ละใบจะได้
-  readonly lastSeq = signal<Record<string, number>>({});
-
-  refreshNumbers() {
-    const dates = [...new Set(this.rows.map((r) => r.issueDate || todayIso()))];
-    this.api.nextInvoiceNumbers(dates).subscribe({
-      next: (list) => this.lastSeq.set(Object.fromEntries(list.map((n) => [n.prefix, n.lastSeq]))),
-      error: () => {},
-    });
-  }
-
-  // เลขที่ใบนี้จะได้ นับต่อจากใบก่อนหน้าในหน้านี้ที่อยู่เดือนเดียวกัน ใบที่ไม่มีวันที่ใช้เดือนนี้
-  previewNo(r: EntryRow): string {
-    const prefix = invoicePrefix(r.issueDate || todayIso());
-    const last = this.lastSeq()[prefix];
-    if (last === undefined) return 'กำลังโหลดเลข…';
-    const before = this.rows
-      .slice(0, this.rows.indexOf(r))
-      .filter((x) => invoicePrefix(x.issueDate || todayIso()) === prefix).length;
-    return `${prefix}${String(last + before + 1).padStart(3, '0')}`;
   }
 
   private blankRow(from?: EntryRow): EntryRow {
@@ -265,9 +246,10 @@ export class InvoiceEntryComponent {
       contractId: null,
       periodId: null,
       periodLabel: '',
-      totalAmount: null,
-      vatRate: from && !from.contractId ? from.vatRate : 7,
-      whtRate: from?.whtRate ?? 0,
+      enteredAmount: null,
+      includesVat: from && !from.contractId ? from.includesVat : false,
+      vatRate: 7,
+      whtRate: from && !from.contractId ? from.whtRate : 0,
       paymentTermDays: from && !from.contractId ? from.paymentTermDays : 30,
       sellerId: null,
       note: '',
@@ -286,7 +268,11 @@ export class InvoiceEntryComponent {
   // เลือกลูกค้าแล้ว ใส่ผู้ขายเป็นผู้แทนที่ดูแลลูกค้ารายนั้นให้ก่อน
   onCustomerChange(r: EntryRow) {
     const h = this.hospitalByName.get(r.customerName.trim());
-    if (r.contractId && !this.contractsOf(r).some((c) => c.id === r.contractId)) r.contractId = null;
+    if (r.contractId && !this.contractsOf(r).some((c) => c.id === r.contractId)) {
+      r.contractId = null;
+      r.vatRate = 7;
+      r.whtRate = 0;
+    }
     if (h && !r.sellerId && h.repId) r.sellerId = h.repId;
   }
 
@@ -294,8 +280,9 @@ export class InvoiceEntryComponent {
   onContractChange(r: EntryRow) {
     r.periodId = null;
     const c = this.contracts().find((x) => x.id === r.contractId);
+    r.vatRate = c ? Number(c.vatRate) : 7;
+    r.whtRate = c ? Number(c.whtRate) : 0;
     if (!c) return;
-    r.vatRate = Number(c.vatRate);
     r.paymentTermDays = Number(c.paymentTermDays);
     if (c.categoryCode && !r.categoryCode) r.categoryCode = c.categoryCode;
     const pick = () => {
@@ -303,8 +290,8 @@ export class InvoiceEntryComponent {
       if (first && r.contractId === c.id) {
         r.periodId = first.id;
         this.onPeriodChange(r);
-      } else if (r.totalAmount === null && c.periodAmount) {
-        r.totalAmount = round2(c.periodAmount * (1 + Number(c.vatRate) / 100));
+      } else if (r.enteredAmount === null && c.periodAmount) {
+        this.fillContractAmount(r, c, c.periodAmount);
       }
     };
     if (this.periodsByContract()[c.id]) {
@@ -340,14 +327,21 @@ export class InvoiceEntryComponent {
     r.periodLabel = this.periodLabelOf(p);
     const c = this.contracts().find((x) => x.id === r.contractId);
     const amount = p.expectedAmount ?? c?.periodAmount ?? null;
-    if (amount !== null && c) r.totalAmount = round2(amount * (1 + Number(c.vatRate) / 100));
+    if (amount !== null && c) this.fillContractAmount(r, c, amount);
   }
 
-  // แยกยอดรวมเป็นยอดก่อน VAT และ VAT แบบเดียวกับที่ระบบคิดตอนบันทึก
+  // เติมยอดจากสัญญา ตั้งสวิตช์และยอดให้ตรงกับที่กรอกไว้ในสัญญา
+  private fillContractAmount(r: EntryRow, c: Contract, netAmount: number) {
+    r.includesVat = c.priceIncludesVat;
+    r.enteredAmount = c.priceIncludesVat ? withVat(netAmount, c.vatRate) : round2(netAmount);
+  }
+
+  // แยกยอดที่กรอกเป็นยอดก่อน VAT และ VAT แบบเดียวกับที่ระบบคิดตอนบันทึก
   split(r: EntryRow) {
-    const total = Number(r.totalAmount) || 0;
+    const entered = Number(r.enteredAmount) || 0;
+    const total = r.includesVat ? entered : withVat(entered, r.vatRate);
     // ยอดก่อน VAT และ VAT ทศนิยม 4 ตำแหน่งแบบเดียวกับที่ระบบคิดตอนบันทึก
-    const amount = round4((total * 100) / (100 + (Number(r.vatRate) || 0)));
+    const amount = r.includesVat ? round4((total * 100) / (100 + (Number(r.vatRate) || 0))) : entered;
     const vat = round4(total - amount);
     const wht = round2((amount * (Number(r.whtRate) || 0)) / 100);
     return { total, amount, vat, wht };
@@ -355,7 +349,6 @@ export class InvoiceEntryComponent {
 
   addRow() {
     this.rows = [...this.rows, this.blankRow(this.rows[this.rows.length - 1])];
-    this.refreshNumbers();
   }
 
   // คัดลอกแถว งวดของสัญญาเลือกซ้ำไม่ได้ จึงไม่คัดลอกงวดไปด้วย
@@ -372,16 +365,20 @@ export class InvoiceEntryComponent {
     if (this.busy()) return;
     this.errorRow.set(null);
     // ตัดแถวที่ว่างทั้งแถวทิ้ง
-    const filled = this.rows.filter((r) => r.customerName.trim() || r.totalAmount || r.description.trim());
+    const filled = this.rows.filter((r) => r.invoiceNo.trim() || r.customerName.trim() || r.enteredAmount || r.description.trim());
     if (!filled.length) {
       this.toast.error('ยังไม่มีรายการที่จะบันทึก');
       return;
     }
     for (const r of filled) {
-      const problem = !this.hospitalIdOf(r)
+      const problem = !r.invoiceNo.trim()
+        ? 'กรุณากรอกเลขที่ IV'
+        : filled.some((x) => x !== r && x.invoiceNo.trim() === r.invoiceNo.trim())
+        ? 'เลขที่ IV ซ้ำกับใบอื่นในหน้านี้'
+        : !this.hospitalIdOf(r)
         ? 'ไม่พบชื่อลูกค้านี้ในระบบ ให้เลือกจากรายการ หรือเพิ่มที่หน้าโรงพยาบาลก่อน'
-        : !r.totalAmount || r.totalAmount <= 0
-          ? 'กรุณากรอกยอดรวม'
+        : !r.enteredAmount || r.enteredAmount <= 0
+          ? 'กรุณากรอกยอดเงิน'
           : '';
       if (problem) {
         this.errorRow.set(this.rows.indexOf(r));
@@ -394,6 +391,7 @@ export class InvoiceEntryComponent {
 
   private submit(filled: EntryRow[]) {
     const body = filled.map((r) => ({
+      invoiceNo: r.invoiceNo.trim(),
       issueDate: r.issueDate || null,
       hospitalId: this.hospitalIdOf(r),
       contractId: r.contractId,
@@ -401,7 +399,7 @@ export class InvoiceEntryComponent {
       description: r.description.trim() || null,
       categoryCode: r.categoryCode || null,
       periodLabel: r.periodLabel.trim() || null,
-      totalAmount: Number(r.totalAmount),
+      ...(r.includesVat ? { totalAmount: Number(r.enteredAmount) } : { amount: Number(r.enteredAmount) }),
       vatRate: Number(r.vatRate) || 0,
       whtRate: Number(r.whtRate) || 0,
       sellerId: r.sellerId,
@@ -414,7 +412,6 @@ export class InvoiceEntryComponent {
         this.toast.success(`บันทึกใบแจ้งหนี้แล้ว ${created.length} ใบ`);
         this.saved.set(created.map((c) => c.invoiceNo));
         this.rows = [this.blankRow(this.rows[this.rows.length - 1])];
-        this.refreshNumbers();
         // งวดที่เพิ่งออกใบไปแล้ว ต้องโหลดใหม่ จะได้ไม่ให้เลือกซ้ำ
         this.periodsByContract.set({});
         if (created.length === 1) this.router.navigate(['/invoices', created[0].id]);

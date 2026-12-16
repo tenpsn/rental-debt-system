@@ -55,7 +55,7 @@ export interface Contract {
   hospitalCode: string;
   repId: string | null;
   repName: string | null;
-  regionName: string | null;
+  province: string | null;
   contractType: 'LEASE' | 'PURCHASE_ORDER' | 'SHORT_TERM' | 'SALE';
   title: string | null;
   startDate: string;
@@ -67,6 +67,10 @@ export interface Contract {
   unitName: string | null;
   paymentTermDays: number;
   vatRate: number;
+  // ราคาที่เก็บเป็นก่อน VAT เสมอ ช่องนี้บอกว่าตอนกรอกเป็นราคารวม VAT
+  priceIncludesVat: boolean;
+  // หัก ณ ที่จ่าย ใช้เป็นค่าตั้งต้นตอนออกใบแจ้งหนี้
+  whtRate: number;
   status: string;
   note: string | null;
   categoryCode: string | null;
@@ -74,8 +78,8 @@ export interface Contract {
   invoicedPeriods: number;
   invoicedAmount: number;
   collectedAmount: number;
+  whtAmount: number;
   outstandingAmount: number;
-  remainingValue: number;
   nextDueDate: string | null;
 }
 
@@ -92,12 +96,14 @@ export interface Period {
   totalAmount: number | null;
   outstandingAmount: number | null;
   paymentState: string | null;
-  lastDeliveredOn: string | null;
+  hospitalReceivedOn: string | null;
+  deliveryStage: string | null;
   daysOverdue: number;
   isOverdueUninvoiced: boolean;
 }
 
 export interface ContractDetail extends Contract {
+  remainingValue: number;
   hospitalAddress: string | null;
   hospitalTaxId: string | null;
   hospitalContactName: string | null;
@@ -131,8 +137,8 @@ export interface Invoice {
   chequeReceivedAmount: number;
   clearedAmount: number;
   daysOverdue: number;
-  lastDeliveredOn: string | null;
-  deliveryCount: number;
+  hospitalReceivedOn: string | null;
+  deliveryStage: string | null;
   attachmentCount: number;
   repId: string | null;
   repName: string | null;
@@ -146,8 +152,6 @@ export interface Invoice {
   vatRate: number | null;
   whtRate: number;
   whtAmount: number;
-  otherPaidAmount: number;
-  lastPaidOn: string | null;
   contractTitle: string | null;
   paymentTermDays: number | null;
   // ข้อมูลที่มาจาก Access เก็บตามที่พิมพ์
@@ -224,7 +228,6 @@ export interface LedgerRow {
   receivedAmount: number;
   outstandingAmount: number;
   paymentState: string;
-  lastPaidOn: string | null;
   note: string | null;
 }
 
@@ -247,7 +250,6 @@ export interface Attachment {
   fileName: string;
   mimeType: string;
   sizeBytes: number;
-  uploadedByName?: string | null;
   createdAt: string;
 }
 
@@ -333,7 +335,6 @@ export interface EligibleInvoice {
   amount: number;
   vatAmount: number;
   totalAmount: number;
-  lastPaidOn: string | null;
 }
 
 export interface Cheque {
@@ -344,7 +345,6 @@ export interface Cheque {
   amount: number;
   chequeDate: string;
   receivedDate: string;
-  receivedById: string | null;
   receivedByName: string | null;
   hospitalId: string;
   hospitalName: string;
@@ -390,6 +390,7 @@ export interface GroupRow {
   invoiceCount: number;
   invoiceAmount: number;
   chequeAmount: number;
+  whtAmount: number;
   awaitingAmount: number;
   totalPeriods: number;
   invoicedPeriods: number;
@@ -412,6 +413,7 @@ export interface Overview {
     undeliveredCount: number;
     undeliveredAmount: number;
     chequeAmount: number;
+    whtAmount: number;
     awaitingCount: number;
     awaitingAmount: number;
     invoicesWithoutFile: number;
@@ -433,6 +435,7 @@ export interface CategoryRow {
   invoiceCount: number;
   invoiceAmount: number;
   receivedAmount: number;
+  whtAmount: number;
   outstandingAmount: number;
   outstandingCount: number;
   collectionRate: number;
@@ -468,7 +471,7 @@ export interface UnpaidInvoice {
   unallocatedAmount: number;
   daysOverdue: number;
   paymentState: string;
-  lastDeliveredOn: string | null;
+  hospitalReceivedOn: string | null;
   hospitalId: string;
   hospitalName: string;
   repName: string;

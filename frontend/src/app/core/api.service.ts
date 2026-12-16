@@ -1,7 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { map, tap } from 'rxjs';
-import { NextNumber } from './invoice-number';
 import {
   AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
   GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, RepArea, UninvoicedPeriod,
@@ -86,12 +85,6 @@ export class ApiService {
   contract(id: string) {
     return this.http.get<ContractDetail>(`/api/contracts/${id}`);
   }
-  nextContractNumber() {
-    return this.http.get<{ next: string }>('/api/contracts/next-number');
-  }
-  nextReceiptNumber(type: string, date: string | null) {
-    return this.http.get<{ next: string }>('/api/receipts/next-number', { params: toParams({ type, date }) });
-  }
   createContract(body: unknown) {
     return this.http.post<{ id: string; contractNo: string; periodCount: number }>('/api/contracts', body);
   }
@@ -131,9 +124,6 @@ export class ApiService {
   }
   createInvoice(body: unknown) {
     return this.http.post<{ id: string; invoiceNo: string; totalAmount: number }>('/api/invoices', body);
-  }
-  nextInvoiceNumbers(dates: string[]) {
-    return this.http.get<NextNumber[]>('/api/invoices/next-numbers', { params: toParams({ dates: dates.join(',') }) });
   }
   createInvoicesBulk(rows: unknown[]) {
     return this.http.post<{ id: string; invoiceNo: string; totalAmount: number }[]>('/api/invoices/bulk', { rows });

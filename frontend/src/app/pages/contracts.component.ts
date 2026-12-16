@@ -1,19 +1,24 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
+import { SortHeaderComponent } from '../core/sort-header.component';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
-import { Contract, Region } from '../core/models';
+import { Contract } from '../core/models';
 import { BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, CONTRACT_TYPE_TONE, baht, compactBaht, percent, thaiDate, withVat } from '../core/format';
 import { ListLoader, debounce } from '../core/page-helpers';
-import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
+import { TableSort } from '../core/table-sort';
+import { AreaFilterComponent, RepProvinceFilter } from '../core/rep-province-filter';
+import { TableStateComponent } from '../core/ui.components';
+
+type ContractSortKey = 'price' | 'progress' | 'outstandingAmount';
 
 @Component({
   selector: 'app-contracts',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, RepSelectComponent, TableStateComponent],
+  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, AreaFilterComponent, TableStateComponent, SortHeaderComponent],
   template: `
     <div class="page-head">
       <div>
@@ -28,25 +33,11 @@ import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
     <div class="card" style="margin-bottom:14px">
       <div class="card-body">
         <div class="filters">
-          <div class="field" style="flex:1;min-width:220px">
+          <div class="field" style="flex:1;min-width:180px">
             <label>ค้นหา</label>
             <input [(ngModel)]="search" (ngModelChange)="debouncedLoad()" placeholder="เลขที่ PO / ใบแจ้งหนี้ / ใบเสร็จ / ชื่อโรงพยาบาล" />
           </div>
-          @if (!auth.isRep()) {
-          <div class="field">
-            <label>ภาค</label>
-            <select [(ngModel)]="regionId" (ngModelChange)="load()">
-              <option [ngValue]="null">ทุกภาค</option>
-              @for (r of regions(); track r.id) { <option [ngValue]="r.id">{{ r.name }}</option> }
-            </select>
-          </div>
-          }
-          @if (!auth.isRep()) {
-          <div class="field">
-            <label>ผู้แทน</label>
-            <app-rep-select [(value)]="repId" (valueChange)="load()" />
-          </div>
-          }
+          <app-area-filter [area]="area" (changed)="load()" />
           <div class="field">
             <label>ประเภท</label>
             <select [(ngModel)]="type" (ngModelChange)="load()">
@@ -75,10 +66,9 @@ import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
               <th>เลขที่สัญญา / โรงพยาบาล</th>
               <th>ประเภท</th>
               <th>ระยะสัญญา</th>
-              <th class="num">ค่าเช่า</th>
-              <th style="width:170px">ความคืบหน้างวด</th>
-              <th class="num">ค้างรับ</th>
-              <th class="num">มูลค่าคงเหลือ (ก่อน VAT)</th>
+              <th class="num" appSort="price" [sort]="sort" (sorted)="pager.reset()">ค่าเช่า</th>
+              <th style="width:170px" appSort="progress" [sort]="sort" (sorted)="pager.reset()">ความคืบหน้างวด</th>
+              <th class="num" appSort="outstandingAmount" [sort]="sort" (sorted)="pager.reset()">ค้างรับ</th>
               <th>ผู้แทน</th>
               <th></th>
             </tr>
@@ -106,7 +96,8 @@ import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
                     {{ baht(c.periodAmount) }}<div class="small muted">/ งวด ก่อน VAT</div>
                     <div class="small muted">รวม VAT {{ baht(withVat(c.periodAmount, c.vatRate)) }}</div>
                   } @else {
-                    {{ baht(c.unitPrice) }}<div class="small muted">/ {{ c.unitName || 'หน่วย' }}</div>
+                    {{ baht(c.unitPrice) }}<div class="small muted">/ {{ c.unitName || 'หน่วย' }} ก่อน VAT</div>
+                    <div class="small muted">รวม VAT {{ baht(withVat(c.unitPrice, c.vatRate)) }}</div>
                   }
                 </td>
                 <td>
@@ -117,11 +108,7 @@ import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
                   <div class="progress"><span [style.width.%]="c.totalPeriods ? (c.invoicedPeriods / c.totalPeriods) * 100 : 0"></span></div>
                 </td>
                 <td class="num" style="color:var(--amber)">{{ compactBaht(c.outstandingAmount) }}</td>
-                <td class="num">
-                  {{ compactBaht(c.remainingValue) }}
-                  @if (c.remainingValue) { <div class="small muted">รวม VAT {{ compactBaht(withVat(c.remainingValue, c.vatRate)) }}</div> }
-                </td>
-                <td>{{ c.repName || '—' }}<div class="small muted">{{ c.regionName }}</div></td>
+                <td>{{ c.repName || '—' }}<div class="small muted">{{ c.province }}</div></td>
                 <td class="num">
                   @if (c.status !== 'CANCELLED') {
                     <a class="btn sm" target="_blank" rel="noopener" (click)="$event.stopPropagation()"
@@ -130,7 +117,7 @@ import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
                 </td>
               </tr>
             } @empty {
-              <tr app-table-state [cols]="9" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบสัญญาตามเงื่อนไข"></tr>
+              <tr app-table-state [cols]="8" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบสัญญาตามเงื่อนไข"></tr>
             }
           </tbody>
         </table>
@@ -144,14 +131,18 @@ export class ContractsComponent {
   readonly auth = inject(AuthService);
 
   readonly contracts = signal<Contract[]>([]);
-  // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
-  readonly pager = new Pager(this.contracts, 10);
-  readonly regions = signal<Region[]>([]);
+  readonly sort = new TableSort<ContractSortKey>('outstandingAmount');
+  // เรียงครบทุกสัญญาก่อนแล้วค่อยแบ่งหน้า หน้าละ 10 รายการ
+  readonly sortedContracts = computed(() => this.sort.apply(this.contracts().map((c) => ({
+    ...c,
+    price: Number((c.pricingMode === 'FIXED' ? c.periodAmount : c.unitPrice) ?? 0),
+    progress: c.totalPeriods ? c.invoicedPeriods / c.totalPeriods : 0,
+  }))));
+  readonly pager = new Pager(this.sortedContracts, 10, () => this.list);
+  readonly area = new RepProvinceFilter();
   readonly list = new ListLoader();
 
   search = '';
-  regionId: number | null = null;
-  repId: string | null = null;
   status = '';
   type = '';
   // ตัวเลือกประเภทสัญญา ใช้ชื่อเดียวกับที่แสดงในตาราง
@@ -172,14 +163,13 @@ export class ContractsComponent {
   readonly debouncedLoad = debounce(() => this.load());
 
   constructor() {
-    this.api.regions().subscribe((r) => this.regions.set(r));
     this.load();
   }
 
   load() {
     this.pager.reset();
     const request = this.api.contracts({
-      search: this.search, region_id: this.regionId, rep_id: this.repId, status: this.status, type: this.type,
+      search: this.search, province: this.area.province(), rep_id: this.area.repId(), status: this.status, type: this.type,
       // เลือกทั้งหมด ให้เห็นสัญญาที่ยกเลิกด้วย
       include_cancelled: 'true',
     });

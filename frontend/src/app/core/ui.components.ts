@@ -6,7 +6,11 @@ import { ApiService } from './api.service';
 import { AllocationRow } from './models';
 import { PAYMENT_STATE_LABEL, baht, labelOf, thaiDateShort, thaiDateTime, toneOf } from './format';
 
-// กล่องแจ้งระหว่างโหลดข้อมูลหน้ารายละเอียด ถ้าโหลดไม่สำเร็จจะแสดงสาเหตุและลิงก์กลับ
+// ข้อความระหว่างรอข้อมูล แก้ที่นี่ที่เดียวเปลี่ยนทุกหน้า
+const LOADING_TEXT = 'กำลังโหลดข้อมูล…';
+
+// กล่องแจ้งระหว่างโหลดข้อมูล ใช้ได้ทุกหน้า
+// ถ้าโหลดไม่สำเร็จจะแสดงสาเหตุ และลิงก์กลับถ้ามี
 @Component({
   selector: 'app-load-state',
   standalone: true,
@@ -17,7 +21,7 @@ import { PAYMENT_STATE_LABEL, baht, labelOf, thaiDateShort, thaiDateTime, toneOf
         <div [style.margin-bottom.px]="back() ? 10 : 0">โหลดข้อมูลไม่สำเร็จ: {{ error() }}</div>
         @if (back()) { <a [routerLink]="back()">← {{ backText() }}</a> }
       } @else {
-        {{ loadingText() }}
+        {{ loadingText }}
       }
     </div></div>
   `,
@@ -26,7 +30,7 @@ export class LoadStateComponent {
   readonly error = input('');
   readonly back = input('');
   readonly backText = input('');
-  readonly loadingText = input('กำลังโหลด…');
+  readonly loadingText = LOADING_TEXT;
 }
 
 // แถวเดียวในตาราง แสดงข้อความกำลังโหลด โหลดไม่สำเร็จ หรือไม่มีข้อมูล
@@ -34,9 +38,11 @@ export class LoadStateComponent {
 @Component({
   selector: 'tr[app-table-state]',
   standalone: true,
-  template: `<td [attr.colspan]="cols()" class="empty" [class.small]="small()">{{ error() ? 'โหลดข้อมูลไม่สำเร็จ: ' + error() : loading() ? 'กำลังโหลด…' : empty() }}</td>`,
+  host: { '[class.table-loading]': 'loading()' },
+  template: `<td [attr.colspan]="cols()" class="empty" [class.small]="small()">{{ error() ? 'โหลดข้อมูลไม่สำเร็จ: ' + error() : loading() ? loadingText : empty() }}</td>`,
 })
 export class TableStateComponent {
+  readonly loadingText = LOADING_TEXT;
   readonly cols = input.required<number>();
   readonly loading = input(false);
   readonly error = input('');
@@ -133,7 +139,7 @@ export class CancelledNoteComponent {
     <div class="account-status">
       <div>
         <b>{{ label() }}</b>
-        <div class="small muted">{{ on() ? onText() : offText() }}</div>
+        @if (on() ? onText() : offText(); as text) { <div class="small muted">{{ text }}</div> }
       </div>
       <button type="button" role="switch" class="switch" [class.on]="on()" [attr.aria-checked]="on()"
               [attr.aria-label]="label()" (click)="on.set(!on())">

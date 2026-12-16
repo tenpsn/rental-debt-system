@@ -431,6 +431,14 @@ UPDATE invoices SET wht_flag = TRUE WHERE wht_amount > 0 AND NOT wht_flag;
 DROP VIEW IF EXISTS v_invoice_receivable;
 ALTER TABLE invoices ALTER COLUMN amount TYPE NUMERIC(16,4);
 ALTER TABLE invoices ALTER COLUMN vat_amount TYPE NUMERIC(16,4);
+-- ราคาในสัญญาเก็บก่อน VAT เสมอ ใช้ทศนิยม 4 ตำแหน่ง ราคาที่ถอด VAT ออกแล้วจะคิดกลับได้ยอดเดิมพอดี
+ALTER TABLE contracts ALTER COLUMN period_amount TYPE NUMERIC(16,4);
+ALTER TABLE contracts ALTER COLUMN unit_price TYPE NUMERIC(16,4);
+ALTER TABLE contract_periods ALTER COLUMN expected_amount TYPE NUMERIC(16,4);
+-- ผู้ใช้กรอกราคาแบบรวม VAT หรือไม่ ใช้แสดงในฟอร์มให้ตรงกับที่กรอก
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS price_includes_vat BOOLEAN NOT NULL DEFAULT FALSE;
+-- หัก ณ ที่จ่ายเป็นเปอร์เซ็นต์ ใช้เป็นค่าตั้งต้นตอนออกใบแจ้งหนี้ของสัญญา
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS wht_rate NUMERIC(5,2) NOT NULL DEFAULT 0;
 -- หมวดที่พิมพ์เองใน Access ซึ่งไม่ตรงกับรหัสหมวด เก็บข้อความไว้ตามที่พิมพ์
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS category_text TEXT;
 
@@ -483,7 +491,9 @@ SELECT
   (COALESCE(chq.allocated, 0) + COALESCE(oth.paid, 0))::numeric(14,2)               AS cheque_received_amount,
   -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้ว เงินโอน และยอดหัก ณ ที่จ่าย
   (i.total_amount - COALESCE(chq.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
-  deliv.last_delivered_on,
+  -- วันที่โรงพยาบาลได้รับครั้งแรก และขั้นตอนการส่งล่าสุด
+  deliv.hospital_received_on,
+  deliv.delivery_stage,
   COALESCE(deliv.delivery_count, 0) AS delivery_count,
   COALESCE(att.attachment_count, 0) AS attachment_count,
   CASE
@@ -493,7 +503,7 @@ SELECT
     -- ชำระบางส่วน นับเฉพาะเงินที่เข้าแล้ว ถ้ามีแค่เช็คที่ยังไม่เข้า ถือว่ารอเงินเข้า
     WHEN COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) > 0 THEN 'PARTIAL'
     WHEN COALESCE(chq.allocated, 0) > 0 THEN 'AWAITING_CLEARANCE'
-    WHEN deliv.last_delivered_on IS NOT NULL THEN 'SENT'
+    WHEN deliv.hospital_received_on IS NOT NULL THEN 'SENT'
     ELSE 'NOT_SENT'
   END AS payment_state,
   COALESCE(GREATEST(CURRENT_DATE - i.due_date, 0), 0) AS days_overdue,
@@ -530,9 +540,23 @@ LEFT JOIN LATERAL (
   WHERE ip.invoice_id = i.id
 ) oth ON TRUE
 LEFT JOIN LATERAL (
-  SELECT MAX(d.delivered_on) AS last_delivered_on, COUNT(*) AS delivery_count
-  FROM invoice_deliveries d
-  WHERE d.invoice_id = i.id AND d.status <> 'RETURNED'
+  SELECT
+    x.hospital_received_on,
+    x.delivery_count,
+    -- ถึงโรงพยาบาลแล้วให้คงไว้ ถ้ายังไม่ถึงดูจากการส่งครั้งล่าสุด
+    CASE WHEN x.hospital_received_on IS NOT NULL THEN 'HOSPITAL' ELSE x.latest_stage END AS delivery_stage
+  FROM (
+    SELECT
+      MIN(d.delivered_on) FILTER (WHERE d.status IN ('DELIVERED', 'ACKNOWLEDGED') AND d.recipient_type = 'HOSPITAL') AS hospital_received_on,
+      COUNT(*) FILTER (WHERE d.status <> 'RETURNED') AS delivery_count,
+      (ARRAY_AGG(CASE
+         WHEN d.status IN ('RETURNED', 'IN_TRANSIT') THEN d.status::text
+         WHEN d.recipient_type = 'REP' THEN 'AT_REP'
+         ELSE 'OTHER'
+       END ORDER BY d.delivered_on DESC, d.created_at DESC))[1] AS latest_stage
+    FROM invoice_deliveries d
+    WHERE d.invoice_id = i.id
+  ) x
 ) deliv ON TRUE
 LEFT JOIN LATERAL (
   SELECT COUNT(*) AS attachment_count

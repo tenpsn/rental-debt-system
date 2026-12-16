@@ -3,6 +3,8 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
+import { ListLoader } from '../core/page-helpers';
+import { TableStateComponent } from '../core/ui.components';
 import { AuditLog } from '../core/models';
 import { ACTION_LABEL, ACTION_TONE, thaiDateTime } from '../core/format';
 import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
@@ -10,7 +12,7 @@ import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
 @Component({
   selector: 'app-audit',
   standalone: true,
-  imports: [CommonModule, FormsModule, PagerComponent],
+  imports: [CommonModule, FormsModule, PagerComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -67,7 +69,7 @@ import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
                 </td>
               </tr>
             } @empty {
-              <tr><td colspan="6" class="empty">ไม่พบบันทึก</td></tr>
+              <tr app-table-state [cols]="6" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบบันทึก"></tr>
             }
           </tbody>
         </table>
@@ -81,7 +83,8 @@ export class AuditComponent {
 
   readonly logs = signal<AuditLog[]>([]);
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
-  readonly pager = new Pager(this.logs, 10);
+  readonly list = new ListLoader();
+  readonly pager = new Pager(this.logs, 10, () => this.list);
   action = '';
   entityType = '';
 
@@ -98,7 +101,8 @@ export class AuditComponent {
 
   load() {
     this.pager.reset();
-    this.api.auditLogs({ action: this.action, entity_type: this.entityType }).subscribe((rows) => this.logs.set(rows));
+    const request = this.api.auditLogs({ action: this.action, entity_type: this.entityType });
+    this.list.run(request, (rows) => this.logs.set(rows));
   }
 
   readonly entityLabel = (t: string) => ENTITY_LABEL[t] ?? t;

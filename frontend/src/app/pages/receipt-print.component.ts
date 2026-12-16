@@ -186,7 +186,7 @@ const COMPANY = {
         </ol>
       </div>
     } @else {
-      <div class="loading">{{ loadError() || 'กำลังโหลด…' }}</div>
+      <div class="loading">{{ loadError() || 'กำลังโหลดข้อมูล…' }}</div>
     }
   `,
   styles: `
@@ -492,11 +492,17 @@ function fromContract(c: ContractDetail): PrintDoc {
     .join('\n');
   const periodCount = c.periods.length;
   const isPayPerUse = c.pricingMode === 'PAY_PER_USE';
-  const amount = isPayPerUse
-    ? 0
-    : round2(c.periods.reduce((sum, p) => sum + Number(p.expectedAmount ?? c.periodAmount ?? 0), 0));
-  const vatAmount = round2(amount * (Number(c.vatRate) / 100));
-  const evenPeriods = Math.abs(amount - Number(c.periodAmount ?? 0) * periodCount) < 0.01;
+  // ราคาในตารางรวม VAT แล้ว เหมือนใบแจ้งหนี้และใบเสร็จ
+  const withVat = (value: number) => round2(value * (1 + Number(c.vatRate) / 100));
+  const periodAmounts = isPayPerUse ? [] : c.periods.map((p) => Number(p.expectedAmount ?? c.periodAmount ?? 0));
+  const netSum = periodAmounts.reduce((sum, value) => sum + value, 0);
+  const amount = round2(netSum);
+  // ถ้าราคาที่ตกลงรวม VAT ให้บวกจากยอดรวม VAT ของแต่ละงวด
+  const total = c.priceIncludesVat
+    ? round2(periodAmounts.reduce((sum, value) => sum + withVat(value), 0))
+    : withVat(amount);
+  const vatAmount = round2(total - amount);
+  const evenPeriods = Math.abs(netSum - Number(c.periodAmount ?? 0) * periodCount) < 0.01;
   const line = toLine({
     key: c.id,
     description: c.title,
@@ -505,10 +511,8 @@ function fromContract(c: ContractDetail): PrintDoc {
     pricingMode: null,
     usageQty: null,
     unitName: null,
-    totalAmount: amount + vatAmount,
+    totalAmount: total,
   });
-  // ราคาในตารางรวม VAT แล้ว เหมือนใบแจ้งหนี้และใบเสร็จ
-  const withVat = (value: number) => round2(value * (1 + Number(c.vatRate) / 100));
   if (isPayPerUse) {
     line.qty = '';
     line.unit = c.unitName || 'หน่วย';
@@ -518,7 +522,7 @@ function fromContract(c: ContractDetail): PrintDoc {
     line.unit = 'งวด';
     line.unitPrice = evenPeriods
       ? withVat(Number(c.periodAmount))
-      : round2((amount + vatAmount) / (periodCount || 1));
+      : round2(total / (periodCount || 1));
   }
   return {
     titleTh: 'ใบสั่งซื้อ',
@@ -535,7 +539,7 @@ function fromContract(c: ContractDetail): PrintDoc {
     note: c.note,
     amount,
     vatAmount,
-    totalAmount: amount + vatAmount,
+    totalAmount: total,
     lines: [line],
     vatRate: Number(c.vatRate),
   };

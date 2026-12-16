@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { listAttachments, mapAllocation } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { cancelSchema, clampLimit, dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
+import { cancelSchema, dateStr, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
 import { Filters } from '../lib/query.js';
 import { assertNoActiveReceipt } from '../lib/checks.js';
-
-const round2 = (v) => Math.round(Number(v) * 100) / 100;
+import { round2 } from '../lib/numbers.js';
 
 const createSchema = z.object({
   chequeNo: z.string().min(1, 'กรุณากรอกเลขที่เช็ค'),
@@ -21,6 +21,9 @@ const createSchema = z.object({
   hospitalId: z.string().uuid(),
   deliveryMethod: z.enum(['REP_PICKUP', 'SENT_TO_COMPANY', 'REP_TO_COMPANY', 'HAND_DELIVERED']).default('REP_PICKUP'),
   companyReceivedDate: dateStr.optional().nullable(),
+  status: z.enum(['RECEIVED', 'DEPOSITED', 'CLEARED', 'BOUNCED', 'RETURNED']).default('RECEIVED'),
+  depositedDate: dateStr.optional().nullable(),
+  clearedDate: dateStr.optional().nullable(),
   note: z.string().optional().nullable(),
   allocations: z
     .array(z.object({ invoiceId: z.string().uuid(), amount: positiveMoney }))
@@ -37,6 +40,19 @@ export const NEXT_CHEQUE_STATUS = {
   CANCELLED: [],
 };
 
+// บันทึกเช็คย้อนหลังให้เลือกสถานะได้เลย แต่ต้องมีวันที่ของทุกขั้นที่ผ่านมาแล้ว
+// คืนวันที่นำฝากและวันที่เงินเข้าที่ตรงกับสถานะ
+function datesForNewCheque(b) {
+  const needsDeposit = ['DEPOSITED', 'CLEARED', 'BOUNCED'].includes(b.status);
+  const deposited = needsDeposit ? b.depositedDate : null;
+  const cleared = b.status === 'CLEARED' ? b.clearedDate : null;
+  if (needsDeposit && !deposited) throw ApiError.badRequest('กรุณาระบุวันที่นำฝาก');
+  if (b.status === 'CLEARED' && !cleared) throw ApiError.badRequest('กรุณาระบุวันที่เงินเข้า');
+  if (deposited && deposited < b.receivedDate) throw ApiError.badRequest('วันที่นำฝากต้องไม่อยู่ก่อนวันที่รับเช็ค');
+  if (cleared && cleared < deposited) throw ApiError.badRequest('วันที่เงินเข้าต้องไม่อยู่ก่อนวันที่นำฝาก');
+  return { deposited, cleared };
+}
+
 const mapCheque = (c) => ({
   id: c.id,
   chequeNo: c.cheque_no,
@@ -45,7 +61,6 @@ const mapCheque = (c) => ({
   amount: c.amount,
   chequeDate: c.cheque_date,
   receivedDate: c.received_date,
-  receivedById: c.received_by,
   receivedByName: c.received_by_name,
   hospitalId: c.hospital_id,
   hospitalName: c.hospital_name,
@@ -76,6 +91,7 @@ export default function chequeRoutes(db) {
       const { params, where } = new Filters(['TRUE'])
         .rep(req, 'h.rep_id', (ref) => `(h.rep_id = ${ref} OR ch.received_by = ${ref})`)
         .eq('ch.hospital_id', q.hospital_id)
+        .province(q.province)
         .eq('ch.status', q.status)
         .dateRange('ch.received_date', q)
         .raw('ch.company_received_date IS NULL', q.not_at_company === 'true')
@@ -132,36 +148,15 @@ export default function chequeRoutes(db) {
             WHERE a.cheque_id = $1 ORDER BY v.invoice_no`,
           [req.params.id],
         ),
-        db.query(
-          `SELECT a.id, a.file_name, a.mime_type, a.size_bytes, a.created_at, u.full_name AS uploaded_by_name
-             FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
-            WHERE a.entity_type = 'CHEQUE' AND a.entity_id = $1 ORDER BY a.created_at`,
-          [req.params.id],
-        ),
+        listAttachments(db, 'CHEQUE', req.params.id),
       ]);
 
       res.json({
         ...mapCheque(cheque),
         // นับจำนวนใบแจ้งหนี้จากรายการตัดชำระจริง
         invoiceCount: allocations.rowCount,
-        allocations: allocations.rows.map((a) => ({
-          id: a.id,
-          invoiceId: a.invoice_id,
-          invoiceNo: a.invoice_no,
-          invoiceTotal: a.total_amount,
-          issueDate: a.issue_date,
-          dueDate: a.due_date,
-          paymentState: a.payment_state,
-          amount: a.amount,
-        })),
-        attachments: attachments.rows.map((a) => ({
-          id: a.id,
-          fileName: a.file_name,
-          mimeType: a.mime_type,
-          sizeBytes: Number(a.size_bytes),
-          uploadedByName: a.uploaded_by_name,
-          createdAt: a.created_at,
-        })),
+        allocations: allocations.rows.map(mapAllocation),
+        attachments,
       });
     }),
   );
@@ -171,6 +166,7 @@ export default function chequeRoutes(db) {
     authorize('ADMIN', 'ACCOUNTING', 'MANAGER', 'REP'),
     asyncHandler(async (req, res) => {
       const b = parse(createSchema, req.body);
+      const { deposited, cleared } = datesForNewCheque(b);
 
       const created = await db.tx(async (client) => {
         const h = await client.query('SELECT rep_id FROM hospitals WHERE id = $1', [b.hospitalId]);
@@ -210,10 +206,12 @@ export default function chequeRoutes(db) {
         const receivedBy = req.user.role === 'REP' ? req.user.id : b.receivedBy || req.user.id;
         const ins = await client.query(
           `INSERT INTO cheques (cheque_no, bank_name, bank_branch, amount, cheque_date, received_date,
-                               received_by, hospital_id, delivery_method, company_received_date, note)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+                               received_by, hospital_id, delivery_method, company_received_date, note,
+                               status, deposited_date, cleared_date)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
           [b.chequeNo, b.bankName, b.bankBranch ?? null, b.amount, b.chequeDate, b.receivedDate,
-           receivedBy, b.hospitalId, b.deliveryMethod, b.companyReceivedDate ?? null, b.note ?? null],
+           receivedBy, b.hospitalId, b.deliveryMethod, b.companyReceivedDate ?? null, b.note ?? null,
+           b.status, deposited, cleared],
         );
         const cheque = ins.rows[0];
 
@@ -237,6 +235,9 @@ export default function chequeRoutes(db) {
           bankName: b.bankName,
           amount: b.amount,
           chequeDate: b.chequeDate,
+          status: b.status,
+          ...(deposited ? { depositedDate: deposited } : {}),
+          ...(cleared ? { clearedDate: cleared } : {}),
           hospitalId: b.hospitalId,
           allocatedTotal: round2(created.allocationDetails.reduce((sum, a) => sum + a.amount, 0)),
           allocations: created.allocationDetails,

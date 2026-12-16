@@ -7,13 +7,14 @@ import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
 import { Region, User } from '../core/models';
 import { ROLE_LABEL, ROLE_TONE, thaiDateTime } from '../core/format';
-import { ActiveSwitchComponent } from '../core/ui.components';
+import { ListLoader } from '../core/page-helpers';
+import { ActiveSwitchComponent, TableStateComponent } from '../core/ui.components';
 import { ModalDirective } from '../core/modal.directive';
 
 @Component({
   selector: 'app-users',
   standalone: true,
-  imports: [CommonModule, FormsModule, ModalDirective, PagerComponent, ActiveSwitchComponent],
+  imports: [CommonModule, FormsModule, ModalDirective, PagerComponent, ActiveSwitchComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -60,7 +61,7 @@ import { ModalDirective } from '../core/modal.directive';
                 </td>
               </tr>
             } @empty {
-              <tr><td colspan="8" class="empty">ไม่พบผู้ใช้</td></tr>
+              <tr app-table-state [cols]="8" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบผู้ใช้"></tr>
             }
           </tbody>
         </table>
@@ -155,7 +156,8 @@ export class UsersComponent {
 
   readonly users = signal<User[]>([]);
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
-  readonly pager = new Pager(this.users, 10);
+  readonly list = new ListLoader();
+  readonly pager = new Pager(this.users, 10, () => this.list);
   readonly regions = signal<Region[]>([]);
   readonly formOpen = signal(false);
   readonly editingId = signal<string | null>(null);
@@ -178,7 +180,7 @@ export class UsersComponent {
   }
 
   load() {
-    this.api.users().subscribe((rows) => this.users.set(rows));
+    this.list.run(this.api.users(), (rows) => this.users.set(rows));
   }
 
   openCreate() {

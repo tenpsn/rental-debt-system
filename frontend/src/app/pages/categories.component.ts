@@ -6,12 +6,13 @@ import { AuthService } from '../core/auth.service';
 import { RequestService } from '../core/request.service';
 import { Category } from '../core/models';
 import { ModalDirective } from '../core/modal.directive';
-import { ActiveSwitchComponent } from '../core/ui.components';
+import { ListLoader } from '../core/page-helpers';
+import { ActiveSwitchComponent, TableStateComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-categories',
   standalone: true,
-  imports: [CommonModule, FormsModule, ModalDirective, ActiveSwitchComponent],
+  imports: [CommonModule, FormsModule, ModalDirective, ActiveSwitchComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -30,7 +31,7 @@ import { ActiveSwitchComponent } from '../core/ui.components';
             <tr><th>รหัส</th><th>ชื่อ</th><th class="num">ลำดับ</th><th class="num">ใบแจ้งหนี้</th><th>สถานะ</th><th></th></tr>
           </thead>
           <tbody>
-            @for (c of categories(); track c.code) {
+            @for (c of list.loading() ? [] : categories(); track c.code) {
               <tr>
                 <td><b class="mono">{{ c.code }}</b></td>
                 <td>{{ c.name }}</td>
@@ -44,7 +45,7 @@ import { ActiveSwitchComponent } from '../core/ui.components';
                 </td>
               </tr>
             } @empty {
-              <tr><td colspan="6" class="empty">{{ loading() ? 'กำลังโหลด…' : 'ยังไม่มีหมวดหมู่' }}</td></tr>
+              <tr app-table-state [cols]="6" [loading]="list.loading()" [error]="list.error()" empty="ยังไม่มีหมวดหมู่"></tr>
             }
           </tbody>
         </table>
@@ -81,7 +82,7 @@ export class CategoriesComponent {
   readonly auth = inject(AuthService);
 
   readonly categories = signal<Category[]>([]);
-  readonly loading = signal(true);
+  readonly list = new ListLoader();
   readonly formOpen = signal(false);
   readonly busy = signal(false);
 
@@ -93,7 +94,7 @@ export class CategoriesComponent {
   }
 
   load() {
-    this.request.run(this.api.categories(), { busy: this.loading, done: (list) => this.categories.set(list) });
+    this.list.run(this.api.categories(), (rows) => this.categories.set(rows));
   }
 
   openNew() {

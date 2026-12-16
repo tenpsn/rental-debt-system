@@ -1,22 +1,23 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { listAttachments } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { dateStr, isoDate, nonNegativeMoney, parse } from '../lib/validate.js';
+import { dateStr, nonNegativeMoney, parse } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { todayIso } from '../lib/dates.js';
 import { Filters, paginate } from '../lib/query.js';
 import { assertActiveCategory } from '../lib/checks.js';
-import { docPrefix, formatDocNo, lastSeq, nextDocNo } from '../lib/doc-no.js';
+import { round2, round4 } from '../lib/numbers.js';
 
-const round2 = (v) => Math.round(Number(v) * 100) / 100;
-const round4 = (v) => Math.round(Number(v) * 10000) / 10000;
+// ผู้ใช้พิมพ์เลขที่ใบแจ้งหนี้เอง ห้ามซ้ำกับใบอื่น
+const invoiceNoSchema = z.string({ error: 'กรุณากรอกเลขที่ใบแจ้งหนี้' }).trim()
+  .min(1, 'กรุณากรอกเลขที่ใบแจ้งหนี้').max(60, 'เลขที่ใบแจ้งหนี้ยาวเกินไป');
 
 const createSchema = z.object({
   contractId: z.string().uuid().optional().nullable(),
   hospitalId: z.string().uuid().optional().nullable(),
   periodId: z.string().uuid().optional().nullable(),
-  invoiceNo: z.string().trim().max(60).optional().nullable(),
+  invoiceNo: invoiceNoSchema,
   issueDate: dateStr.optional().nullable(),
   amount: nonNegativeMoney.optional().nullable(),
   totalAmount: nonNegativeMoney.optional().nullable(),
@@ -44,8 +45,7 @@ const updateSchema = z.object({
   sellerName: z.string().max(200).optional().nullable(),
   statusText: z.string().max(1000).optional().nullable(),
   whtFlag: z.boolean().optional(),
-  // เลขที่ใบแจ้งหนี้แก้ไม่ได้ รับไว้เพื่อแจ้งเตือนเมื่อมีคนส่งเลขใหม่มา
-  invoiceNo: z.string().optional(),
+  invoiceNo: invoiceNoSchema.optional(),
   hospitalId: z.string().uuid().optional(),
   description: z.string().max(2000).optional().nullable(),
   categoryCode: z.string().max(40).optional().nullable(),
@@ -99,8 +99,8 @@ const mapInvoice = (v) => ({
   // ยอดที่ได้รับจริงแล้ว นับเช็คที่เงินเข้าแล้ว เงินโอน เงินสด และหัก ณ ที่จ่าย
   clearedAmount: v.cleared_amount,
   daysOverdue: Number(v.days_overdue || 0),
-  lastDeliveredOn: v.last_delivered_on,
-  deliveryCount: Number(v.delivery_count || 0),
+  hospitalReceivedOn: v.hospital_received_on,
+  deliveryStage: v.delivery_stage,
   attachmentCount: Number(v.attachment_count || 0),
   repId: v.rep_id,
   repName: v.rep_name,
@@ -114,18 +114,12 @@ const mapInvoice = (v) => ({
   vatRate: v.vat_rate,
   whtRate: Number(v.wht_rate || 0),
   whtAmount: Number(v.wht_amount || 0),
-  otherPaidAmount: Number(v.other_paid_amount || 0),
-  lastPaidOn: v.last_paid_on,
   contractTitle: v.contract_title,
   whtFlag: !!v.wht_flag,
   contractNameText: v.contract_name_text,
   statusText: v.status_text,
   paymentTermDays: v.payment_term_days,
 });
-
-// เลขที่ใบแจ้งหนี้แบบเดียวกับ Access เช่น GD-IV69-12/004 รันใหม่ทุกเดือนของวันที่ออก
-const invoicePrefix = (issueDate) => docPrefix('IV', issueDate);
-const nextInvoiceNo = (client, issueDate) => nextDocNo(client, 'invoices', 'invoice_no', invoicePrefix(issueDate));
 
 // คำนวณยอดก่อน VAT VAT และยอดรวม ถ้ากรอกยอดรวมมา จะถอด VAT ออกให้ยอดรวมตรงตามที่กรอก
 function computeMoney({ amount, totalAmount, vatRate, whtRate }) {
@@ -139,11 +133,19 @@ function computeMoney({ amount, totalAmount, vatRate, whtRate }) {
     net = round4((total * 100) / (100 + vatRate));
   } else {
     net = round4(amount);
-    total = round2((net * (100 + vatRate)) / 100);
+    // สูตรเดียวกับหน้าจอ ยอดรวมจะได้ปัดเศษตรงกัน
+    total = Math.round(net * (100 + vatRate)) / 100;
   }
   vat = round4(total - net);
   const wht = round2((net * (whtRate || 0)) / 100);
   return { amount: net, vat, total, wht };
+}
+
+// ยอดของสัญญาจ่ายตามใช้ ถ้าราคารวม VAT ให้คูณจากราคารวม ยอดรวมจะตรงกับราคาที่ตกลงกัน
+function usageMoney(qty, { unitPrice, contractVatRate, includesVat }) {
+  if (!includesVat) return { amount: round2(qty * Number(unitPrice)), totalAmount: null };
+  const grossPrice = round2((Number(unitPrice) * (100 + Number(contractVatRate))) / 100);
+  return { amount: null, totalAmount: round2(qty * grossPrice) };
 }
 
 // คำนวณวันครบกำหนดจากวันที่โรงพยาบาลได้รับครั้งแรก บวกเครดิตเทอม
@@ -197,26 +199,29 @@ async function createInvoice(client, b, userId) {
 
   const vatRate = b.vatRate ?? (contract ? Number(contract.vat_rate) : 7);
   let amount = b.amount;
+  let totalAmount = b.totalAmount;
   const hasTotal = b.totalAmount !== undefined && b.totalAmount !== null;
   if ((amount === undefined || amount === null) && !hasTotal) {
     if (contract?.pricing_mode === 'PAY_PER_USE') {
       if (b.usageQty === undefined || b.usageQty === null) {
         throw ApiError.badRequest('สัญญาแบบจ่ายตามใช้ต้องระบุจำนวนหน่วยหรือยอดเงิน');
       }
-      amount = round2(b.usageQty * Number(contract.unit_price));
+      ({ amount, totalAmount } = usageMoney(b.usageQty, {
+        unitPrice: contract.unit_price, contractVatRate: contract.vat_rate, includesVat: contract.price_includes_vat,
+      }));
     } else {
       amount = period?.expected_amount ?? contract?.period_amount ?? null;
     }
-    if (amount === null || amount === undefined) throw ApiError.badRequest('กรุณากรอกยอดเงิน');
+    if ((amount ?? totalAmount ?? null) === null) throw ApiError.badRequest('กรุณากรอกยอดเงิน');
   }
-  const money = computeMoney({ amount, totalAmount: b.totalAmount, vatRate, whtRate: b.whtRate });
+  // ถ้าไม่ได้ส่งอัตราหัก ณ ที่จ่ายมา ใช้ของสัญญา
+  const whtRate = b.whtRate ?? Number(contract?.wht_rate ?? 0);
+  const money = computeMoney({ amount, totalAmount, vatRate, whtRate });
   if (!(money.total > 0)) throw ApiError.badRequest('ยอดใบแจ้งหนี้ต้องมากกว่า 0');
 
   const categoryCode = b.categoryCode || contract?.category_code || null;
   if (b.categoryCode) await assertActiveCategory(client, b.categoryCode);
-  // ระบบรันเลขให้ทุกใบตามเดือนของวันที่ ใบที่ไม่มีวันที่ใช้เดือนของวันนี้
-  const invoiceNo = await nextInvoiceNo(client, b.issueDate || todayIso());
-  const whtFlag = b.whtFlag ?? (b.whtRate ?? 0) > 0;
+  const whtFlag = b.whtFlag ?? whtRate > 0;
 
   // ยังไม่มีวันครบกำหนดจนกว่าโรงพยาบาลจะได้รับใบแจ้งหนี้
   const ins = await client.query(
@@ -225,10 +230,10 @@ async function createInvoice(client, b, userId) {
                            description, category_code, period_label, seller_id, vat_rate, wht_rate, wht_amount,
                            payment_term_days, wht_flag, contract_name, seller_name, status_text)
      VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,'ISSUED',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
-    [invoiceNo, hospitalId, contract?.id ?? null, b.periodId || null, b.issueDate ?? null,
+    [b.invoiceNo, hospitalId, contract?.id ?? null, b.periodId || null, b.issueDate ?? null,
      money.amount, money.vat, money.total, b.usageQty ?? null, b.note ?? null, userId,
      b.description ?? null, categoryCode, b.periodLabel ?? null, b.sellerId ?? null, vatRate,
-     b.whtRate ?? 0, money.wht, contract ? null : (b.paymentTermDays ?? null),
+     whtRate, money.wht, contract ? null : (b.paymentTermDays ?? null),
      whtFlag, b.contractName ?? null, b.sellerName ?? null, b.statusText ?? null],
   );
   return ins.rows[0];
@@ -279,6 +284,28 @@ function rowError(err, index, invoiceNo) {
   return err;
 }
 
+// คอลัมน์ที่หน้ารายการกดเรียงได้ ชื่อในคำขอคู่กับคอลัมน์จริง
+const SORT_COLUMNS = {
+  issueDate: 'v.issue_date',
+  dueDate: 'v.due_date',
+  totalAmount: 'v.total_amount',
+  // ใบที่ยกเลิกไม่นับเป็นหนี้ ให้อยู่ท้ายเสมอ
+  outstandingAmount: "CASE WHEN v.status <> 'CANCELLED' THEN v.outstanding_amount END",
+  daysOverdue: 'v.days_overdue',
+};
+
+// ไม่ได้เลือกหรือเลือกชื่อที่ไม่รู้จัก ให้เรียงใบล่าสุดก่อน แถวที่ไม่มีค่าอยู่ท้ายเสมอ
+function invoiceOrder(sort, dir) {
+  const column = Object.hasOwn(SORT_COLUMNS, sort ?? '') ? SORT_COLUMNS[sort] : 'v.issue_date';
+  const direction = dir === 'asc' ? 'ASC' : 'DESC';
+  const latestFirst = column === 'v.issue_date' ? '' : 'v.issue_date DESC NULLS LAST, ';
+  return `${column} ${direction} NULLS LAST, ${latestFirst}v.invoice_no ${latestFirst ? 'DESC' : direction}, v.id`;
+}
+
+// วิวใบแจ้งหนี้มีข้อมูลโรงพยาบาลอยู่แล้ว ขาดแค่จังหวัด จึงหาเฉพาะจังหวัด
+// ห้ามต่อตารางโรงพยาบาลซ้ำ จะช้ามากเมื่อกรองแล้วเหลือใบจำนวนมาก
+const HOSPITAL_PROVINCE = '(SELECT hp.province FROM hospitals hp WHERE hp.id = v.hospital_id)';
+
 export default function invoiceRoutes(db) {
   const router = Router();
 
@@ -289,16 +316,16 @@ export default function invoiceRoutes(db) {
       // ปกติซ่อนใบที่ยกเลิก ถ้าเลือกดูใบที่ยกเลิก หรือขอดูทั้งหมดรวมที่ยกเลิก ก็แสดงด้วย
       const showCancelled = q.state === 'CANCELLED' || q.include_cancelled === 'true';
       const { params, where } = new Filters(showCancelled ? ['TRUE'] : ["v.status <> 'CANCELLED'"])
-        .rep(req)
+        .rep(req, 'v.rep_id')
         .eq('v.hospital_id', q.hospital_id)
         .eq('v.contract_id', q.contract_id)
-        .eq('h.region_id', q.region_id && Number(q.region_id))
-        .eq('v.payment_state', q.state)
+        .province(q.province, HOSPITAL_PROVINCE)
+        // ส่งแล้วยังไม่ชำระ รวมใบที่ชำระบางส่วนและใบที่รอเงินเข้า เพราะยังเป็นหนี้ค้าง
+        .raw("v.payment_state IN ('SENT', 'PARTIAL', 'AWAITING_CLEARANCE')", q.state === 'SENT_UNPAID')
+        .eq('v.payment_state', q.state === 'SENT_UNPAID' ? null : q.state)
         .eq('v.category_code', q.category)
-        // ค้างชำระ คือยังมียอดคงค้าง ไม่ว่าจะส่งแล้วหรือยัง
-        .raw('v.outstanding_amount > 0', q.outstanding === 'true')
         // ค้นได้ทั้งเลขใบแจ้งหนี้ เลข PO หรือสัญญา และเลขใบเสร็จที่ออกให้ใบนั้น
-        .search(q.search, ['v.invoice_no', 'h.name', 'v.description', 'v.contract_no', 'v.contract_name_text'], (p) => [
+        .search(q.search, ['v.invoice_no', 'v.hospital_name', 'v.description', 'v.contract_no', 'v.contract_name_text'], (p) => [
           `EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
                     WHERE ri.invoice_id = v.id AND r.receipt_no ILIKE ${p})`,
         ])
@@ -307,9 +334,9 @@ export default function invoiceRoutes(db) {
       // ส่งทีละหน้า เมื่อขอด้วย page_size จะได้จำนวนทั้งหมดกลับไปด้วย ข้อมูลมากแค่ไหนก็ดูได้ครบ
       // ถ้าไม่ส่ง page_size ใช้แบบเดิม คือส่งรายการล่าสุดไม่เกิน 1000 ใบ
       if (req.query.page_size) {
-        const filterSql = `FROM v_invoice_receivable v JOIN hospitals h ON h.id = v.hospital_id WHERE ${where.join(' AND ')}`;
+        const filterSql = `FROM v_invoice_receivable v WHERE ${where.join(' AND ')}`;
         return res.json(await paginate(db, {
-          selectSql: `SELECT v.* ${filterSql} ORDER BY v.issue_date DESC NULLS LAST, v.invoice_no DESC`,
+          selectSql: `SELECT v.* ${filterSql} ORDER BY ${invoiceOrder(q.sort, q.dir)}`,
           countSql: `SELECT count(*)::int AS n ${filterSql}`,
           params,
           query: req.query,
@@ -319,28 +346,11 @@ export default function invoiceRoutes(db) {
 
       const { rows } = await db.query(
         `SELECT v.* FROM v_invoice_receivable v
-           JOIN hospitals h ON h.id = v.hospital_id
           WHERE ${where.join(' AND ')}
           ORDER BY v.issue_date DESC NULLS LAST, v.invoice_no DESC`,
         params,
       );
       res.json(rows.map(mapInvoice));
-    }),
-  );
-
-  /** เลขที่ถัดไปของแต่ละเดือน ใช้เตือนเมื่อพิมพ์เลขเองข้ามลำดับ */
-  router.get(
-    '/next-numbers',
-    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
-    asyncHandler(async (req, res) => {
-      const dates = String(req.query.dates || '').split(',').filter((d) => isoDate.test(d)).slice(0, 50);
-      const prefixes = [...new Set(dates.map(invoicePrefix))];
-      const out = [];
-      for (const prefix of prefixes) {
-        const last = await lastSeq(db, 'invoices', 'invoice_no', prefix);
-        out.push({ prefix, lastSeq: last, next: formatDocNo(prefix, last + 1) });
-      }
-      res.json(out);
     }),
   );
 
@@ -367,12 +377,7 @@ export default function invoiceRoutes(db) {
             WHERE a.invoice_id = $1 ORDER BY ch.received_date`,
           [req.params.id],
         ),
-        db.query(
-          `SELECT a.id, a.file_name, a.mime_type, a.size_bytes, a.created_at, u.full_name AS uploaded_by_name
-             FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
-            WHERE a.entity_type = 'INVOICE' AND a.entity_id = $1 ORDER BY a.created_at`,
-          [req.params.id],
-        ),
+        listAttachments(db, 'INVOICE', req.params.id),
         db.query(
           `SELECT p.*, u.full_name AS recorded_by_name,
                   COALESCE((SELECT json_agg(json_build_object('id', a.id, 'fileName', a.file_name, 'mimeType', a.mime_type,
@@ -458,14 +463,7 @@ export default function invoiceRoutes(db) {
           totalAmount: r.total_amount,
           status: r.status,
         })),
-        attachments: attachments.rows.map((a) => ({
-          id: a.id,
-          fileName: a.file_name,
-          mimeType: a.mime_type,
-          sizeBytes: Number(a.size_bytes),
-          uploadedByName: a.uploaded_by_name,
-          createdAt: a.created_at,
-        })),
+        attachments,
       });
     }),
   );
@@ -542,7 +540,7 @@ export default function invoiceRoutes(db) {
       const result = await db.tx(async (client) => {
         // ล็อกใบแจ้งหนี้ไว้ระหว่างแก้ ไม่ให้มีการตัดชำระแทรกเข้ามาพร้อมกัน
         const { rows } = await client.query(
-          `SELECT i.*, c.pricing_mode, c.unit_price, c.vat_rate AS contract_vat_rate,
+          `SELECT i.*, c.pricing_mode, c.unit_price, c.vat_rate AS contract_vat_rate, c.price_includes_vat,
                   (SELECT COALESCE(SUM(a.amount), 0) FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
                     WHERE a.invoice_id = i.id AND ch.status NOT IN ('BOUNCED', 'RETURNED', 'CANCELLED')) AS allocated,
                   (SELECT COALESCE(SUM(amount), 0) FROM invoice_payments p WHERE p.invoice_id = i.id) AS other_paid
@@ -553,9 +551,6 @@ export default function invoiceRoutes(db) {
         const inv = rows[0];
         if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
         if (inv.status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกแล้ว แก้ไขไม่ได้');
-        if (b.invoiceNo !== undefined && b.invoiceNo !== inv.invoice_no) {
-          throw ApiError.badRequest('เลขที่ใบแจ้งหนี้แก้ไขไม่ได้');
-        }
         const received = Number(inv.allocated) + Number(inv.other_paid);
 
         const sets = [];
@@ -567,7 +562,7 @@ export default function invoiceRoutes(db) {
 
         if (b.categoryCode && b.categoryCode !== inv.category_code) await assertActiveCategory(client, b.categoryCode);
         const simple = {
-          note: 'note', description: 'description', categoryCode: 'category_code', periodLabel: 'period_label',
+          invoiceNo: 'invoice_no', note: 'note', description: 'description', categoryCode: 'category_code', periodLabel: 'period_label',
           sellerId: 'seller_id', issueDate: 'issue_date',
           contractName: 'contract_name', sellerName: 'seller_name', statusText: 'status_text', whtFlag: 'wht_flag',
         };
@@ -604,7 +599,9 @@ export default function invoiceRoutes(db) {
             if (inv.pricing_mode !== 'PAY_PER_USE') {
               throw ApiError.badRequest('แก้จำนวนที่ใช้ได้เฉพาะสัญญาแบบจ่ายตามใช้');
             }
-            amount = round2(Number(inv.unit_price) * b.usageQty);
+            ({ amount, totalAmount } = usageMoney(b.usageQty, {
+              unitPrice: inv.unit_price, contractVatRate: inv.contract_vat_rate, includesVat: inv.price_includes_vat,
+            }));
             set('usage_qty', b.usageQty);
           } else if (b.amount !== undefined) {
             amount = b.amount;
@@ -642,7 +639,7 @@ export default function invoiceRoutes(db) {
             wht: Number(inv.wht_amount),
           },
           after: { ...b, ...(money ?? {}) },
-          invoiceNo: inv.invoice_no,
+          invoiceNo: b.invoiceNo ?? inv.invoice_no,
         };
       });
 

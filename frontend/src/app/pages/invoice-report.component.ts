@@ -316,7 +316,7 @@ export class InvoiceReportComponent {
 
   // เรียงแถวตามกลุ่มก่อน แล้วค่อยแบ่งหน้าทีละ 10 รายการ
   private readonly orderedRows = computed(() => this.groups().flatMap((g) => g.rows));
-  readonly pager = new Pager(this.orderedRows, 10);
+  readonly pager = new Pager(this.orderedRows, 10, () => this.list);
   // ตอนสั่งพิมพ์ให้แสดงทุกแถว ไม่แบ่งหน้า
   readonly printing = signal(false);
 

@@ -37,7 +37,7 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 
 | Method | Path | สิทธิ์ | คำอธิบาย |
 | --- | --- | --- | --- |
-| GET | `/contracts?search&region_id&rep_id&hospital_id&status` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการสัญญา + สรุปงวด/มูลค่า |
+| GET | `/contracts?search&province&rep_id&hospital_id&status` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการสัญญา + สรุปงวด/มูลค่า |
 | GET | `/contracts/preview-periods?start&end&cycle&term&mode&amount` | ทุกคน | ดูก่อนว่าจะได้กี่งวด (ไม่บันทึก) |
 | GET | `/contracts/:id` | ทุกคน (REP เฉพาะพื้นที่) | รายละเอียด + งวดทั้งหมด + เครื่อง + ยอดสรุป |
 | POST | `/contracts` | ADMIN, MANAGER | สร้างสัญญา (สร้างงวดอัตโนมัติ) |
@@ -49,7 +49,10 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 
 - วันสิ้นสุดต้องไม่ก่อนวันเริ่ม และสัญญายาวได้ไม่เกิน 10 ปี
 - วันที่ต้องเป็นวันที่มีอยู่จริง รูปแบบ `YYYY-MM-DD` ระหว่างปี 2000–2100
-- จำนวนเงินมีทศนิยมได้ไม่เกิน 2 ตำแหน่ง
+- จำนวนเงินมีทศนิยมได้ไม่เกิน 2 ตำแหน่ง ยกเว้น `periodAmount` และ `unitPrice` ได้ถึง 4 ตำแหน่ง
+- `contractNo` ผู้ใช้พิมพ์เอง บังคับส่งตอนสร้างและต่อสัญญา ซ้ำกันได้ แก้ผ่าน PATCH ได้
+- `whtRate` ของสัญญาเป็นค่าตั้งต้นของใบแจ้งหนี้ใหม่ ถ้า `POST /invoices` ไม่ส่ง `whtRate` จะใช้ของสัญญา แก้แล้วไม่สร้างงวดใหม่และไม่กระทบใบเดิม
+- `periodAmount` และ `unitPrice` เป็นราคาก่อน VAT เสมอ `priceIncludesVat: true` บอกว่าผู้ใช้กรอกเป็นราคารวม VAT (เช่น กรอก 100 ส่ง `93.4579`)
 - PATCH ที่เปลี่ยนค่าจริงของ `hospitalId`, `startDate`, `endDate`, `billingCycle`, `pricingMode`, `periodAmount`, `unitPrice`, `paymentTermDays` หรือ `vatRate` จะสร้างงวดใหม่ทั้งหมด
   - ถ้ามีใบแจ้งหนี้ที่รับเช็คแล้ว (เช็คที่ไม่เด้งหรือไม่ถูกคืน) ตอบ 409 แก้ไม่ได้
   - ถ้ามีใบแจ้งหนี้อยู่ ตอบ 409 พร้อม `details: {invoices, invoiceNos}` ต้องส่ง `?force=true` เพื่อยืนยัน
@@ -75,6 +78,8 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
   "periodAmount": 30000,
   "paymentTermDays": 30,
   "vatRate": 7,
+  "priceIncludesVat": false,
+  "whtRate": 0,
   "equipment": [{ "name": "Digital X-Ray", "model": "XR-200", "serialNo": "SN001", "qty": 1 }]
 }
 ```
@@ -87,15 +92,19 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 
 | Method | Path | สิทธิ์ | คำอธิบาย |
 | --- | --- | --- | --- |
-| GET | `/invoices?search&hospital_id&contract_id&region_id&rep_id&state&date_from&date_to` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการใบแจ้งหนี้ + สถานะ |
+| GET | `/invoices?search&hospital_id&contract_id&province&rep_id&state&date_from&date_to&sort&dir` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการใบแจ้งหนี้ + สถานะ |
 | GET | `/invoices/:id` | ทุกคน (REP เฉพาะพื้นที่) | รายละเอียด + ประวัติส่ง + เช็ค + ไฟล์แนบ |
 | POST | `/invoices` | ADMIN, MANAGER, ACCOUNTING | ออกใบแจ้งหนี้ (ดู body ด้านล่าง) |
-| PATCH | `/invoices/:id` | ADMIN, MANAGER, ACCOUNTING | แก้ `{note?, usageQty?}` |
+| PATCH | `/invoices/:id` | ADMIN, MANAGER, ACCOUNTING | แก้ `{invoiceNo?, note?, usageQty?, ...}` |
 | POST | `/invoices/:id/cancel` | ADMIN, MANAGER, ACCOUNTING | ยกเลิกใบแจ้งหนี้ |
 | POST | `/invoices/:id/deliveries` | ทุกคน (REP เฉพาะพื้นที่) | บันทึกการจัดส่ง |
 | DELETE | `/invoices/:invoiceId/deliveries/:deliveryId` | ADMIN, MANAGER | ลบประวัติการจัดส่งที่ไม่ถูกต้อง |
 
-ค่า `state`: `NOT_SENT` (ยังไม่ส่ง), `SENT` (ส่งแล้ว), `PARTIAL` (รับเช็คบางส่วน), `AWAITING_CLEARANCE` (ได้เช็คครบแต่เงินยังไม่เข้า), `PAID` (เงินเข้าครบ), `CANCELLED`
+- `invoiceNo` ผู้ใช้พิมพ์เอง บังคับส่งตอนสร้าง ห้ามซ้ำกับใบอื่นรวมใบที่ยกเลิก ถ้าซ้ำตอบ 409 แก้ผ่าน PATCH ได้
+
+ค่า `sort` (ใช้เมื่อส่ง `page_size`): `issueDate` (ค่าเริ่มต้น), `dueDate`, `totalAmount`, `outstandingAmount`, `daysOverdue` ส่วน `dir`: `asc` หรือ `desc` (ค่าเริ่มต้น)
+
+ค่า `state`: `SENT_UNPAID` (ใช้กรองอย่างเดียว รวม `SENT`, `PARTIAL`, `AWAITING_CLEARANCE`), `NOT_SENT` (ยังไม่ส่ง), `SENT` (ส่งแล้ว), `PARTIAL` (รับเช็คบางส่วน), `AWAITING_CLEARANCE` (ได้เช็คครบแต่เงินยังไม่เข้า), `PAID` (เงินเข้าครบ), `CANCELLED`
 
 - `outstandingAmount` ยอดค้างจริง = ยอดใบ − เช็คที่สถานะ `CLEARED` เท่านั้น
 - `unallocatedAmount` ยอดที่ยังรับเช็คมาตัดได้ = ยอดใบ − เช็คที่รับแล้วทุกใบที่ไม่เด้งหรือถูกคืน
@@ -142,9 +151,9 @@ body บันทึกการจัดส่ง
 
 | Method | Path | สิทธิ์ | คำอธิบาย |
 | --- | --- | --- | --- |
-| GET | `/cheques?search&status&hospital_id&rep_id&date_from&date_to&not_at_company=true` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการเช็ค |
+| GET | `/cheques?search&status&hospital_id&rep_id&province&date_from&date_to&not_at_company=true` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการเช็ค |
 | GET | `/cheques/:id` | ทุกคน (REP เฉพาะพื้นที่ หรือเช็คที่ตัวเองรับ) | รายละเอียด + รายการตัดชำระ + ไฟล์แนบ |
-| POST | `/cheques` | ADMIN, MANAGER, ACCOUNTING, REP | บันทึกเช็ค + ตัดชำระ (REP บันทึกเป็นผู้รับเช็คเองเสมอ) |
+| POST | `/cheques` | ADMIN, MANAGER, ACCOUNTING, REP | บันทึกเช็ค + ตัดชำระ ส่ง `status` `depositedDate` `clearedDate` ได้ถ้าบันทึกย้อนหลัง (REP บันทึกเป็นผู้รับเช็คเองเสมอ) |
 | PATCH | `/cheques/:id` | ADMIN, MANAGER, ACCOUNTING | แก้สถานะ / วันที่ถึงบริษัท / วันที่นำฝาก (`depositedDate`) / วันที่เงินเข้า (`clearedDate`) / หมายเหตุ |
 
 body บันทึกเช็ค

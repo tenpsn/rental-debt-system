@@ -5,14 +5,14 @@ import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
 import { Hospital, Region } from '../core/models';
-import { RepSelectComponent } from '../core/ui.components';
+import { RepSelectComponent, TableStateComponent } from '../core/ui.components';
 import { HospitalFormComponent } from '../core/hospital-form.component';
-import { debounce } from '../core/page-helpers';
+import { ListLoader, debounce } from '../core/page-helpers';
 
 @Component({
   selector: 'app-hospitals',
   standalone: true,
-  imports: [CommonModule, FormsModule, PagerComponent, HospitalFormComponent, RepSelectComponent],
+  imports: [CommonModule, FormsModule, PagerComponent, HospitalFormComponent, RepSelectComponent, TableStateComponent],
   template: `
     <div class="page-head">
       <div>
@@ -75,7 +75,7 @@ import { debounce } from '../core/page-helpers';
                 </td>
               </tr>
             } @empty {
-              <tr><td colspan="7" class="empty">ไม่พบข้อมูล</td></tr>
+              <tr app-table-state [cols]="7" [loading]="list.loading()" [error]="list.error()" empty="ไม่พบข้อมูล"></tr>
             }
           </tbody>
         </table>
@@ -94,7 +94,8 @@ export class HospitalsComponent {
 
   readonly hospitals = signal<Hospital[]>([]);
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
-  readonly pager = new Pager(this.hospitals, 10);
+  readonly list = new ListLoader();
+  readonly pager = new Pager(this.hospitals, 10, () => this.list);
   readonly regions = signal<Region[]>([]);
   readonly formOpen = signal(false);
   readonly editing = signal<Hospital | null>(null);
@@ -115,7 +116,8 @@ export class HospitalsComponent {
   }
 
   load() {
-    this.api.hospitals({ search: this.search, region_id: this.regionId, rep_id: this.repId }).subscribe((rows) => this.hospitals.set(rows));
+    const request = this.api.hospitals({ search: this.search, region_id: this.regionId, rep_id: this.repId });
+    this.list.run(request, (rows) => this.hospitals.set(rows));
   }
 
   openCreate() {
