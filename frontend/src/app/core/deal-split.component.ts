@@ -3,7 +3,7 @@ import { DecimalPipe } from '@angular/common';
 import { KpiDeal, Overview } from './models';
 import { compactBaht } from './format';
 
-// บรรทัดเช่าและขายในกล่องสรุป งาน Outsource ขึ้นแยกบรรทัดเฉพาะเมื่อมียอด
+// บรรทัดเช่าและขายในกล่องสรุป งานจ้างขึ้นแยกบรรทัดเฉพาะเมื่อมียอด
 @Component({
   selector: 'app-deal-split',
   standalone: true,
@@ -34,7 +34,7 @@ export class DealSplitComponent {
   readonly compactBaht = compactBaht;
 
   readonly rows = computed(() => {
-    const { rent, sale, other } = this.deals();
+    const { rent, sale, outsource } = this.deals();
     const countKey = this.countKey();
     const toRow = (label: string, deal: KpiDeal) => ({
       label,
@@ -42,7 +42,7 @@ export class DealSplitComponent {
       amount: deal[this.amountKey()],
     });
     const rows = [toRow('เช่า', rent), toRow('ขาย', sale)];
-    const rest = toRow('Outsource', other);
+    const rest = toRow('งานจ้าง', outsource);
     return rest.count || rest.amount ? [...rows, rest] : rows;
   });
 }

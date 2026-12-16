@@ -298,7 +298,7 @@ export class DashboardComponent {
   readonly categorySort = new TableSort<CategorySortKey>();
   readonly uninvoicedSort = new TableSort<'estimatedAmount' | 'daysOverdue'>('daysOverdue');
   readonly sortedReps = computed(() => this.repSort.apply(this.overview()?.byRep[this.repTab()] ?? []));
-  // แต่ละตารางเลือกเช่า ขาย หรือรวมแยกกัน
+  // แต่ละตารางเลือกเช่า ขาย งานจ้าง หรือรวมแยกกัน
   readonly categoryTab = signal<DealKey>('all');
   readonly agingTab = signal<DealKey>('all');
   readonly repTab = signal<DealKey>('all');

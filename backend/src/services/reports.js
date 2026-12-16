@@ -29,6 +29,8 @@ class Params {
 }
 
 const SALE_CONTRACT = "c.contract_type::text IN ('SALE', 'PURCHASE_ORDER')";
+// สัญญาในระบบมีแค่เช่ากับขาย งานจ้างจึงไม่มีงวดของสัญญา
+const CONTRACT_OF_DEAL = { SALE: SALE_CONTRACT, RENT: `NOT ${SALE_CONTRACT}`, OUTSOURCE: 'FALSE' };
 
 // ขอบเขตข้อมูลตามภาค จังหวัด ผู้แทน โรงพยาบาล สัญญา และหมวดหมู่
 // idColumn คือรหัสใบแจ้งหนี้หรือรหัสสัญญา ใช้กรองหมวดหมู่และเช่าหรือขาย ตามรายการที่แยกไว้แล้ว
@@ -38,7 +40,7 @@ function scopeClause(p, { repId, province, hospitalId, contractId, deal, invoice
   const ids = byContract ? contractIds : invoiceIds;
   if (idColumn && ids) parts.push(`${idColumn} = ANY(${p.add(ids)}::uuid[])`);
   // งวดสัญญายังไม่มีใบแจ้งหนี้ จึงแบ่งเช่ากับขายตามประเภทของสัญญา
-  if (byContract && deal) parts.push(deal === 'SALE' ? SALE_CONTRACT : `NOT ${SALE_CONTRACT}`);
+  if (byContract && deal) parts.push(CONTRACT_OF_DEAL[deal]);
   if (repId) parts.push(`${prefix}.rep_id = ${p.add(repId)}`);
   // NONE คือโรงพยาบาลที่ยังไม่ระบุจังหวัด
   if (province === 'NONE') parts.push(`COALESCE(TRIM(${prefix}.province), '') = ''`);
@@ -404,7 +406,7 @@ export function createReportsService(db) {
     return rows;
   }
 
-  /** สรุปตามกลุ่มสินค้า แยกเป็นเช่า ขาย และรวม พร้อมยอดเช่าและขายของกล่องสรุป */
+  /** สรุปตามกลุ่มสินค้า แยกเป็นเช่า ขาย งานจ้าง และรวม พร้อมยอดของกล่องสรุป */
   async function byCategory(filters, classes) {
     const p = new Params();
     const filter = scopeClause(p, filters, 'h', 'v.id');
@@ -429,9 +431,9 @@ export function createReportsService(db) {
 
     const newTotals = () => ({ count: 0, amount: 0, received: 0, wht: 0, outstanding: 0, outstandingCount: 0 });
     const newTab = () => new Map(classes.groups.map((g) => [g.code, newTotals()]));
-    const tabs = { RENT: newTab(), SALE: newTab(), ALL: newTab() };
+    const tabs = { RENT: newTab(), SALE: newTab(), OUTSOURCE: newTab(), ALL: newTab() };
     const newDeal = () => ({ ...newTotals(), pendingAmount: 0, cheques: new Set() });
-    const deals = { RENT: newDeal(), SALE: newDeal(), OTHER: newDeal() };
+    const deals = { RENT: newDeal(), SALE: newDeal(), OUTSOURCE: newDeal() };
     const pendingCheques = new Set();
     const addInvoice = (t, r) => {
       t.count += 1;
@@ -442,11 +444,12 @@ export function createReportsService(db) {
       if (num(r.outstanding_amount) > 0) t.outstandingCount += 1;
     };
     for (const r of rows) {
-      const { groupCode: group, deal, isNma: nma } = groupOf(classes, r.id);
-      for (const tab of deal ? [tabs[deal], tabs.ALL] : [tabs.ALL]) {
+      const { groupCode: group, deal: found, isNma: nma } = groupOf(classes, r.id);
+      const deal = found ?? 'OUTSOURCE';
+      for (const tab of [tabs[deal], tabs.ALL]) {
         for (const code of nma ? [group, NMA_GROUP.code] : [group]) addInvoice(tab.get(code), r);
       }
-      const dealTotals = deals[deal ?? 'OTHER'];
+      const dealTotals = deals[deal];
       addInvoice(dealTotals, r);
       dealTotals.pendingAmount += num(r.pending_cheque_amount);
       for (const id of r.pending_cheque_ids ?? []) {
@@ -469,10 +472,11 @@ export function createReportsService(db) {
         collectionRate: collectionRateOf(t.received, t.amount, t.wht),
       };
     };
-    // กลุ่ม OUTSOURCE ไม่แบ่งเช่าหรือขาย จึงแสดงเฉพาะแท็บรวม
     // หมวดที่เพิ่มเองและปิดใช้งานแล้ว แสดงเฉพาะเมื่อยังมีใบอยู่
     const groups = classes.groups.filter((g) => g.isActive !== false || tabs.ALL.get(g.code).count > 0);
     const dealGroups = groups.filter((g) => g.code !== OUTSOURCE_GROUP);
+    // แท็บงานจ้างแสดงกลุ่ม OUTSOURCE และหมวดอื่นที่มีใบงานจ้างอยู่
+    const outsourceGroups = groups.filter((g) => g.code === OUTSOURCE_GROUP || tabs.OUTSOURCE.get(g.code).count > 0);
     const toDeal = (t) => ({
       invoiceCount: t.count,
       invoiceAmount: round2(t.amount),
@@ -486,9 +490,10 @@ export function createReportsService(db) {
       categories: {
         rent: dealGroups.map((g) => toRow(tabs.RENT, g)),
         sale: dealGroups.map((g) => toRow(tabs.SALE, g)),
+        outsource: outsourceGroups.map((g) => toRow(tabs.OUTSOURCE, g)),
         all: groups.map((g) => toRow(tabs.ALL, g)),
       },
-      deals: { rent: toDeal(deals.RENT), sale: toDeal(deals.SALE), other: toDeal(deals.OTHER) },
+      deals: { rent: toDeal(deals.RENT), sale: toDeal(deals.SALE), outsource: toDeal(deals.OUTSOURCE) },
       pendingChequeCount: pendingCheques.size,
     };
   }
@@ -497,12 +502,12 @@ export function createReportsService(db) {
     const classes = await classifyInvoices(db);
     const scopeOf = (tab) => ({ ...filters, ...idFilters(classes, { tab, category: filters.category }) });
     const everyDeal = scopeOf('all');
-    // ตัวเลขชุดเดียวกันสำหรับปุ่มเช่า ขาย และรวม
+    // ตัวเลขชุดเดียวกันสำหรับปุ่มเช่า ขาย งานจ้าง และรวม
     const perDeal = async (report) => {
-      const [all, rent, sale] = await Promise.all([
-        report(everyDeal), report(scopeOf('rent')), report(scopeOf('sale')),
+      const [all, rent, sale, outsource] = await Promise.all([
+        report(everyDeal), report(scopeOf('rent')), report(scopeOf('sale')), report(scopeOf('outsource')),
       ]);
-      return { rent, sale, all };
+      return { rent, sale, outsource, all };
     };
     const repsByDebt = async (scope) =>
       (await grouped(scope, 'rep')).sort((a, b) => b.awaitingAmount - a.awaitingAmount);
@@ -529,7 +534,7 @@ export function createReportsService(db) {
       kpiByDeal: {
         rent: { ...groups.deals.rent, ...periods.rent },
         sale: { ...groups.deals.sale, ...periods.sale },
-        other: { ...groups.deals.other, dueNotInvoicedPeriods: 0, dueNotInvoicedAmount: 0 },
+        outsource: { ...groups.deals.outsource, dueNotInvoicedPeriods: 0, dueNotInvoicedAmount: 0 },
       },
       byCategory: groups.categories,
       aging: age,

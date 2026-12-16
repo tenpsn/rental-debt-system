@@ -6,7 +6,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { Category, DealKey, LedgerRow, User } from '../core/models';
-import { DealTabsComponent } from '../core/deal-tabs.component';
+import { DEAL_LABEL, DealTabsComponent } from '../core/deal-tabs.component';
 import { MonthRangeComponent } from '../core/month-input.component';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { EXCEL_DATE, EXCEL_MONEY, EXCEL_MONEY4, ExcelColumn, addTableSheet, excelDate, exportWorkbook } from '../core/excel';
@@ -259,7 +259,7 @@ export class InvoiceReportComponent {
   // สรุปตัวกรองที่เลือกไว้เป็นข้อความเดียว ตัวไหนไม่ได้เลือกไม่ต้องใส่
   filterLabel() {
     const parts = this.area.labels(this.reps());
-    if (this.dealTab !== 'all') parts.push(`ประเภท: ${this.dealTab === 'rent' ? 'เช่า' : 'ขาย'}`);
+    if (this.dealTab !== 'all') parts.push(`ประเภท: ${DEAL_LABEL[this.dealTab]}`);
     if (this.category) {
       const name = (code: string) => {
         const c = this.categories().find((x) => x.code === code);

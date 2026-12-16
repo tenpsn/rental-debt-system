@@ -404,6 +404,8 @@ CREATE TABLE IF NOT EXISTS product_categories (
   is_active   BOOLEAN NOT NULL DEFAULT TRUE,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- ข้อความบอกว่าหมวดนี้มีอะไรบ้าง ใช้กับหมวดที่ผู้ใช้เพิ่มเอง
+ALTER TABLE product_categories ADD COLUMN IF NOT EXISTS description TEXT;
 INSERT INTO product_categories (code, name, sort_order) VALUES
   ('CR', 'XRAY CR + PACS', 1),
   ('DENTAL', 'XRAY ฟัน', 2),

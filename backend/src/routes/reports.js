@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../lib/errors.js';
 import { authorize } from '../middleware/auth.js';
 import { createReportsService } from '../services/reports.js';
-import { classifyInvoices, idFilters } from '../services/invoice-deal.js';
+import { classifyInvoices, idFilters, isDealTab } from '../services/invoice-deal.js';
 import { docKey, lookupDocRefs } from '../lib/doc-ref.js';
 import { Filters } from '../lib/query.js';
 
@@ -27,11 +27,11 @@ function filtersFrom(req) {
 export default function reportRoutes(db) {
   const router = Router();
   const reports = createReportsService(db);
-  // ตัวกรองทั่วไป รวมกับหมวดหมู่และปุ่มเช่า ขาย รวม ไม่ได้เลือกสองอย่างนี้ไม่ต้องแยกหมวด
+  // ตัวกรองทั่วไป รวมกับหมวดหมู่และปุ่มเช่า ขาย งานจ้าง รวม ไม่ได้เลือกสองอย่างนี้ไม่ต้องแยกหมวด
   const scopedFilters = async (req) => {
     const filters = filtersFrom(req);
     const { deal: tab } = req.query;
-    if (!filters.category && tab !== 'rent' && tab !== 'sale') return filters;
+    if (!filters.category && !isDealTab(tab)) return filters;
     return { ...filters, ...idFilters(await classifyInvoices(db), { tab, category: filters.category }) };
   };
 

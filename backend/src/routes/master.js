@@ -44,6 +44,8 @@ const categorySchema = z.object({
   code: z.string().trim().min(1, 'กรุณากรอกรหัสหมวดหมู่').max(40)
     .refine((v) => !/^NOT:/i.test(v), 'รหัสหมวดหมู่ขึ้นต้นด้วย NOT: ไม่ได้'),
   name: z.string().trim().min(1, 'กรุณากรอกชื่อหมวดหมู่').max(200),
+  // ข้อความในช่อง มีอะไรบ้าง เว้นว่างได้
+  rule: z.string().trim().max(500).optional().nullable().transform((v) => (v === '' ? null : v)),
   isActive: z.boolean().optional(),
 });
 
@@ -199,8 +201,8 @@ export default function masterRoutes(db) {
       const b = parse(categorySchema, req.body);
       assertCustomCode(b.code);
       const { rowCount } = await db.query(
-        `INSERT INTO product_categories (code, name) VALUES ($1,$2) ON CONFLICT (code) DO NOTHING`,
-        [b.code, b.name],
+        `INSERT INTO product_categories (code, name, description) VALUES ($1,$2,$3) ON CONFLICT (code) DO NOTHING`,
+        [b.code, b.name, b.rule ?? null],
       );
       if (!rowCount) throw ApiError.conflict('รหัสหมวดหมู่นี้มีอยู่แล้ว');
       await audit(db, req, { action: 'CREATE', entityType: 'CATEGORY', entityId: b.code, payload: b });
@@ -217,7 +219,7 @@ export default function masterRoutes(db) {
       if (b.code) assertCustomCode(b.code);
       await updateRow(db, {
         table: 'product_categories', keyColumn: 'code', key: req.params.code, body: b,
-        map: { code: 'code', name: 'name', isActive: 'is_active' }, notFound: 'ไม่พบหมวดหมู่',
+        map: { code: 'code', name: 'name', rule: 'description', isActive: 'is_active' }, notFound: 'ไม่พบหมวดหมู่',
       });
       await audit(db, req, { action: 'UPDATE', entityType: 'CATEGORY', entityId: req.params.code, payload: b });
       res.json({ ok: true });

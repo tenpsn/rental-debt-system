@@ -64,6 +64,10 @@ import { ActiveSwitchComponent, TableStateComponent } from '../core/ui.component
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <div class="field"><label>รหัส</label><input [(ngModel)]="form.code" placeholder="เช่น CT" /></div>
             <div class="field"><label>ชื่อ</label><input [(ngModel)]="form.name" placeholder="เช่น เครื่อง CT" /></div>
+            <div class="field">
+              <label>มีอะไรบ้าง (ไม่ใส่ก็ได้)</label>
+              <textarea rows="2" maxlength="500" [(ngModel)]="form.rule" placeholder="เช่น เครื่อง CT 64 สไลซ์ และอุปกรณ์ของเครื่อง CT"></textarea>
+            </div>
             @if (editingCode) {
               <app-active-switch [(on)]="form.isActive" label="เปิดใช้งานหมวดหมู่"
                                  onText="เลือกใช้ในใบแจ้งหนี้ได้" offText="ปิดอยู่ เลือกใช้ในใบแจ้งหนี้ใหม่ไม่ได้" />
@@ -89,7 +93,7 @@ export class CategoriesComponent {
   readonly busy = signal(false);
 
   editingCode: string | null = null;
-  form = { code: '', name: '', isActive: true };
+  form = { code: '', name: '', rule: '', isActive: true };
 
   constructor() {
     this.load();
@@ -101,13 +105,13 @@ export class CategoriesComponent {
 
   openNew() {
     this.editingCode = null;
-    this.form = { code: '', name: '', isActive: true };
+    this.form = { code: '', name: '', rule: '', isActive: true };
     this.formOpen.set(true);
   }
 
   openEdit(c: Category) {
     this.editingCode = c.code;
-    this.form = { code: c.code, name: c.name, isActive: c.isActive };
+    this.form = { code: c.code, name: c.name, rule: c.rule, isActive: c.isActive };
     this.formOpen.set(true);
   }
 
@@ -116,6 +120,7 @@ export class CategoriesComponent {
     const body = {
       code: this.form.code.trim().toUpperCase(),
       name: this.form.name.trim(),
+      rule: this.form.rule.trim(),
       ...(this.editingCode ? { isActive: this.form.isActive } : {}),
     };
     const req = this.editingCode ? this.api.updateCategory(this.editingCode, body) : this.api.createCategory(body);

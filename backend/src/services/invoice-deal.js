@@ -1,14 +1,13 @@
 import { GROUPS, NMA_GROUP, OTHER_GROUP, classifyInvoice, isMainRental, isNma, isReservedCode } from '../lib/invoice-group.js';
 
 // ค่าจากปุ่มในหน้าเว็บ คู่กับประเภทของใบ ค่าอื่นคือรวมทุกใบ
-const DEAL_OF_TAB = { rent: 'RENT', sale: 'SALE' };
+const DEAL_OF_TAB = { rent: 'RENT', sale: 'SALE', outsource: 'OUTSOURCE' };
+export const isDealTab = (tab) => Object.hasOwn(DEAL_OF_TAB, tab ?? '');
 
 // หมวดเดิมของสัญญา ใช้เมื่อสัญญายังไม่มีใบแจ้งหนี้ให้ดูรายละเอียดสินค้า
 const GROUP_OF_OLD_CATEGORY = { CR: 'DR/PACS', NMA: 'DR/PACS', DENTAL: 'DENTAL' };
 
 const UNKNOWN = { group: OTHER_GROUP, deal: 'SALE', nma: false, picked: null };
-
-const CUSTOM_RULE = 'หมวดที่เพิ่มเอง เลือกได้ตอนกรอกหรือแก้ไขใบแจ้งหนี้';
 
 /** แยกหมวดและเช่าหรือขายของทุกใบ ไม่ขึ้นกับตัวกรอง หมวดของใบจะได้ไม่เปลี่ยนไปมา */
 export async function classifyInvoices(db) {
@@ -21,11 +20,11 @@ export async function classifyInvoices(db) {
       `SELECT c.id, c.title, c.category_code, h.name AS hospital_name
          FROM contracts c JOIN hospitals h ON h.id = c.hospital_id`,
     ),
-    db.query('SELECT code, name, is_active FROM product_categories ORDER BY created_at, code'),
+    db.query('SELECT code, name, description, is_active FROM product_categories ORDER BY created_at, code'),
   ]);
   // หมวดที่ผู้ใช้เพิ่มเอง ใบที่เลือกหมวดนี้ไว้ใช้ตามที่เลือก ใบอื่นระบบจัดให้
   const custom = saved.rows.filter((c) => !isReservedCode(c.code)).map((c) => ({
-    code: c.code, name: c.name, rule: CUSTOM_RULE, isCustom: true, isActive: c.is_active,
+    code: c.code, name: c.name, rule: c.description ?? '', isCustom: true, isActive: c.is_active,
   }));
   const customCodes = new Set(custom.map((c) => c.code));
   const renterNames = [...new Set(rows.filter((r) => isMainRental(r.description)).map((r) => r.hospital_name))];
@@ -66,14 +65,14 @@ function categoryMatcher(category) {
   return except ? (x) => !inGroup(x) : inGroup;
 }
 
-/** รหัสใบและรหัสสัญญาตามหมวดและปุ่มเช่า ขาย ที่เลือก ไม่ได้เลือกอะไรคืนค่าว่าง คือไม่ต้องกรอง */
+/** รหัสใบและรหัสสัญญาตามหมวดและปุ่มเช่า ขาย งานจ้าง ที่เลือก ไม่ได้เลือกอะไรคืนค่าว่าง คือไม่ต้องกรอง */
 export function idFilters({ byId, byContract }, { tab, category } = {}) {
-  const deal = DEAL_OF_TAB[tab];
+  const deal = isDealTab(tab) ? DEAL_OF_TAB[tab] : undefined;
   const matches = categoryMatcher(category);
   return {
     deal,
     invoiceIds: deal || category
-      ? [...byId].filter(([, x]) => (!deal || x.deal === deal) && matches(x)).map(([id]) => id)
+      ? [...byId].filter(([, x]) => (!deal || (x.deal ?? 'OUTSOURCE') === deal) && matches(x)).map(([id]) => id)
       : null,
     contractIds: category
       ? [...byContract].filter(([, list]) => list.some(matches)).map(([id]) => id)

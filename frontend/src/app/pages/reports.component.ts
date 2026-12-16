@@ -9,7 +9,7 @@ import {
   AgingRow, DealKey, DeliveryCoverageRow, GroupRow, UninvoicedPeriod, UnpaidInvoice, User,
 } from '../core/models';
 import { NO_DATE_COLOR, baht, bucketColor, bucketOfMonths, compactBaht, dayNumber, endOfMonth, monthRangeLabel, monthRangeParams, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
-import { DealTabsComponent } from '../core/deal-tabs.component';
+import { DEAL_LABEL, DealTabsComponent } from '../core/deal-tabs.component';
 import { MonthRangeComponent } from '../core/month-input.component';
 import type { Workbook } from 'exceljs';
 import { EXCEL_COUNT, EXCEL_DATE, EXCEL_MONEY, ExcelColumn, addTableSheet, excelDate, exportWorkbook } from '../core/excel';
@@ -307,7 +307,7 @@ export class ReportsComponent {
   readonly auth = inject(AuthService);
 
   readonly tab = signal<Tab>('rep');
-  // ปุ่มเช่า ขาย รวม เลือกครั้งเดียวใช้กับทุกแท็บที่มีปุ่มนี้
+  // ปุ่มเช่า ขาย งานจ้าง รวม เลือกครั้งเดียวใช้กับทุกแท็บที่มีปุ่มนี้
   dealTab: DealKey = 'all';
   readonly groups = signal<GroupRow[]>([]);
   readonly aging = signal<AgingRow[]>([]);
@@ -482,7 +482,7 @@ export class ReportsComponent {
 
   private dealLabel(): string[] {
     if (this.dealTab === 'all') return [];
-    return [`ประเภท: ${this.dealTab === 'rent' ? 'เช่า' : 'ขาย'}`];
+    return [`ประเภท: ${DEAL_LABEL[this.dealTab]}`];
   }
 
   // แท็บนี้มีข้อมูลให้ดาวน์โหลดหรือยัง

@@ -431,8 +431,8 @@ export interface Overview {
   aging: ByDeal<AgingRow[]>;
   byRep: ByDeal<GroupRow[]>;
   byCategory: ByDeal<CategoryRow[]>;
-  // ตัวเลขในกล่องสรุป แยกเป็นเช่า ขาย และ OUTSOURCE
-  kpiByDeal: { rent: KpiDeal; sale: KpiDeal; other: KpiDeal };
+  // ตัวเลขในกล่องสรุป แยกเป็นเช่า ขาย และงานจ้าง
+  kpiByDeal: { rent: KpiDeal; sale: KpiDeal; outsource: KpiDeal };
 }
 
 export interface KpiDeal {
@@ -447,8 +447,8 @@ export interface KpiDeal {
   pendingChequeAmount: number;
 }
 
-// ข้อมูลที่แยกตามปุ่ม เช่า ขาย และรวม
-export type DealKey = 'rent' | 'sale' | 'all';
+// ข้อมูลที่แยกตามปุ่ม เช่า ขาย งานจ้าง และรวม
+export type DealKey = 'rent' | 'sale' | 'outsource' | 'all';
 export type ByDeal<T> = Record<DealKey, T>;
 
 export interface CategoryRow {
