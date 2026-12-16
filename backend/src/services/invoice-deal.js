@@ -1,0 +1,88 @@
+import { GROUPS, NMA_GROUP, OTHER_GROUP, classifyInvoice, isMainRental, isNma, isReservedCode } from '../lib/invoice-group.js';
+
+// ค่าจากปุ่มในหน้าเว็บ คู่กับประเภทของใบ ค่าอื่นคือรวมทุกใบ
+const DEAL_OF_TAB = { rent: 'RENT', sale: 'SALE' };
+
+// หมวดเดิมของสัญญา ใช้เมื่อสัญญายังไม่มีใบแจ้งหนี้ให้ดูรายละเอียดสินค้า
+const GROUP_OF_OLD_CATEGORY = { CR: 'DR/PACS', NMA: 'DR/PACS', DENTAL: 'DENTAL' };
+
+const UNKNOWN = { group: OTHER_GROUP, deal: 'SALE', nma: false, picked: null };
+
+const CUSTOM_RULE = 'หมวดที่เพิ่มเอง เลือกได้ตอนกรอกหรือแก้ไขใบแจ้งหนี้';
+
+/** แยกหมวดและเช่าหรือขายของทุกใบ ไม่ขึ้นกับตัวกรอง หมวดของใบจะได้ไม่เปลี่ยนไปมา */
+export async function classifyInvoices(db) {
+  const [{ rows }, contracts, saved] = await Promise.all([
+    db.query(
+      `SELECT i.id, i.hospital_id, i.contract_id, h.name AS hospital_name, i.description, i.category_code
+         FROM invoices i JOIN hospitals h ON h.id = i.hospital_id`,
+    ),
+    db.query(
+      `SELECT c.id, c.title, c.category_code, h.name AS hospital_name
+         FROM contracts c JOIN hospitals h ON h.id = c.hospital_id`,
+    ),
+    db.query('SELECT code, name, is_active FROM product_categories ORDER BY created_at, code'),
+  ]);
+  // หมวดที่ผู้ใช้เพิ่มเอง ใบที่เลือกหมวดนี้ไว้ใช้ตามที่เลือก ใบอื่นระบบจัดให้
+  const custom = saved.rows.filter((c) => !isReservedCode(c.code)).map((c) => ({
+    code: c.code, name: c.name, rule: CUSTOM_RULE, isCustom: true, isActive: c.is_active,
+  }));
+  const customCodes = new Set(custom.map((c) => c.code));
+  const renterNames = [...new Set(rows.filter((r) => isMainRental(r.description)).map((r) => r.hospital_name))];
+  // โรงพยาบาลเดียวกันบางแห่งมีทั้งชื่อย่อและชื่อเต็ม จึงเทียบจากต้นชื่อ
+  const rentsMain = new Map();
+  const byId = new Map();
+  const byContract = new Map();
+  for (const r of rows) {
+    if (!rentsMain.has(r.hospital_id)) {
+      rentsMain.set(r.hospital_id, renterNames.some((full) => full.startsWith(r.hospital_name.trim())));
+    }
+    const auto = classifyInvoice(r.description, rentsMain.get(r.hospital_id));
+    const picked = customCodes.has(r.category_code) ? r.category_code : null;
+    const nma = isNma({
+      categoryCode: r.category_code, hospitalName: r.hospital_name, description: r.description, group: auto.group,
+    });
+    const found = { group: picked ?? auto.group, deal: auto.deal, nma, picked };
+    byId.set(r.id, found);
+    if (r.contract_id) byContract.set(r.contract_id, [...(byContract.get(r.contract_id) ?? []), found]);
+  }
+  // สัญญาใช้หมวดของใบแจ้งหนี้ในสัญญา ถ้ายังไม่มีใบให้ดูจากชื่อสัญญา แล้วจึงดูหมวดเดิม
+  for (const c of contracts.rows) {
+    if (byContract.has(c.id)) continue;
+    const fromTitle = classifyInvoice(`เช่า ${c.title ?? ''}`).group;
+    const nma = isNma({ categoryCode: c.category_code, hospitalName: c.hospital_name, description: c.title });
+    const group = fromTitle !== OTHER_GROUP ? fromTitle : GROUP_OF_OLD_CATEGORY[c.category_code] ?? OTHER_GROUP;
+    byContract.set(c.id, [{ group, deal: null, nma }]);
+  }
+  return { byId, byContract, groups: [...GROUPS, ...custom, NMA_GROUP] };
+}
+
+// ตัวเลือกหมวดมี 2 แบบ คือชื่อหมวด และ NOT: ตามด้วยชื่อหมวด คือทุกหมวดยกเว้นหมวดนั้น
+function categoryMatcher(category) {
+  if (!category) return () => true;
+  const except = category.startsWith('NOT:');
+  const code = except ? category.slice(4) : category;
+  const inGroup = (x) => (code === NMA_GROUP.code ? x.nma : x.group === code);
+  return except ? (x) => !inGroup(x) : inGroup;
+}
+
+/** รหัสใบและรหัสสัญญาตามหมวดและปุ่มเช่า ขาย ที่เลือก ไม่ได้เลือกอะไรคืนค่าว่าง คือไม่ต้องกรอง */
+export function idFilters({ byId, byContract }, { tab, category } = {}) {
+  const deal = DEAL_OF_TAB[tab];
+  const matches = categoryMatcher(category);
+  return {
+    deal,
+    invoiceIds: deal || category
+      ? [...byId].filter(([, x]) => (!deal || x.deal === deal) && matches(x)).map(([id]) => id)
+      : null,
+    contractIds: category
+      ? [...byContract].filter(([, list]) => list.some(matches)).map(([id]) => id)
+      : null,
+  };
+}
+
+/** หมวด เช่าหรือขาย และโคราช ของใบเดียว ส่งให้หน้าเว็บแสดง */
+export function groupOf({ byId }, invoiceId) {
+  const { group, deal, nma, picked } = byId.get(invoiceId) ?? UNKNOWN;
+  return { groupCode: group, deal, isNma: nma, pickedCategory: picked };
+}

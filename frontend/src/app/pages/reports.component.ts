@@ -6,9 +6,10 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import {
-  AgingRow, DeliveryCoverageRow, GroupRow, UninvoicedPeriod, UnpaidInvoice, User,
+  AgingRow, DealKey, DeliveryCoverageRow, GroupRow, UninvoicedPeriod, UnpaidInvoice, User,
 } from '../core/models';
 import { NO_DATE_COLOR, baht, bucketColor, bucketOfMonths, compactBaht, dayNumber, endOfMonth, monthRangeLabel, monthRangeParams, percent, thaiDate, thaiDateShort, todayIso } from '../core/format';
+import { DealTabsComponent } from '../core/deal-tabs.component';
 import { MonthRangeComponent } from '../core/month-input.component';
 import type { Workbook } from 'exceljs';
 import { EXCEL_COUNT, EXCEL_DATE, EXCEL_MONEY, ExcelColumn, addTableSheet, excelDate, exportWorkbook } from '../core/excel';
@@ -32,7 +33,7 @@ type UnpaidSortKey = 'issueDay' | 'dueDay' | 'totalAmount' | 'outstandingAmount'
 @Component({
   selector: 'app-reports',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, PagerComponent, AreaFilterComponent, SortHeaderComponent, TableStateComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, PagerComponent, AreaFilterComponent, SortHeaderComponent, TableStateComponent, DealTabsComponent],
   template: `
     <ng-template #excelButton>
       <span class="row no-print" style="gap:8px">
@@ -50,7 +51,10 @@ type UnpaidSortKey = 'issueDay' | 'dueDay' | 'totalAmount' | 'outstandingAmount'
 
     <div class="page-head no-print">
       <div>
-        <h1>รายงานสรุปหนี้</h1>
+        <div class="row wrap" style="gap:12px">
+          <h1>รายงานสรุปหนี้</h1>
+          <app-deal-tabs [(value)]="dealTab" (valueChange)="loadAll()" />
+        </div>
         <p>สรุปภาพรวม แยกตามผู้แทน/โรงพยาบาล อายุหนี้ และรายการที่ยังไม่ได้ดำเนินการ</p>
       </div>
     </div>
@@ -122,7 +126,9 @@ type UnpaidSortKey = 'issueDay' | 'dueDay' | 'totalAmount' | 'outstandingAmount'
     @if (tab() === 'aging') {
       <div class="grid" style="grid-template-columns:1fr 1.4fr;align-items:start">
         <div class="card">
-          <div class="card-head"><h2>ช่วงอายุหนี้</h2></div>
+          <div class="card-head">
+            <h2>ช่วงอายุหนี้</h2>
+          </div>
           <div class="card-body">
             @for (a of aging(); track a.bucket) {
               <div style="margin-bottom:14px">
@@ -301,6 +307,8 @@ export class ReportsComponent {
   readonly auth = inject(AuthService);
 
   readonly tab = signal<Tab>('rep');
+  // ปุ่มเช่า ขาย รวม เลือกครั้งเดียวใช้กับทุกแท็บที่มีปุ่มนี้
+  dealTab: DealKey = 'all';
   readonly groups = signal<GroupRow[]>([]);
   readonly aging = signal<AgingRow[]>([]);
   readonly delivery = signal<DeliveryCoverageRow[]>([]);
@@ -378,6 +386,7 @@ export class ReportsComponent {
       ...monthRangeParams(this.monthFrom, this.monthTo),
       rep_id: this.area.repId(),
       province: this.area.province(),
+      deal: this.dealTab,
     };
   }
 
@@ -406,14 +415,12 @@ export class ReportsComponent {
   loadAll() {
     const f = this.filters();
     // เปลี่ยนตัวกรองแล้วให้กลับไปหน้าแรกทุกตาราง
-    for (const pager of [this.groupPager, this.agingPager, this.deliveryPager, this.uninvoicedPager, this.unpaidPager]) {
-      pager.reset();
-    }
+    for (const pager of [this.groupPager, this.agingPager, this.unpaidPager, this.deliveryPager, this.uninvoicedPager]) pager.reset();
     this.loadGroups();
     this.loaders.aging.run(this.api.aging(f), (r) => this.aging.set(r));
+    this.loaders.unpaid.run(this.api.unpaidInvoices(f), (r) => this.unpaid.set(r));
     this.loaders.delivery.run(this.api.deliveryCoverage(f), (r) => this.delivery.set(r));
     this.loaders.uninvoiced.run(this.api.uninvoicedPeriods(f), (r) => this.uninvoiced.set(r));
-    this.loaders.unpaid.run(this.api.unpaidInvoices(f), (r) => this.unpaid.set(r));
   }
 
   // จำนวนเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนของวันที่ดูรายงาน
@@ -470,7 +477,12 @@ export class ReportsComponent {
 
   // ช่วงเดือน วันที่คิดยอดคงค้าง และตัวกรองผู้แทนกับจังหวัดที่เลือกไว้ ใช้ทั้งไฟล์ Excel และหัวรายงานตอนพิมพ์
   reportLabel() {
-    return [this.rangeLabel(), `ยอดคงค้าง ณ ${thaiDate(this.asOf)}`, ...this.area.labels(this.reps())].join(' · ');
+    return [this.rangeLabel(), `ยอดคงค้าง ณ ${thaiDate(this.asOf)}`, ...this.dealLabel(), ...this.area.labels(this.reps())].join(' · ');
+  }
+
+  private dealLabel(): string[] {
+    if (this.dealTab === 'all') return [];
+    return [`ประเภท: ${this.dealTab === 'rent' ? 'เช่า' : 'ขาย'}`];
   }
 
   // แท็บนี้มีข้อมูลให้ดาวน์โหลดหรือยัง

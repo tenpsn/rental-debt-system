@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../lib/errors.js';
 import { authorize } from '../middleware/auth.js';
 import { createReportsService } from '../services/reports.js';
+import { classifyInvoices, idFilters } from '../services/invoice-deal.js';
 import { docKey, lookupDocRefs } from '../lib/doc-ref.js';
 import { Filters } from '../lib/query.js';
 
@@ -26,49 +27,55 @@ function filtersFrom(req) {
 export default function reportRoutes(db) {
   const router = Router();
   const reports = createReportsService(db);
+  // ตัวกรองทั่วไป รวมกับหมวดหมู่และปุ่มเช่า ขาย รวม ไม่ได้เลือกสองอย่างนี้ไม่ต้องแยกหมวด
+  const scopedFilters = async (req) => {
+    const filters = filtersFrom(req);
+    const { deal: tab } = req.query;
+    if (!filters.category && tab !== 'rent' && tab !== 'sale') return filters;
+    return { ...filters, ...idFilters(await classifyInvoices(db), { tab, category: filters.category }) };
+  };
 
   router.get('/overview', asyncHandler(async (req, res) => {
     res.json(await reports.overview(filtersFrom(req)));
   }));
 
   router.get('/aging', asyncHandler(async (req, res) => {
-    res.json(await reports.aging(filtersFrom(req)));
+    res.json(await reports.aging(await scopedFilters(req)));
   }));
 
   router.get('/by-rep', asyncHandler(async (req, res) => {
-    res.json(await reports.grouped(filtersFrom(req), 'rep'));
+    res.json(await reports.grouped(await scopedFilters(req), 'rep'));
   }));
 
   router.get('/by-hospital', asyncHandler(async (req, res) => {
-    res.json(await reports.grouped(filtersFrom(req), 'hospital'));
+    res.json(await reports.grouped(await scopedFilters(req), 'hospital'));
   }));
 
   router.get('/uninvoiced-periods', asyncHandler(async (req, res) => {
-    res.json(await reports.uninvoicedPeriods(filtersFrom(req)));
+    res.json(await reports.uninvoicedPeriods(await scopedFilters(req)));
   }));
 
   router.get('/unpaid-invoices', asyncHandler(async (req, res) => {
     res.json(await reports.unpaidInvoices({
-      ...filtersFrom(req),
+      ...(await scopedFilters(req)),
       needsCheque: req.query.needs_cheque === 'true',
     }));
   }));
 
   router.get('/payment-timeliness', asyncHandler(async (req, res) => {
-    res.json(await reports.paymentTimeliness(filtersFrom(req)));
+    res.json(await reports.paymentTimeliness(await scopedFilters(req)));
   }));
 
   router.get('/invoice-ledger', asyncHandler(async (req, res) => {
     res.json(await reports.invoiceLedger({
-      ...filtersFrom(req),
-      category: req.query.category || '',
+      ...(await scopedFilters(req)),
       paid: req.query.paid || '',
       search: req.query.search || '',
     }));
   }));
 
   router.get('/delivery-coverage', asyncHandler(async (req, res) => {
-    res.json(await reports.deliveryCoverage(filtersFrom(req)));
+    res.json(await reports.deliveryCoverage(await scopedFilters(req)));
   }));
 
   router.get(

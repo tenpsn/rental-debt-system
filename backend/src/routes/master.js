@@ -7,6 +7,8 @@ import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { Filters, buildSet, updateRow } from '../lib/query.js';
 import { throwMissingOr } from '../lib/checks.js';
+import { NMA_GROUP, isReservedCode } from '../lib/invoice-group.js';
+import { classifyInvoices, groupOf } from '../services/invoice-deal.js';
 import { INVITE_DAYS, newInviteToken, hashInviteToken, unusablePassword } from '../lib/invite.js';
 
 const hospitalSchema = z.object({
@@ -27,13 +29,6 @@ const hospitalSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
-const categorySchema = z.object({
-  code: z.string().trim().min(1, 'กรุณากรอกรหัสหมวดหมู่').max(40),
-  name: z.string().trim().min(1, 'กรุณากรอกชื่อหมวดหมู่').max(200),
-  sortOrder: z.number().int().min(0).max(9999).optional(),
-  isActive: z.boolean().optional(),
-});
-
 const userSchema = z.object({
   email: z.string().email(),
   fullName: z.string().min(1),
@@ -43,6 +38,18 @@ const userSchema = z.object({
   password: z.string().min(8).optional(),
   isActive: z.boolean().optional(),
 });
+
+const categorySchema = z.object({
+  // NOT: ใช้ในตัวกรองหมวด จึงห้ามขึ้นต้นรหัสด้วยคำนี้
+  code: z.string().trim().min(1, 'กรุณากรอกรหัสหมวดหมู่').max(40)
+    .refine((v) => !/^NOT:/i.test(v), 'รหัสหมวดหมู่ขึ้นต้นด้วย NOT: ไม่ได้'),
+  name: z.string().trim().min(1, 'กรุณากรอกชื่อหมวดหมู่').max(200),
+  isActive: z.boolean().optional(),
+});
+
+function assertCustomCode(code) {
+  if (isReservedCode(code)) throw ApiError.conflict('รหัสนี้เป็นหมวดของระบบ ใช้ซ้ำหรือแก้ไขไม่ได้');
+}
 
 // ผู้แทนพื้นที่ต้องมีภาคเสมอ บทบาทอื่นไม่ต้องมี
 function assertRepRegion(role, regionId) {
@@ -163,19 +170,25 @@ export default function masterRoutes(db) {
   );
 
   // ---------- หมวดหมู่สินค้า ----------
+  // หมวดของระบบมาจากกฎ แก้ไม่ได้ ส่วนหมวดที่ผู้ใช้เพิ่มเองแก้ได้
   router.get(
     '/categories',
     asyncHandler(async (_req, res) => {
-      const { rows } = await db.query(
-        `SELECT pc.*,
-                (SELECT count(*) FROM invoices i WHERE i.category_code = pc.code AND i.status <> 'CANCELLED')::int AS invoice_count
-           FROM product_categories pc ORDER BY pc.sort_order, pc.code`,
-      );
-      res.json(
-        rows.map((c) => ({
-          code: c.code, name: c.name, sortOrder: c.sort_order, isActive: c.is_active, invoiceCount: c.invoice_count,
-        })),
-      );
+      const [classes, active] = await Promise.all([
+        classifyInvoices(db),
+        db.query("SELECT id FROM invoices WHERE status <> 'CANCELLED'"),
+      ]);
+      const counts = new Map(classes.groups.map((g) => [g.code, { rentCount: 0, saleCount: 0, invoiceCount: 0 }]));
+      for (const { id } of active.rows) {
+        const { groupCode, deal, isNma } = groupOf(classes, id);
+        for (const code of isNma ? [groupCode, NMA_GROUP.code] : [groupCode]) {
+          const count = counts.get(code);
+          count.invoiceCount += 1;
+          if (deal === 'RENT') count.rentCount += 1;
+          if (deal === 'SALE') count.saleCount += 1;
+        }
+      }
+      res.json(classes.groups.map((g) => ({ isCustom: false, isActive: true, ...g, ...counts.get(g.code) })));
     }),
   );
 
@@ -184,9 +197,10 @@ export default function masterRoutes(db) {
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const b = parse(categorySchema, req.body);
+      assertCustomCode(b.code);
       const { rowCount } = await db.query(
-        `INSERT INTO product_categories (code, name, sort_order) VALUES ($1,$2,$3) ON CONFLICT (code) DO NOTHING`,
-        [b.code, b.name, b.sortOrder ?? 0],
+        `INSERT INTO product_categories (code, name) VALUES ($1,$2) ON CONFLICT (code) DO NOTHING`,
+        [b.code, b.name],
       );
       if (!rowCount) throw ApiError.conflict('รหัสหมวดหมู่นี้มีอยู่แล้ว');
       await audit(db, req, { action: 'CREATE', entityType: 'CATEGORY', entityId: b.code, payload: b });
@@ -199,9 +213,11 @@ export default function masterRoutes(db) {
     authorize('ADMIN', 'MANAGER'),
     asyncHandler(async (req, res) => {
       const b = parse(categorySchema.partial(), req.body);
+      assertCustomCode(req.params.code);
+      if (b.code) assertCustomCode(b.code);
       await updateRow(db, {
         table: 'product_categories', keyColumn: 'code', key: req.params.code, body: b,
-        map: { code: 'code', name: 'name', sortOrder: 'sort_order', isActive: 'is_active' }, notFound: 'ไม่พบหมวดหมู่',
+        map: { code: 'code', name: 'name', isActive: 'is_active' }, notFound: 'ไม่พบหมวดหมู่',
       });
       await audit(db, req, { action: 'UPDATE', entityType: 'CATEGORY', entityId: req.params.code, payload: b });
       res.json({ ok: true });

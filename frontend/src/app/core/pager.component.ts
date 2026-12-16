@@ -100,7 +100,7 @@ export class ServerPager<T> implements PagerLike {
         <span class="small muted">
           แสดง {{ pager().firstIndex().toLocaleString() }}–{{ pager().lastIndex().toLocaleString() }} จาก {{ pager().total().toLocaleString() }} รายการ
         </span>
-        <div class="row" style="gap:4px">
+        <div class="row wrap" style="gap:4px">
           <button class="btn sm" [disabled]="pager().currentPage() === 1" (click)="change(pager().currentPage() - 1)">ก่อนหน้า</button>
           @for (p of pageNumbers(); track $index) {
             @if (p === 0) {

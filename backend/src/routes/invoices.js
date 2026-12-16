@@ -8,6 +8,7 @@ import { audit } from '../lib/audit.js';
 import { Filters, paginate } from '../lib/query.js';
 import { assertActiveCategory } from '../lib/checks.js';
 import { round2, round4 } from '../lib/numbers.js';
+import { classifyInvoices, groupOf, idFilters } from '../services/invoice-deal.js';
 
 // ผู้ใช้พิมพ์เลขที่ใบแจ้งหนี้เอง ห้ามซ้ำกับใบอื่น
 const invoiceNoSchema = z.string({ error: 'กรุณากรอกเลขที่ใบแจ้งหนี้' }).trim()
@@ -313,6 +314,9 @@ export default function invoiceRoutes(db) {
     '/',
     asyncHandler(async (req, res) => {
       const q = req.query;
+      const classes = await classifyInvoices(db);
+      const { invoiceIds } = idFilters(classes, { tab: q.deal, category: q.category });
+      const toInvoice = (v) => ({ ...mapInvoice(v), ...groupOf(classes, v.id) });
       // ปกติซ่อนใบที่ยกเลิก ถ้าเลือกดูใบที่ยกเลิก หรือขอดูทั้งหมดรวมที่ยกเลิก ก็แสดงด้วย
       const showCancelled = q.state === 'CANCELLED' || q.include_cancelled === 'true';
       const { params, where } = new Filters(showCancelled ? ['TRUE'] : ["v.status <> 'CANCELLED'"])
@@ -323,7 +327,8 @@ export default function invoiceRoutes(db) {
         // ส่งแล้วยังไม่ชำระ รวมใบที่ชำระบางส่วนและใบที่รอเงินเข้า เพราะยังเป็นหนี้ค้าง
         .raw("v.payment_state IN ('SENT', 'PARTIAL', 'AWAITING_CLEARANCE')", q.state === 'SENT_UNPAID')
         .eq('v.payment_state', q.state === 'SENT_UNPAID' ? null : q.state)
-        .eq('v.category_code', q.category)
+        // หมวดหมู่และเช่าหรือขาย แยกจากรายละเอียดสินค้า
+        .when(invoiceIds, (ref) => `v.id = ANY(${ref}::uuid[])`)
         // ค้นได้ทั้งเลขใบแจ้งหนี้ เลข PO หรือสัญญา และเลขใบเสร็จที่ออกให้ใบนั้น
         .search(q.search, ['v.invoice_no', 'v.hospital_name', 'v.description', 'v.contract_no', 'v.contract_name_text'], (p) => [
           `EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
@@ -340,7 +345,7 @@ export default function invoiceRoutes(db) {
           countSql: `SELECT count(*)::int AS n ${filterSql}`,
           params,
           query: req.query,
-          mapRow: mapInvoice,
+          mapRow: toInvoice,
         }));
       }
 
@@ -350,7 +355,7 @@ export default function invoiceRoutes(db) {
           ORDER BY v.issue_date DESC NULLS LAST, v.invoice_no DESC`,
         params,
       );
-      res.json(rows.map(mapInvoice));
+      res.json(rows.map(toInvoice));
     }),
   );
 
@@ -415,6 +420,7 @@ export default function invoiceRoutes(db) {
 
       res.json({
         ...mapInvoice(inv),
+        ...groupOf(await classifyInvoices(db), inv.id),
         hospitalAddress: extra.rows[0]?.address ?? null,
         hospitalTaxId: extra.rows[0]?.tax_id ?? null,
         hospitalContactName: extra.rows[0]?.contact_name ?? null,

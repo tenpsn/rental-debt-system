@@ -6,9 +6,10 @@ import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { Pager, PagerComponent } from '../core/pager.component';
-import { TimelinessHospital, TimelinessInvoice } from '../core/models';
+import { DealKey, TimelinessHospital, TimelinessInvoice } from '../core/models';
 import { MONTH_BUCKETS, MONTH_BUCKET_ORDER, MonthBucket, bucketOfMonths } from '../core/format';
 import { ListLoader } from '../core/page-helpers';
+import { DealTabsComponent } from '../core/deal-tabs.component';
 import { AreaFilterComponent, RepProvinceFilter, hospitalsOf } from '../core/rep-province-filter';
 import { KpiComponent, LoadStateComponent, TableStateComponent } from '../core/ui.components';
 
@@ -28,11 +29,15 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
 @Component({
   selector: 'app-payment-chart',
   standalone: true,
-  imports: [CommonModule, FormsModule, AreaFilterComponent, PagerComponent, KpiComponent, LoadStateComponent, TableStateComponent, SortHeaderComponent],
+  imports: [CommonModule, FormsModule, AreaFilterComponent, PagerComponent, KpiComponent, LoadStateComponent, TableStateComponent, SortHeaderComponent, DealTabsComponent],
   template: `
     <div class="page-head">
       <div>
-        <h1>กราฟการจ่ายเงิน</h1>
+        <!-- ปุ่มนี้มีผลทั้งหน้า ทั้งกล่องสรุป กราฟ และตารางจัดอันดับ -->
+        <div class="row wrap" style="gap:12px">
+          <h1>กราฟการจ่ายเงิน</h1>
+          <app-deal-tabs [(value)]="dealTab" (valueChange)="load()" />
+        </div>
         <p>โรงพยาบาลใช้เวลาจ่ายกี่เดือน นับจากเดือนที่ออกใบแจ้งหนี้ ถึงเดือนที่ชำระครบ</p>
       </div>
     </div>
@@ -263,6 +268,7 @@ export class PaymentChartComponent {
   readonly selectedId = signal<string | null>(null);
   readonly tip = signal<Tooltip | null>(null);
   readonly search = signal('');
+  dealTab: DealKey = 'all';
   readonly area = new RepProvinceFilter();
   readonly filtering = computed(() => !!(this.search().trim() || this.area.repId() || this.area.province()));
 
@@ -438,10 +444,13 @@ export class PaymentChartComponent {
 
   load() {
     this.hospitalPager.reset();
+    this.rankPager.reset();
     // ใช้ข้อมูลทั้งหมดจนถึงวันนี้ ระบบหลังบ้านใช้วันนี้เองเมื่อไม่ได้ส่งวันที่ไป
-    this.list.run(this.api.paymentTimeliness(), (r) => {
+    this.list.run(this.api.paymentTimeliness({ deal: this.dealTab }), (r) => {
       this.hospitals.set(r.hospitals);
       this.invoices.set(r.invoices);
+      // เปลี่ยนเช่าหรือขายแล้ว สัญญาที่เลือกไว้อาจไม่มีในชุดใหม่
+      this.contractNo.set(null);
     });
   }
 

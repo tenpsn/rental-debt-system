@@ -3,7 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { map, tap } from 'rxjs';
 import {
   AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
-  GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Province, Region, RepArea, UninvoicedPeriod,
+  AgingRow, GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Province, Region, RepArea, UninvoicedPeriod,
   UnpaidInvoice, User,
   PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail,
 } from './models';
@@ -227,7 +227,7 @@ export class ApiService {
     return this.http.get<Overview>('/api/reports/overview', { params: toParams(params) });
   }
   aging(params?: Params) {
-    return this.http.get<Overview['aging']>('/api/reports/aging', { params: toParams(params) });
+    return this.http.get<AgingRow[]>('/api/reports/aging', { params: toParams(params) });
   }
   byRep(params?: Params) {
     return this.http.get<GroupRow[]>('/api/reports/by-rep', { params: toParams(params) });

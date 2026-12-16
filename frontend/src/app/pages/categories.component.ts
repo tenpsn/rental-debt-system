@@ -17,7 +17,7 @@ import { ActiveSwitchComponent, TableStateComponent } from '../core/ui.component
     <div class="page-head">
       <div>
         <h1>หมวดหมู่สินค้า</h1>
-        <p>ใช้แยกใบแจ้งหนี้และสัญญา เช่น CR, DENTAL, NMA เหมือนในโปรแกรมเดิม</p>
+        <p>ระบบจัดหมวดให้เองจากรายละเอียดสินค้า หมวดที่เพิ่มเองให้เลือกตอนกรอกหรือแก้ไขใบแจ้งหนี้</p>
       </div>
       @if (auth.canManage()) {
         <button class="btn primary" (click)="openNew()">+ เพิ่มหมวดหมู่</button>
@@ -28,20 +28,25 @@ import { ActiveSwitchComponent, TableStateComponent } from '../core/ui.component
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>รหัส</th><th>ชื่อ</th><th class="num">ลำดับ</th><th class="num">ใบแจ้งหนี้</th><th>สถานะ</th><th></th></tr>
+            <tr>
+              <th>หมวด</th><th>มีอะไรบ้าง</th>
+              <th class="num">เช่า (ใบ)</th><th class="num">ขาย (ใบ)</th><th class="num">รวม (ใบ)</th><th></th>
+            </tr>
           </thead>
           <tbody>
             @for (c of list.loading() ? [] : categories(); track c.code) {
               <tr>
-                <td><b class="mono">{{ c.code }}</b></td>
-                <td>{{ c.name }}</td>
-                <td class="num">{{ c.sortOrder }}</td>
-                <td class="num">{{ c.invoiceCount | number }}</td>
-                <td>
-                  <span [class]="'chip ' + (c.isActive ? 'green' : '')">{{ c.isActive ? 'ใช้งาน' : 'ปิดใช้งาน' }}</span>
+                <td style="white-space:nowrap"><span class="chip blue">{{ c.code }}</span></td>
+                <td style="min-width:180px;white-space:normal">
+                  <b>{{ c.name }}</b>
+                  @if (!c.isActive) { <span class="chip" style="margin-left:6px">ปิดใช้งาน</span> }
+                  <div class="small muted">{{ c.rule }}</div>
                 </td>
+                <td class="num">{{ c.rentCount ? (c.rentCount | number) : '—' }}</td>
+                <td class="num">{{ c.saleCount ? (c.saleCount | number) : '—' }}</td>
+                <td class="num"><b>{{ c.invoiceCount | number }}</b></td>
                 <td style="width:80px">
-                  @if (auth.canManage()) { <button class="btn sm" (click)="openEdit(c)">แก้ไข</button> }
+                  @if (c.isCustom && auth.canManage()) { <button class="btn sm" (click)="openEdit(c)">แก้ไข</button> }
                 </td>
               </tr>
             } @empty {
@@ -57,14 +62,11 @@ import { ActiveSwitchComponent, TableStateComponent } from '../core/ui.component
         <div class="modal" (click)="$event.stopPropagation()">
           <div class="modal-head"><h2>{{ editingCode ? 'แก้ไขหมวดหมู่' : 'เพิ่มหมวดหมู่' }}</h2></div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
-            <div class="grid grid-2">
-              <div class="field"><label>รหัส</label><input [(ngModel)]="form.code" placeholder="เช่น CR" /></div>
-              <div class="field"><label>ลำดับการแสดง</label><input type="number" min="0" [(ngModel)]="form.sortOrder" /></div>
-            </div>
-            <div class="field"><label>ชื่อ</label><input [(ngModel)]="form.name" placeholder="เช่น XRAY CR + PACS" /></div>
+            <div class="field"><label>รหัส</label><input [(ngModel)]="form.code" placeholder="เช่น CT" /></div>
+            <div class="field"><label>ชื่อ</label><input [(ngModel)]="form.name" placeholder="เช่น เครื่อง CT" /></div>
             @if (editingCode) {
               <app-active-switch [(on)]="form.isActive" label="เปิดใช้งานหมวดหมู่"
-                                 onText="เลือกใช้ในใบแจ้งหนี้และสัญญาได้" offText="ปิดอยู่ เลือกใช้ในใบแจ้งหนี้และสัญญาใหม่ไม่ได้" />
+                                 onText="เลือกใช้ในใบแจ้งหนี้ได้" offText="ปิดอยู่ เลือกใช้ในใบแจ้งหนี้ใหม่ไม่ได้" />
             }
           </div>
           <div class="modal-foot">
@@ -87,7 +89,7 @@ export class CategoriesComponent {
   readonly busy = signal(false);
 
   editingCode: string | null = null;
-  form = { code: '', name: '', sortOrder: 0, isActive: true };
+  form = { code: '', name: '', isActive: true };
 
   constructor() {
     this.load();
@@ -99,13 +101,13 @@ export class CategoriesComponent {
 
   openNew() {
     this.editingCode = null;
-    this.form = { code: '', name: '', sortOrder: (this.categories().at(-1)?.sortOrder ?? 0) + 1, isActive: true };
+    this.form = { code: '', name: '', isActive: true };
     this.formOpen.set(true);
   }
 
   openEdit(c: Category) {
     this.editingCode = c.code;
-    this.form = { code: c.code, name: c.name, sortOrder: c.sortOrder, isActive: c.isActive };
+    this.form = { code: c.code, name: c.name, isActive: c.isActive };
     this.formOpen.set(true);
   }
 
@@ -114,7 +116,6 @@ export class CategoriesComponent {
     const body = {
       code: this.form.code.trim().toUpperCase(),
       name: this.form.name.trim(),
-      sortOrder: Number(this.form.sortOrder) || 0,
       ...(this.editingCode ? { isActive: this.form.isActive } : {}),
     };
     const req = this.editingCode ? this.api.updateCategory(this.editingCode, body) : this.api.createCategory(body);

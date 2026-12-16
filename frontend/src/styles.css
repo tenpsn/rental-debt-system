@@ -151,6 +151,9 @@ h3 { font-size: 15px; }
   box-shadow: var(--shadow);
 }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+/* หัวตารางที่มีปุ่มเช่า ขาย รวม ปุ่มอยู่ถัดจากชื่อ ข้อความหรือลิงก์อยู่ขวาสุด */
+.card-head.deal-head { padding-block: 11px; justify-content: flex-start; }
+@media (min-width: 640px) { .deal-head > app-deal-tabs + * { margin-left: auto; } }
 .card-body { padding: 16px; }
 .card-foot { padding: 12px 16px; border-top: 1px solid var(--line); }
 

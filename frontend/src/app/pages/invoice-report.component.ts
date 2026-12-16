@@ -5,7 +5,8 @@ import { RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { Category, LedgerRow, User } from '../core/models';
+import { Category, DealKey, LedgerRow, User } from '../core/models';
+import { DealTabsComponent } from '../core/deal-tabs.component';
 import { MonthRangeComponent } from '../core/month-input.component';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { EXCEL_DATE, EXCEL_MONEY, EXCEL_MONEY4, ExcelColumn, addTableSheet, excelDate, exportWorkbook } from '../core/excel';
@@ -57,11 +58,14 @@ const COLUMNS: LedgerColumn[] = [
 @Component({
   selector: 'app-invoice-report',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, PagerComponent, AreaFilterComponent, SortHeaderComponent, TableStateComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, PagerComponent, AreaFilterComponent, SortHeaderComponent, TableStateComponent, DealTabsComponent],
   template: `
     <div class="page-head no-print">
       <div>
-        <h1>รายงานใบแจ้งหนี้</h1>
+        <div class="row wrap" style="gap:12px">
+          <h1>รายงานใบแจ้งหนี้</h1>
+          <app-deal-tabs [(value)]="dealTab" (valueChange)="load()" />
+        </div>
         <p>รายการใบแจ้งหนี้ตามเงื่อนไขที่เลือก พร้อมยอดรวมทั้งสิ้น พิมพ์และส่งออก Excel ได้</p>
       </div>
       <div class="row wrap">
@@ -88,7 +92,6 @@ const COLUMNS: LedgerColumn[] = [
                 <option [value]="c.code">{{ c.code }} · {{ c.name }}</option>
                 <option [value]="'NOT:' + c.code">ทุกหมวดยกเว้น {{ c.code }}</option>
               }
-              <option value="NONE">ยังไม่ระบุหมวด</option>
             </select>
           </div>
           <div class="field">
@@ -213,6 +216,7 @@ export class InvoiceReportComponent {
   monthFrom = '';
   monthTo = '';
   category = '';
+  dealTab: DealKey = 'all';
   paid = '';
   search = '';
   // รอพิมพ์เสร็จก่อนค่อยค้นหา
@@ -255,13 +259,13 @@ export class InvoiceReportComponent {
   // สรุปตัวกรองที่เลือกไว้เป็นข้อความเดียว ตัวไหนไม่ได้เลือกไม่ต้องใส่
   filterLabel() {
     const parts = this.area.labels(this.reps());
+    if (this.dealTab !== 'all') parts.push(`ประเภท: ${this.dealTab === 'rent' ? 'เช่า' : 'ขาย'}`);
     if (this.category) {
       const name = (code: string) => {
         const c = this.categories().find((x) => x.code === code);
         return c ? `${c.code} ${c.name}` : code;
       };
-      if (this.category === 'NONE') parts.push('หมวดหมู่: ยังไม่ระบุหมวด');
-      else if (this.category.startsWith('NOT:')) parts.push(`หมวดหมู่: ทุกหมวดยกเว้น ${name(this.category.slice(4))}`);
+      if (this.category.startsWith('NOT:')) parts.push(`หมวดหมู่: ทุกหมวดยกเว้น ${name(this.category.slice(4))}`);
       else parts.push(`หมวดหมู่: ${name(this.category)}`);
     }
     if (this.paid) parts.push(`สถานะการชำระ: ${this.paid === 'unpaid' ? 'ยังไม่ชำระครบ' : 'ชำระครบ'}`);
@@ -273,6 +277,7 @@ export class InvoiceReportComponent {
     const request = this.api.invoiceLedger({
       ...monthRangeParams(this.monthFrom, this.monthTo),
       category: this.category,
+      deal: this.dealTab,
       paid: this.paid,
       rep_id: this.area.repId(),
       province: this.area.province(),

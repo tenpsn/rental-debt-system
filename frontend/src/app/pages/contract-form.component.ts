@@ -8,7 +8,7 @@ import { HospitalFormComponent } from '../core/hospital-form.component';
 import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { Category, Hospital } from '../core/models';
+import { Hospital } from '../core/models';
 import { baht, thaiDate, withVat, withoutVat } from '../core/format';
 import { ActiveSwitchComponent, KpiComponent } from '../core/ui.components';
 import { DateInputComponent } from '../core/date-input.component';
@@ -131,18 +131,9 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
 
           <app-active-switch [(on)]="form.priceIncludesVat" [label]="'รวม VAT ' + (form.vatRate || 0) + '%'" />
 
-          <div class="grid" style="grid-template-columns:2fr 1fr">
-            <div class="field">
-              <label>ชื่อสัญญา / หัวข้อ (ถ้ามี)</label>
-              <input [(ngModel)]="form.title" placeholder="เช่าเครื่องเอกซเรย์ดิจิทัล 1 เครื่อง" />
-            </div>
-            <div class="field">
-              <label>หมวดหมู่สินค้า</label>
-              <select [(ngModel)]="form.categoryCode">
-                <option value="">—</option>
-                @for (c of categories(); track c.code) { <option [value]="c.code">{{ c.code }} · {{ c.name }}</option> }
-              </select>
-            </div>
+          <div class="field">
+            <label>ชื่อสัญญา / หัวข้อ (ถ้ามี)</label>
+            <input [(ngModel)]="form.title" placeholder="เช่าเครื่องเอกซเรย์ดิจิทัล 1 เครื่อง" />
           </div>
 
           <div>
@@ -243,7 +234,6 @@ export class ContractFormComponent {
 
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
-  readonly categories = signal<Category[]>([]);
   readonly equipment = signal<EquipmentRow[]>([]);
   readonly preview = signal<{ count: number; periods: PreviewPeriod[] } | null>(null);
 
@@ -275,7 +265,6 @@ export class ContractFormComponent {
     whtRate: 0,
     status: 'ACTIVE',
     note: '',
-    categoryCode: '',
   };
 
   readonly baht = baht;
@@ -299,7 +288,6 @@ export class ContractFormComponent {
 
   constructor() {
     this.api.hospitals().subscribe((rows) => this.hospitals.set(rows.filter((h) => h.isActive)));
-    this.api.categories().subscribe((rows) => this.categories.set(rows.filter((c) => c.isActive)));
   }
 
   ngOnInit() {
@@ -329,7 +317,6 @@ export class ContractFormComponent {
           whtRate: c.whtRate,
           status: c.status,
           note: c.note ?? '',
-          categoryCode: c.categoryCode ?? '',
         };
         this.equipment.set(c.equipment.map((e) => ({ name: e.name, model: e.model ?? '', serialNo: e.serialNo ?? '', qty: e.qty })));
         this.savedDueDates = Object.fromEntries(c.periods.map((p) => [p.periodNo, p.dueDate]));
@@ -451,7 +438,6 @@ export class ContractFormComponent {
       hospitalId: this.form.hospitalId || null,
       startDate: this.form.startDate || null,
       endDate: this.form.endDate || null,
-      categoryCode: this.form.categoryCode || null,
       whtRate: Number(this.form.whtRate) || 0,
       periodAmount: this.form.pricingMode === 'FIXED' && this.form.periodAmount !== null ? this.netPrice() : null,
       unitPrice: this.form.pricingMode === 'PAY_PER_USE' && this.form.unitPrice !== null ? this.netPrice() : null,

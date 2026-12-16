@@ -75,7 +75,6 @@ export interface Contract {
   whtRate: number;
   status: string;
   note: string | null;
-  categoryCode: string | null;
   totalPeriods: number;
   invoicedPeriods: number;
   invoicedAmount: number;
@@ -146,8 +145,12 @@ export interface Invoice {
   repName: string | null;
   note: string | null;
   description: string | null;
-  categoryCode: string | null;
-  categoryName: string | null;
+  // หมวดและเช่าหรือขาย ระบบแยกให้เอง ค่าว่างคืองาน OUTSOURCE ที่ไม่แบ่งเช่าหรือขาย
+  groupCode: string;
+  deal: 'RENT' | 'SALE' | null;
+  isNma: boolean;
+  // หมวดที่ผู้ใช้เลือกเอง ค่าว่างคือให้ระบบจัดให้
+  pickedCategory: string | null;
   periodLabel: string | null;
   sellerId: string | null;
   sellerName: string | null;
@@ -200,12 +203,15 @@ export interface PaymentListRow {
   cancelledByName: string | null;
 }
 
-// หมวดหมู่สินค้า เหมือนตารางหมวดหมู่สินค้าใน Access
+// หมวดหมู่สินค้า ระบบแยกให้เอง และมีหมวดที่ผู้ใช้เพิ่มเองได้
 export interface Category {
   code: string;
   name: string;
-  sortOrder: number;
+  rule: string;
+  isCustom: boolean;
   isActive: boolean;
+  rentCount: number;
+  saleCount: number;
   invoiceCount: number;
 }
 
@@ -217,8 +223,6 @@ export interface LedgerRow {
   hospitalId: string;
   hospitalName: string;
   description: string | null;
-  categoryCode: string | null;
-  categoryName: string | null;
   contractNo: string | null;
   contractTitle: string | null;
   periodLabel: string | null;
@@ -424,14 +428,31 @@ export interface Overview {
     pendingChequeAmount: number;
     pendingChequeCount: number;
   };
-  aging: AgingRow[];
-  byRep: GroupRow[];
-  byCategory: CategoryRow[];
+  aging: ByDeal<AgingRow[]>;
+  byRep: ByDeal<GroupRow[]>;
+  byCategory: ByDeal<CategoryRow[]>;
+  // ตัวเลขในกล่องสรุป แยกเป็นเช่า ขาย และ OUTSOURCE
+  kpiByDeal: { rent: KpiDeal; sale: KpiDeal; other: KpiDeal };
 }
 
-// สรุปตามหมวดหมู่สินค้า ใช้ในหน้าภาพรวม
+export interface KpiDeal {
+  dueNotInvoicedPeriods: number;
+  dueNotInvoicedAmount: number;
+  invoiceCount: number;
+  invoiceAmount: number;
+  receivedAmount: number;
+  awaitingCount: number;
+  awaitingAmount: number;
+  pendingChequeCount: number;
+  pendingChequeAmount: number;
+}
+
+// ข้อมูลที่แยกตามปุ่ม เช่า ขาย และรวม
+export type DealKey = 'rent' | 'sale' | 'all';
+export type ByDeal<T> = Record<DealKey, T>;
+
 export interface CategoryRow {
-  code: string | null;
+  code: string;
   name: string;
   invoiceCount: number;
   invoiceAmount: number;

@@ -13,6 +13,8 @@
 import { todayIso } from '../lib/dates.js';
 import { ilikeAny } from '../lib/query.js';
 import { round2 } from '../lib/numbers.js';
+import { NMA_GROUP, OUTSOURCE_GROUP } from '../lib/invoice-group.js';
+import { classifyInvoices, groupOf, idFilters } from './invoice-deal.js';
 
 const num = (v) => (v === null || v === undefined ? 0 : Number(v));
 
@@ -26,20 +28,17 @@ class Params {
   }
 }
 
-// ตัวกรองหมวดหมู่ รับ 3 แบบ คือ รหัสหมวด, NOT:รหัสหมวด คือทุกหมวดยกเว้นหมวดนั้น และ NONE คือยังไม่ระบุหมวด
-function categoryPart(p, category, column) {
-  if (!category || !column) return null;
-  if (category === 'NONE') return `${column} IS NULL`;
-  if (category.startsWith('NOT:')) return `(${column} IS NULL OR ${column} <> ${p.add(category.slice(4))})`;
-  return `${column} = ${p.add(category)}`;
-}
+const SALE_CONTRACT = "c.contract_type::text IN ('SALE', 'PURCHASE_ORDER')";
 
 // ขอบเขตข้อมูลตามภาค จังหวัด ผู้แทน โรงพยาบาล สัญญา และหมวดหมู่
-// หมวดหมู่ใช้คอลัมน์ที่ส่งมา รายงานตามใบแจ้งหนี้ใช้หมวดของใบ รายงานตามงวดใช้หมวดของสัญญา
-function scopeClause(p, { repId, province, hospitalId, contractId, category } = {}, prefix = 'h', categoryColumn = null) {
+// idColumn คือรหัสใบแจ้งหนี้หรือรหัสสัญญา ใช้กรองหมวดหมู่และเช่าหรือขาย ตามรายการที่แยกไว้แล้ว
+function scopeClause(p, { repId, province, hospitalId, contractId, deal, invoiceIds, contractIds } = {}, prefix = 'h', idColumn = null) {
   const parts = [];
-  const cat = categoryPart(p, category, categoryColumn);
-  if (cat) parts.push(cat);
+  const byContract = idColumn === 'c.id';
+  const ids = byContract ? contractIds : invoiceIds;
+  if (idColumn && ids) parts.push(`${idColumn} = ANY(${p.add(ids)}::uuid[])`);
+  // งวดสัญญายังไม่มีใบแจ้งหนี้ จึงแบ่งเช่ากับขายตามประเภทของสัญญา
+  if (byContract && deal) parts.push(deal === 'SALE' ? SALE_CONTRACT : `NOT ${SALE_CONTRACT}`);
   if (repId) parts.push(`${prefix}.rep_id = ${p.add(repId)}`);
   // NONE คือโรงพยาบาลที่ยังไม่ระบุจังหวัด
   if (province === 'NONE') parts.push(`COALESCE(TRIM(${prefix}.province), '') = ''`);
@@ -154,7 +153,7 @@ function collectionRateOf(received, invoiced, wht) {
 export function createReportsService(db) {
   async function periodMetrics(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'c.category_code');
+    const filter = scopeClause(p, filters, 'h', 'c.id');
     // เลือกช่วงเดือนแล้ว นับเฉพาะงวดที่เริ่มในช่วงนั้น
     const dates = dateClause(p, 'cp.period_start', filters);
     const asOf = p.add(filters.asOf || todayIso());
@@ -163,24 +162,34 @@ export function createReportsService(db) {
       WITH ${periodsCte(asOf)} ${filter} ${dates}
       )
       SELECT
+        ${SALE_CONTRACT} AS is_sale,
         COUNT(*)::int                                                              AS total_periods,
         (COUNT(*) - COUNT(invoice_id))::int                                        AS not_invoiced_periods,
         COUNT(*) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOf})::int AS due_not_invoiced_periods,
         COALESCE(SUM(estimated_amount) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOf}), 0) AS due_not_invoiced_amount
-      FROM base`;
+      FROM base JOIN contracts c ON c.id = base.contract_id
+      GROUP BY 1`;
     const { rows } = await db.query(sql, p.values);
-    const r = rows[0] || {};
+    const sum = (list, key) => list.reduce((total, r) => total + num(r[key]), 0);
+    const dueOf = (list) => ({
+      dueNotInvoicedPeriods: sum(list, 'due_not_invoiced_periods'),
+      dueNotInvoicedAmount: round2(sum(list, 'due_not_invoiced_amount')),
+    });
     return {
-      totalPeriods: num(r.total_periods),
-      notInvoicedPeriods: num(r.not_invoiced_periods),
-      dueNotInvoicedPeriods: num(r.due_not_invoiced_periods),
-      dueNotInvoicedAmount: round2(r.due_not_invoiced_amount),
+      totals: {
+        totalPeriods: sum(rows, 'total_periods'),
+        notInvoicedPeriods: sum(rows, 'not_invoiced_periods'),
+        ...dueOf(rows),
+      },
+      // แบ่งเช่ากับขายตามประเภทของสัญญา
+      rent: dueOf(rows.filter((r) => !r.is_sale)),
+      sale: dueOf(rows.filter((r) => r.is_sale)),
     };
   }
 
   async function invoiceMetrics(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'v.category_code');
+    const filter = scopeClause(p, filters, 'h', 'v.id');
     const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
 
@@ -222,7 +231,7 @@ export function createReportsService(db) {
 
   async function aging(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'v.category_code');
+    const filter = scopeClause(p, filters, 'h', 'v.id');
     const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
@@ -272,7 +281,7 @@ export function createReportsService(db) {
 
   async function contractSummary(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'c.category_code');
+    const filter = scopeClause(p, filters, 'h', 'c.id');
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
       SELECT
@@ -295,7 +304,7 @@ export function createReportsService(db) {
 
     // --- 1) ตัวชี้วัดจากใบแจ้งหนี้ ---
     const p1 = new Params();
-    const filter1 = scopeClause(p1, filters, 'h', 'v.category_code');
+    const filter1 = scopeClause(p1, filters, 'h', 'v.id');
     const dates1 = issueDateClause(p1, 'v.issue_date', filters);
     const asOf1 = p1.add(asOf);
     const invSql = `
@@ -320,7 +329,7 @@ export function createReportsService(db) {
 
     // --- 2) ตัวชี้วัดจากงวดสัญญา ---
     const p2 = new Params();
-    const filter2 = scopeClause(p2, filters, 'h', 'c.category_code');
+    const filter2 = scopeClause(p2, filters, 'h', 'c.id');
     // เลือกช่วงเดือนแล้ว นับเฉพาะงวดที่เริ่มในช่วงนั้น เหมือนตัวชี้วัดงวดในหน้าภาพรวม
     const dates2 = dateClause(p2, 'cp.period_start', filters);
     const asOfRef = p2.add(asOf);
@@ -395,74 +404,115 @@ export function createReportsService(db) {
     return rows;
   }
 
-  /** จำนวนเช็คที่รับแล้วแต่เงินยังไม่เข้า ณ วันที่เลือก นับเฉพาะเช็คที่ตัดชำระใบแจ้งหนี้ในขอบเขตที่เลือก */
-  async function pendingCheques(filters = {}) {
+  /** สรุปตามกลุ่มสินค้า แยกเป็นเช่า ขาย และรวม พร้อมยอดเช่าและขายของกล่องสรุป */
+  async function byCategory(filters, classes) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'i.category_code');
-    const dates = issueDateClause(p, 'i.issue_date', filters);
-    const asOf = p.add(filters.asOf || todayIso());
-    const { rows } = await db.query(
-      `SELECT COUNT(DISTINCT ch.id)::int AS cheque_count
-         FROM cheque_allocations a
-         JOIN cheques ch ON ch.id = a.cheque_id
-         JOIN invoices i ON i.id = a.invoice_id
-         JOIN hospitals h ON h.id = i.hospital_id
-         LEFT JOIN contracts c ON c.id = i.contract_id
-        WHERE i.status <> 'CANCELLED' AND ch.received_date <= ${asOf}::date
-          AND (ch.status IN ('RECEIVED', 'DEPOSITED')
-               OR (ch.status = 'CLEARED' AND COALESCE(ch.cleared_date, ch.received_date) > ${asOf}::date))
-          ${filter} ${dates}`,
-      p.values,
-    );
-    return num(rows[0]?.cheque_count);
-  }
-
-  /** สรุปตามหมวดหมู่สินค้า ใบที่ยังไม่ระบุหมวดรวมไว้แถวเดียว */
-  async function byCategory(filters = {}) {
-    const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'v.category_code');
+    const filter = scopeClause(p, filters, 'h', 'v.id');
     const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const { rows } = await db.query(
       `WITH ${invoicesAsOfCte(asOf)}
-       SELECT v.category_code, pc.name AS category_name, MIN(pc.sort_order) AS sort_order,
-              COUNT(*)::int AS invoice_count,
-              COALESCE(SUM(v.total_amount), 0) AS invoice_amount,
-              COALESCE(SUM(v.cleared_amount - v.wht_amount), 0) AS received_amount,
-              COALESCE(SUM(v.wht_amount), 0) AS wht_amount,
-              COALESCE(SUM(v.outstanding_amount), 0) AS outstanding_amount,
-              COUNT(*) FILTER (WHERE v.outstanding_amount > 0)::int AS outstanding_count
+       SELECT v.id, v.total_amount, v.cleared_amount, v.wht_amount, v.outstanding_amount, v.pending_cheque_amount,
+              -- เช็คที่รับแล้วแต่เงินยังไม่เข้า ณ วันที่เลือก
+              CASE WHEN v.pending_cheque_amount > 0 THEN ARRAY(
+                SELECT a.cheque_id::text FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
+                 WHERE a.invoice_id = v.id AND ch.received_date <= ${asOf}::date
+                   AND (ch.status IN ('RECEIVED', 'DEPOSITED')
+                        OR (ch.status = 'CLEARED' AND COALESCE(ch.cleared_date, ch.received_date) > ${asOf}::date))
+              ) END AS pending_cheque_ids
          FROM inv v
          JOIN hospitals h ON h.id = v.hospital_id
          LEFT JOIN contracts c ON c.id = v.contract_id
-         LEFT JOIN product_categories pc ON pc.code = v.category_code
-        WHERE v.status <> 'CANCELLED' ${filter} ${dates}
-        GROUP BY v.category_code, pc.name
-        ORDER BY (v.category_code IS NULL), MIN(pc.sort_order), v.category_code`,
+        WHERE v.status <> 'CANCELLED' ${filter} ${dates}`,
       p.values,
     );
-    return rows.map((r) => ({
-      code: r.category_code,
-      name: r.category_name ?? 'ยังไม่ระบุหมวด',
-      invoiceCount: num(r.invoice_count),
-      invoiceAmount: round2(r.invoice_amount),
-      receivedAmount: round2(r.received_amount),
-      whtAmount: round2(r.wht_amount),
-      outstandingAmount: round2(r.outstanding_amount),
-      outstandingCount: num(r.outstanding_count),
-      collectionRate: collectionRateOf(r.received_amount, r.invoice_amount, r.wht_amount),
-    }));
+
+    const newTotals = () => ({ count: 0, amount: 0, received: 0, wht: 0, outstanding: 0, outstandingCount: 0 });
+    const newTab = () => new Map(classes.groups.map((g) => [g.code, newTotals()]));
+    const tabs = { RENT: newTab(), SALE: newTab(), ALL: newTab() };
+    const newDeal = () => ({ ...newTotals(), pendingAmount: 0, cheques: new Set() });
+    const deals = { RENT: newDeal(), SALE: newDeal(), OTHER: newDeal() };
+    const pendingCheques = new Set();
+    const addInvoice = (t, r) => {
+      t.count += 1;
+      t.amount += num(r.total_amount);
+      t.received += num(r.cleared_amount) - num(r.wht_amount);
+      t.wht += num(r.wht_amount);
+      t.outstanding += num(r.outstanding_amount);
+      if (num(r.outstanding_amount) > 0) t.outstandingCount += 1;
+    };
+    for (const r of rows) {
+      const { groupCode: group, deal, isNma: nma } = groupOf(classes, r.id);
+      for (const tab of deal ? [tabs[deal], tabs.ALL] : [tabs.ALL]) {
+        for (const code of nma ? [group, NMA_GROUP.code] : [group]) addInvoice(tab.get(code), r);
+      }
+      const dealTotals = deals[deal ?? 'OTHER'];
+      addInvoice(dealTotals, r);
+      dealTotals.pendingAmount += num(r.pending_cheque_amount);
+      for (const id of r.pending_cheque_ids ?? []) {
+        dealTotals.cheques.add(id);
+        pendingCheques.add(id);
+      }
+    }
+
+    const toRow = (tab, { code, name }) => {
+      const t = tab.get(code);
+      return {
+        code,
+        name,
+        invoiceCount: t.count,
+        invoiceAmount: round2(t.amount),
+        receivedAmount: round2(t.received),
+        whtAmount: round2(t.wht),
+        outstandingAmount: round2(t.outstanding),
+        outstandingCount: t.outstandingCount,
+        collectionRate: collectionRateOf(t.received, t.amount, t.wht),
+      };
+    };
+    // กลุ่ม OUTSOURCE ไม่แบ่งเช่าหรือขาย จึงแสดงเฉพาะแท็บรวม
+    // หมวดที่เพิ่มเองและปิดใช้งานแล้ว แสดงเฉพาะเมื่อยังมีใบอยู่
+    const groups = classes.groups.filter((g) => g.isActive !== false || tabs.ALL.get(g.code).count > 0);
+    const dealGroups = groups.filter((g) => g.code !== OUTSOURCE_GROUP);
+    const toDeal = (t) => ({
+      invoiceCount: t.count,
+      invoiceAmount: round2(t.amount),
+      receivedAmount: round2(t.received),
+      awaitingCount: t.outstandingCount,
+      awaitingAmount: round2(t.outstanding),
+      pendingChequeCount: t.cheques.size,
+      pendingChequeAmount: round2(t.pendingAmount),
+    });
+    return {
+      categories: {
+        rent: dealGroups.map((g) => toRow(tabs.RENT, g)),
+        sale: dealGroups.map((g) => toRow(tabs.SALE, g)),
+        all: groups.map((g) => toRow(tabs.ALL, g)),
+      },
+      deals: { rent: toDeal(deals.RENT), sale: toDeal(deals.SALE), other: toDeal(deals.OTHER) },
+      pendingChequeCount: pendingCheques.size,
+    };
   }
 
   async function overview(filters = {}) {
-    const [periods, invoices, age, contracts, byRep, categories, pendingChequeCount] = await Promise.all([
-      periodMetrics(filters),
-      invoiceMetrics(filters),
-      aging(filters),
-      contractSummary(filters),
-      grouped(filters, 'rep'),
-      byCategory(filters),
-      pendingCheques(filters),
+    const classes = await classifyInvoices(db);
+    const scopeOf = (tab) => ({ ...filters, ...idFilters(classes, { tab, category: filters.category }) });
+    const everyDeal = scopeOf('all');
+    // ตัวเลขชุดเดียวกันสำหรับปุ่มเช่า ขาย และรวม
+    const perDeal = async (report) => {
+      const [all, rent, sale] = await Promise.all([
+        report(everyDeal), report(scopeOf('rent')), report(scopeOf('sale')),
+      ]);
+      return { rent, sale, all };
+    };
+    const repsByDebt = async (scope) =>
+      (await grouped(scope, 'rep')).sort((a, b) => b.awaitingAmount - a.awaitingAmount);
+    const [periods, invoices, age, contracts, byRep, groups] = await Promise.all([
+      periodMetrics(everyDeal),
+      invoiceMetrics(everyDeal),
+      perDeal(aging),
+      contractSummary(everyDeal),
+      perDeal(repsByDebt),
+      byCategory(everyDeal, classes),
     ]);
 
     const collectionRate = collectionRateOf(invoices.chequeAmount, invoices.invoiceAmount, invoices.whtAmount);
@@ -471,17 +521,26 @@ export function createReportsService(db) {
 
     return {
       asOf: filters.asOf || todayIso(),
-      kpi: { ...periods, ...invoices, collectionRate, deliveryRate, ...contracts, pendingChequeCount },
-      byCategory: categories,
+      kpi: {
+        ...periods.totals, ...invoices, collectionRate, deliveryRate, ...contracts,
+        pendingChequeCount: groups.pendingChequeCount,
+      },
+      // งวดที่ยังไม่แจ้งหนี้มีแค่เช่ากับขาย เพราะมาจากสัญญา
+      kpiByDeal: {
+        rent: { ...groups.deals.rent, ...periods.rent },
+        sale: { ...groups.deals.sale, ...periods.sale },
+        other: { ...groups.deals.other, dueNotInvoicedPeriods: 0, dueNotInvoicedAmount: 0 },
+      },
+      byCategory: groups.categories,
       aging: age,
-      byRep: byRep.sort((a, b) => b.awaitingAmount - a.awaitingAmount),
+      byRep,
     };
   }
 
   /** รายการงวดที่ถึงกำหนดแล้วแต่ยังไม่แจ้งหนี้ (ใช้ติดตามงาน) */
   async function uninvoicedPeriods(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'c.category_code');
+    const filter = scopeClause(p, filters, 'h', 'c.id');
     const dates = dateClause(p, 'cp.period_start', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
@@ -523,7 +582,7 @@ export function createReportsService(db) {
   /** ใบแจ้งหนี้ที่ยังไม่ได้รับเช็ค เรียงตามอายุหนี้ */
   async function unpaidInvoices(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'v.category_code');
+    const filter = scopeClause(p, filters, 'h', 'v.id');
     const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
     const sql = `
@@ -562,7 +621,7 @@ export function createReportsService(db) {
   /** ความครบถ้วนของการส่งใบแจ้งหนี้ แยกตามสัญญา */
   async function deliveryCoverage(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'v.category_code');
+    const filter = scopeClause(p, filters, 'h', 'v.id');
     // เลือกช่วงเดือนแล้ว นับเฉพาะใบแจ้งหนี้ที่ออกในช่วงนั้น
     const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
@@ -606,7 +665,7 @@ export function createReportsService(db) {
    */
   async function paymentTimeliness(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'i.category_code');
+    const filter = scopeClause(p, filters, 'h', 'i.id');
     const asOfDate = filters.asOf || todayIso();
     const asOf = p.add(asOfDate);
     const sql = `
@@ -696,18 +755,12 @@ export function createReportsService(db) {
 
   /**
    * รายงานใบแจ้งหนี้แบบเดียวกับรายงานใน Access
-   * หมวดหมู่ส่งมาได้ 3 แบบ คือ รหัสหมวด, NOT:รหัสหมวด คือทุกหมวดยกเว้นหมวดนั้น และ NONE คือยังไม่ระบุหมวด
    */
   async function invoiceLedger(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters);
+    const filter = scopeClause(p, filters, 'h', 'v.id');
     const dates = issueDateClause(p, 'v.issue_date', filters);
     const parts = [];
-    const category = filters.category || '';
-    if (category === 'NONE') parts.push('v.category_code IS NULL');
-    else if (category.startsWith('NOT:')) {
-      parts.push(`(v.category_code IS NULL OR v.category_code <> ${p.add(category.slice(4))})`);
-    } else if (category) parts.push(`v.category_code = ${p.add(category)}`);
     if (filters.paid === 'unpaid') parts.push('v.outstanding_amount > 0');
     if (filters.paid === 'paid') parts.push('v.outstanding_amount <= 0');
     if (filters.search) {
@@ -730,8 +783,6 @@ export function createReportsService(db) {
       hospitalId: r.hospital_id,
       hospitalName: r.hospital_name,
       description: r.description,
-      categoryCode: r.category_code,
-      categoryName: r.category_name,
       contractNo: r.contract_no,
       // ชื่อสัญญา ใช้ของสัญญาในระบบก่อน ถ้าไม่มีใช้ชื่อที่พิมพ์มาจาก Access
       contractTitle: r.contract_title ?? r.contract_name_text,

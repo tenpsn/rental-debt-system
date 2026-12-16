@@ -9,20 +9,24 @@ import { AreaFilterComponent, RepProvinceFilter } from '../core/rep-province-fil
 import { PagerComponent, ServerPager } from '../core/pager.component';
 import { TableStateComponent } from '../core/ui.components';
 import { AuthService } from '../core/auth.service';
-import { Category, Invoice } from '../core/models';
+import { Category, DealKey, Invoice } from '../core/models';
 import { PAYMENT_STATE_LABEL, invoiceStateLabel, baht, thaiDate, thaiDateShort } from '../core/format';
 import { debounce } from '../core/page-helpers';
+import { DealTabsComponent } from '../core/deal-tabs.component';
 
 type InvoiceSortKey = 'issueDate' | 'dueDate' | 'totalAmount' | 'outstandingAmount' | 'daysOverdue';
 
 @Component({
   selector: 'app-invoices',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, AreaFilterComponent, TableStateComponent, SortHeaderComponent],
+  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, AreaFilterComponent, TableStateComponent, SortHeaderComponent, DealTabsComponent],
   template: `
     <div class="page-head">
       <div>
-        <h1>ใบแจ้งหนี้</h1>
+        <div class="row wrap" style="gap:12px">
+          <h1>ใบแจ้งหนี้</h1>
+          <app-deal-tabs [(value)]="dealTab" (valueChange)="load()" />
+        </div>
         <p>สถานะการจัดส่งและรับชำระของใบแจ้งหนี้ทุกใบ</p>
       </div>
       @if (auth.canInvoice()) {
@@ -62,6 +66,10 @@ type InvoiceSortKey = 'issueDate' | 'dueDate' | 'totalAmount' | 'outstandingAmou
     </div>
 
     <div class="card">
+      <div class="card-head">
+        <h2>รายการใบแจ้งหนี้</h2>
+        <span class="small muted">{{ pager.total() | number }} ใบ</span>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -82,7 +90,8 @@ type InvoiceSortKey = 'issueDate' | 'dueDate' | 'totalAmount' | 'outstandingAmou
               <tr class="clickable" [routerLink]="['/invoices', i.id]">
                 <td style="min-width:220px">
                   <b class="mono">{{ i.invoiceNo }}</b>
-                  @if (i.categoryCode) { <span class="chip blue" style="margin-left:6px">{{ i.categoryCode }}</span> }
+                  <span class="chip blue" style="margin-left:6px">{{ i.groupCode }}</span>
+                  @if (i.isNma) { <span class="chip" style="margin-left:4px">NMA</span> }
                   <div class="small muted">{{ i.hospitalName }}</div>
                   @if (i.description) { <div class="small">{{ i.description }}</div> }
                 </td>
@@ -137,6 +146,7 @@ export class InvoicesComponent {
   search = '';
   state = '';
   category = '';
+  dealTab: DealKey = 'all';
 
   readonly baht = baht;
   readonly thaiDate = thaiDate;
@@ -169,6 +179,7 @@ export class InvoicesComponent {
       // เลือกทั้งหมด ให้เห็นใบที่ยกเลิกด้วย
       include_cancelled: this.state ? '' : 'true',
       category: this.category,
+      deal: this.dealTab,
     });
   }
 }

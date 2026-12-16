@@ -6,13 +6,15 @@ import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { Category, Overview, UninvoicedPeriod } from '../core/models';
+import { Category, DealKey, Overview, UninvoicedPeriod } from '../core/models';
 import { baht, bucketColor, compactBaht, monthRangeParams, percent, thaiDate } from '../core/format';
 import { ListLoader } from '../core/page-helpers';
 import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 import { AreaFilterComponent, RepProvinceFilter } from '../core/rep-province-filter';
 import { TableSort } from '../core/table-sort';
 import { MonthRangeComponent } from '../core/month-input.component';
+import { DealSplitComponent } from '../core/deal-split.component';
+import { DealTabsComponent } from '../core/deal-tabs.component';
 
 // คอลัมน์ที่กดเรียงได้ในตารางสรุปตามผู้แทน
 type RepSortKey = 'hospitalCount' | 'dueNotInvoicedPeriods' | 'invoiceAmount' | 'chequeAmount' | 'awaitingAmount' | 'collectionRate';
@@ -22,7 +24,7 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, KpiComponent, LoadStateComponent, AreaFilterComponent, SortHeaderComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, KpiComponent, LoadStateComponent, AreaFilterComponent, SortHeaderComponent, DealSplitComponent, DealTabsComponent],
   template: `
     <div class="page-head">
       <div>
@@ -35,13 +37,23 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
       <!-- KPI อยู่เหนือตัวกรอง และค้างไว้ระหว่างโหลด ตัวกรองจะได้ไม่ขยับ -->
       <div class="grid grid-kpi kpi-5" [class.is-loading]="list.loading()" style="margin-bottom:14px">
         <div class="kpi violet" app-kpi label="ถึงรอบแล้วยังไม่แจ้งหนี้" [value]="ov.kpi.dueNotInvoicedPeriods | number" unit="งวด"
-             [meta]="baht(ov.kpi.dueNotInvoicedAmount) + ' · ยังไม่แจ้งทั้งหมด ' + (ov.kpi.notInvoicedPeriods | number) + ' จาก ' + (ov.kpi.totalPeriods | number) + ' งวด'"></div>
-        <div class="kpi" app-kpi label="ใบแจ้งหนี้ที่ออกแล้ว" [value]="ov.kpi.invoiceCount | number" unit="ใบ" [meta]="baht(ov.kpi.invoiceAmount)"></div>
+             [meta]="baht(ov.kpi.dueNotInvoicedAmount) + ' · ยังไม่แจ้งทั้งหมด ' + (ov.kpi.notInvoicedPeriods | number) + ' จาก ' + (ov.kpi.totalPeriods | number) + ' งวด'">
+          <app-deal-split [deals]="ov.kpiByDeal" countKey="dueNotInvoicedPeriods" amountKey="dueNotInvoicedAmount" unit="งวด" />
+        </div>
+        <div class="kpi" app-kpi label="ใบแจ้งหนี้ที่ออกแล้ว" [value]="ov.kpi.invoiceCount | number" unit="ใบ" [meta]="baht(ov.kpi.invoiceAmount)">
+          <app-deal-split [deals]="ov.kpiByDeal" countKey="invoiceCount" amountKey="invoiceAmount" />
+        </div>
         <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="compactBaht(ov.kpi.chequeAmount)"
-             [meta]="'คิดเป็น ' + percent(ov.kpi.collectionRate) + ' ของเงินที่ต้องได้รับ' + (ov.kpi.whtAmount ? ' · หัก ณ ที่จ่าย ' + baht(ov.kpi.whtAmount) : '')"></div>
-        <div class="kpi amber" app-kpi label="ค้างรับเงิน" [value]="ov.kpi.awaitingCount | number" unit="ใบ" [meta]="baht(ov.kpi.awaitingAmount)"></div>
+             [meta]="'คิดเป็น ' + percent(ov.kpi.collectionRate) + ' ของเงินที่ต้องได้รับ' + (ov.kpi.whtAmount ? ' · หัก ณ ที่จ่าย ' + baht(ov.kpi.whtAmount) : '')">
+          <app-deal-split [deals]="ov.kpiByDeal" amountKey="receivedAmount" />
+        </div>
+        <div class="kpi amber" app-kpi label="ค้างรับเงิน" [value]="ov.kpi.awaitingCount | number" unit="ใบ" [meta]="baht(ov.kpi.awaitingAmount)">
+          <app-deal-split [deals]="ov.kpiByDeal" countKey="awaitingCount" amountKey="awaitingAmount" />
+        </div>
         <a class="kpi pink kpi-link" routerLink="/cheques" title="ดูเช็คที่รอเงินเข้า" app-kpi label="เช็ครอเงินเข้า"
-           [value]="ov.kpi.pendingChequeCount | number" unit="ใบ" [meta]="baht(ov.kpi.pendingChequeAmount) + ' · ยังไม่นับเป็นรับชำระ'"></a>
+           [value]="ov.kpi.pendingChequeCount | number" unit="ใบ" [meta]="baht(ov.kpi.pendingChequeAmount) + ' · ยังไม่นับเป็นรับชำระ'">
+          <app-deal-split [deals]="ov.kpiByDeal" countKey="pendingChequeCount" amountKey="pendingChequeAmount" />
+        </a>
       </div>
     }
 
@@ -55,7 +67,6 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
           @for (c of categories(); track c.code) {
             <option [value]="c.code">{{ c.code }} · {{ c.name }}</option>
           }
-          <option value="NONE">ยังไม่ระบุหมวด</option>
         </select>
       </div>
       <button class="btn" (click)="load()">↻ รีเฟรช</button>
@@ -67,8 +78,9 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
       <div style="margin-bottom:14px">
         <!-- สรุปตามหมวดหมู่ -->
         <div class="card">
-          <div class="card-head">
+          <div class="card-head deal-head">
             <h2>สรุปตามหมวดหมู่สินค้า</h2>
+            <app-deal-tabs [(value)]="categoryTab" />
             <a routerLink="/invoice-report" class="small">ดูรายงานใบแจ้งหนี้ →</a>
           </div>
           <div class="table-wrap">
@@ -87,8 +99,8 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
                 @for (c of sortedCategories(); track c.code) {
                   <tr>
                     <td>
-                      @if (c.code) { <span class="chip blue">{{ c.code }}</span> }
-                      <span class="small" [class.muted]="!c.code"> {{ c.name }}</span>
+                      <span class="chip blue">{{ c.code }}</span>
+                      <span class="small"> {{ c.name }}</span>
                     </td>
                     <td class="num">{{ c.invoiceCount | number }}</td>
                     <td class="num">{{ baht(c.invoiceAmount) }}</td>
@@ -104,8 +116,6 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
                       </div>
                     </td>
                   </tr>
-                } @empty {
-                  <tr><td colspan="6" class="empty">ยังไม่มีใบแจ้งหนี้</td></tr>
                 }
               </tbody>
             </table>
@@ -116,10 +126,14 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
       <div class="grid grid-3" style="margin-bottom:14px;align-items:start">
         <!-- aging -->
         <div class="card" style="grid-column: span 2">
-          <div class="card-head"><h2>อายุหนี้ (Aging)</h2><span class="small muted">ใบที่ยังค้าง นับเดือนจากเดือนที่ออกใบแจ้งหนี้</span></div>
+          <div class="card-head deal-head">
+            <h2>อายุหนี้ (Aging)</h2>
+            <app-deal-tabs [(value)]="agingTab" />
+            <span class="small muted">ใบที่ยังค้าง นับเดือนจากเดือนที่ออกใบแจ้งหนี้</span>
+          </div>
           <div class="card-body">
             <div class="bar-chart">
-              @for (a of ov.aging; track a.bucket) {
+              @for (a of ov.aging[agingTab()]; track a.bucket) {
                 <div class="col">
                   <div class="bar-area">
                     <div class="val" [style.bottom]="valBottom(a.amount)">{{ compactBaht(a.amount) }}</div>
@@ -156,8 +170,9 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
 
       <!-- by rep -->
       <div class="card" style="margin-bottom:14px">
-        <div class="card-head">
+        <div class="card-head deal-head">
           <h2>สรุปตามผู้แทนพื้นที่</h2>
+          <app-deal-tabs [(value)]="repTab" />
           <a routerLink="/reports" class="small">ดูรายงานทั้งหมด →</a>
         </div>
         <div class="table-wrap">
@@ -245,7 +260,9 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
     @media (max-width: 479px) {
       .kpi-5 > .kpi, .kpi-5 > .kpi:nth-child(n + 4) { grid-column: 1 / -1; }
     }
-    .kpi-link { display: block; color: inherit; text-decoration: none; }
+    /* ดันส่วนเช่าและขายลงชิดล่าง เส้นคั่นของทุกกล่องจะได้ตรงกัน */
+    .kpi-5 > .kpi { display: flex; flex-direction: column; }
+    .kpi-link { color: inherit; text-decoration: none; }
     .kpi-link:hover { border-color: var(--tone); text-decoration: none; }
   `,
 
@@ -273,15 +290,19 @@ export class DashboardComponent {
   // สีของกลุ่มอายุหนี้ ใช้ชุดเดียวกับหน้ากราฟการจ่ายเงิน
   readonly bucketColor = bucketColor;
 
-  readonly maxAging = computed(() => Math.max(1, ...(this.overview()?.aging.map((a) => a.amount) ?? [1])));
+  readonly maxAging = computed(() => Math.max(1, ...(this.overview()?.aging[this.agingTab()].map((a) => a.amount) ?? [1])));
 
   // ตอนเปิดหน้ายังไม่เลือกคอลัมน์ ใช้ลำดับจากเซิร์ฟเวอร์
   // ผู้แทนเรียงตามยอดค้างรับมากไปน้อย หมวดหมู่เรียงตามลำดับที่ตั้งไว้
   readonly repSort = new TableSort<RepSortKey>('awaitingAmount');
   readonly categorySort = new TableSort<CategorySortKey>();
   readonly uninvoicedSort = new TableSort<'estimatedAmount' | 'daysOverdue'>('daysOverdue');
-  readonly sortedReps = computed(() => this.repSort.apply(this.overview()?.byRep ?? []));
-  readonly sortedCategories = computed(() => this.categorySort.apply(this.overview()?.byCategory ?? []));
+  readonly sortedReps = computed(() => this.repSort.apply(this.overview()?.byRep[this.repTab()] ?? []));
+  // แต่ละตารางเลือกเช่า ขาย หรือรวมแยกกัน
+  readonly categoryTab = signal<DealKey>('all');
+  readonly agingTab = signal<DealKey>('all');
+  readonly repTab = signal<DealKey>('all');
+  readonly sortedCategories = computed(() => this.categorySort.apply(this.overview()?.byCategory[this.categoryTab()] ?? []));
   // เรียงจากทุกงวดก่อน แล้วแสดงแค่ 8 งวดแรก
   readonly topUninvoiced = computed(() => this.uninvoicedSort.apply(this.uninvoiced()).slice(0, 8));
 
