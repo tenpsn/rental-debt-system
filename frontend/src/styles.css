@@ -300,6 +300,7 @@ select:focus { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
 /* ความกว้างช่องกรองคงที่ เลือกค่าแล้วช่องไม่ขยายตามชื่อ */
 .filters .field { min-width: 150px; flex: 0 0 224px; }
+.filters app-month-range .field { flex-basis: 170px; }
 .filters > .btn { min-height: 40px; }
 /* ตัวกรองแบบช่องกว้างเท่ากัน จอกว้างอยู่แถวเดียว จอแคบลงแบ่งเป็นสองแถวแถวละเท่ากัน */
 .filters.filters-grid { display: grid; grid-template-columns: repeat(var(--filter-cols, 6), minmax(0, 1fr)); }
@@ -441,18 +442,31 @@ select:focus { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .mono { font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 /* ---------- responsive ---------- */
-/* ปุ่มเปิดเมนูและพื้นหลังมืด ซ่อนไว้บนจอใหญ่ */
+/* ปุ่มเมนู จอใหญ่ใช้ย่อหรือกางเมนู จอเล็กใช้เปิดเมนู */
 .nav-toggle {
-  display: none; width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line);
+  display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line);
   background: #fff; color: var(--ink); font-size: 18px; line-height: 1; cursor: pointer; flex: 0 0 auto;
 }
 .nav-toggle svg { width: 20px; height: 20px; }
 .nav-backdrop { display: none; }
 
+/* จอใหญ่ตอนย่อเมนู เหลือแต่ไอคอน เนื้อหาหน้าจะได้กว้างขึ้น */
+/* ชื่อเมนูซ่อนจากสายตา แต่โปรแกรมอ่านหน้าจอยังอ่านได้ */
+@media screen and (min-width: 1024px) {
+  .nav-mini .sidebar { width: 64px; flex-basis: 64px; }
+  .nav-mini .brand { justify-content: center; padding: 14px 0; margin: 0 8px; }
+  .nav-mini .brand-text, .nav-mini .sidebar-foot { display: none; }
+  .nav-mini .nav { padding: 8px 10px 16px; scrollbar-width: none; }
+  .nav-mini .nav-label { height: 1px; padding: 0; margin: 10px 6px; overflow: hidden; flex: none; background: rgba(255,255,255,.1); }
+  .nav-mini .nav-label:first-child { display: none; }
+  .nav-mini .nav a { justify-content: center; gap: 0; padding: 0; flex: none; }
+  .nav-mini .nav a .ic { width: 20px; height: 20px; }
+  .nav-mini .nav a span { position: absolute; opacity: 0; pointer-events: none; }
+}
+
 /* แท็บเล็ตและมือถือ เมนูด้านข้างซ่อนไว้ กดปุ่มแล้วเลื่อนออกมา */
 /* ใช้เฉพาะบนจอ ตอนพิมพ์ไม่ใช้ ตารางจะได้ตัดบรรทัดให้พอดีกระดาษ */
 @media screen and (max-width: 1023px) {
-  .nav-toggle { display: inline-grid; place-items: center; }
   .sidebar {
     position: fixed; left: 0; top: 0; bottom: 0; z-index: 90;
     transform: translateX(-100%); transition: transform .2s ease;
@@ -485,7 +499,7 @@ select:focus { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
   .page-head { align-items: stretch; }
   .page-head > * { width: 100%; }
   .filters { flex-direction: column; align-items: stretch; }
-  .filters .field { min-width: 0 !important; width: 100%; flex: none; }
+  .filters .field, .filters app-month-range .field { min-width: 0 !important; width: 100%; flex: none; }
   .card-head { flex-wrap: wrap; }
   /* แท็บรายงานบนมือถือ เรียงแถวละ 3 ปุ่ม ชื่อยาวขึ้นบรรทัดใหม่ได้ */
   .tabs.tabs-3col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
@@ -616,7 +630,7 @@ input:focus, select:focus, textarea:focus { transition: border-color .15s, box-s
 
 /* ตอนพิมพ์รายงาน ซ่อนเมนูและปุ่ม ให้เหลือแต่ตารางรายงาน */
 @media print {
-  .sidebar, .topbar, .nav-backdrop, .toast-wrap, .no-print { display: none !important; }
+  .sidebar, .topbar, .nav-backdrop, .toast-wrap, .sort-mark, .no-print { display: none !important; }
   .app-shell, .main { display: block; }
   .content { padding: 0; max-width: none; }
   .content > *:not(router-outlet) { animation: none; }

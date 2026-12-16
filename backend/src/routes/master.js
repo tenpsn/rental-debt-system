@@ -14,8 +14,8 @@ const hospitalSchema = z.object({
   code: z.string().trim().max(50).optional().nullable().transform((v) => (v === '' ? null : v)),
   name: z.string().min(1, 'กรุณากรอกชื่อโรงพยาบาล'),
   hospitalType: z.string().optional().nullable(),
-  province: z.string().optional().nullable(),
-  regionId: z.number().int().optional().nullable(),
+  // ภาคไม่ต้องส่งมา ฐานข้อมูลใส่ให้เองจากจังหวัด
+  province: z.string().trim().optional().nullable().transform((v) => (v === '' ? null : v)),
   repId: z.string().uuid().optional().nullable(),
   address: z.string().optional().nullable(),
   // เลขผู้เสียภาษีเป็นตัวเลข 13 หลัก หรือเว้นว่าง
@@ -57,11 +57,25 @@ export default function masterRoutes(db) {
     '/regions',
     asyncHandler(async (_req, res) => {
       const { rows } = await db.query(
-        `SELECT r.id, r.code, r.name,
-                (SELECT count(*) FROM hospitals h WHERE h.region_id = r.id AND h.is_active)::int AS hospital_count
-           FROM regions r ORDER BY r.id`,
+        `SELECT r.id, r.name
+           FROM regions r
+          WHERE EXISTS (SELECT 1 FROM provinces p WHERE p.region_id = r.id)
+          ORDER BY r.sort_order`,
       );
-      res.json(rows.map((r) => ({ id: r.id, code: r.code, name: r.name, hospitalCount: r.hospital_count })));
+      res.json(rows);
+    }),
+  );
+
+  // ---------- provinces ----------
+  router.get(
+    '/provinces',
+    asyncHandler(async (_req, res) => {
+      const { rows } = await db.query(
+        `SELECT p.name, r.name AS region_name
+           FROM provinces p JOIN regions r ON r.id = p.region_id
+          ORDER BY p.name COLLATE "th-x-icu"`,
+      );
+      res.json(rows.map((p) => ({ name: p.name, regionName: p.region_name })));
     }),
   );
 
@@ -86,16 +100,11 @@ export default function masterRoutes(db) {
   router.get(
     '/hospitals',
     asyncHandler(async (req, res) => {
-      const q = req.query;
-      const { params, where } = new Filters(['TRUE'])
-        .rep(req)
-        .eq('h.region_id', q.region_id && Number(q.region_id))
-        .search(q.search, ['h.name', 'h.code']);
+      const { params, where } = new Filters(['TRUE']).rep(req);
       const { rows } = await db.query(
-        `SELECT h.*, r.name AS region_name, u.full_name AS rep_name,
+        `SELECT h.*, u.full_name AS rep_name,
                 (SELECT count(*) FROM contracts c WHERE c.hospital_id = h.id AND c.status = 'ACTIVE')::int AS active_contracts
            FROM hospitals h
-           LEFT JOIN regions r ON r.id = h.region_id
            LEFT JOIN users u ON u.id = h.rep_id
           WHERE ${where.join(' AND ')}
           ORDER BY h.name`,
@@ -108,8 +117,6 @@ export default function masterRoutes(db) {
           name: h.name,
           hospitalType: h.hospital_type,
           province: h.province,
-          regionId: h.region_id,
-          regionName: h.region_name,
           repId: h.rep_id,
           repName: h.rep_name,
           address: h.address,
@@ -130,9 +137,9 @@ export default function masterRoutes(db) {
     asyncHandler(async (req, res) => {
       const b = parse(hospitalSchema, req.body);
       const { rows } = await db.query(
-        `INSERT INTO hospitals (code, name, hospital_type, province, region_id, rep_id, address, contact_name, contact_phone, contact_email, tax_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-        [b.code, b.name, b.hospitalType, b.province, b.regionId, b.repId, b.address, b.contactName, b.contactPhone, b.contactEmail, b.taxId ?? null],
+        `INSERT INTO hospitals (code, name, hospital_type, province, rep_id, address, contact_name, contact_phone, contact_email, tax_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+        [b.code, b.name, b.hospitalType, b.province, b.repId, b.address, b.contactName, b.contactPhone, b.contactEmail, b.taxId ?? null],
       );
       await audit(db, req, { action: 'CREATE', entityType: 'HOSPITAL', entityId: rows[0].id, payload: b });
       res.status(201).json({ id: rows[0].id });
@@ -146,7 +153,7 @@ export default function masterRoutes(db) {
       const b = parse(hospitalSchema.partial(), req.body);
       const map = {
         code: 'code', name: 'name', hospitalType: 'hospital_type', province: 'province',
-        regionId: 'region_id', repId: 'rep_id', address: 'address', contactName: 'contact_name',
+        repId: 'rep_id', address: 'address', contactName: 'contact_name',
         contactPhone: 'contact_phone', contactEmail: 'contact_email', isActive: 'is_active', taxId: 'tax_id',
       };
       await updateRow(db, { table: 'hospitals', key: req.params.id, body: b, map, notFound: 'ไม่พบโรงพยาบาล' });

@@ -2,12 +2,12 @@ import { Component, computed, inject, input, model, output, signal } from '@angu
 import { FormsModule } from '@angular/forms';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
-import { Hospital, RepArea } from './models';
+import { Hospital, RepArea, User } from './models';
 import { SearchOption, SearchSelectComponent, toHospitalOptions } from './search-select.component';
 import { RepSelectComponent } from './ui.components';
 
 // โรงพยาบาลของผู้แทนและจังหวัดที่เลือก ไม่เลือกคือเอาทั้งหมด
-export function hospitalsOf(hospitals: Hospital[], repId: string | null, province: string | null = null): Hospital[] {
+export function hospitalsOf<T extends { repId?: string | null; province?: string | null }>(hospitals: T[], repId: string | null, province: string | null = null): T[] {
   return hospitals.filter((h) => (!repId || h.repId === repId)
     && (!province || (h.province?.trim() || 'NONE') === province));
 }
@@ -42,6 +42,13 @@ export class RepProvinceFilter {
       .filter((a) => (a.province ?? 'NONE') === province)
       .flatMap((a) => (a.repId ? [a.repId] : []));
   });
+
+  // ข้อความบอกผู้แทนกับจังหวัดที่เลือกไว้ ใช้ในหัวรายงานและไฟล์ Excel
+  labels(reps: User[]): string[] {
+    const rep = reps.find((u) => u.id === this.repId());
+    const province = this.provinceOptions().find((o) => o.value === this.province());
+    return [...(rep ? [`ผู้แทน: ${rep.fullName}`] : []), ...(province ? [`จังหวัด: ${province.label}`] : [])];
+  }
 }
 
 // ช่องกรองผู้แทนและจังหวัด วางในแถวตัวกรองของหน้าไหนก็ได้

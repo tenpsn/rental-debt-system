@@ -52,7 +52,7 @@ import { AuditLine, ENTITY_LABEL, describeAudit } from '../core/audit-format';
                 <td class="small" style="white-space:nowrap">{{ thaiDateTime(log.createdAt) }}</td>
                 <td class="small">{{ log.actorEmail || '—' }}</td>
                 <td><span [class]="'chip ' + actionTone(log.action)">{{ actionLabel(log.action) }}</span></td>
-                <td class="small">{{ entityLabel(log.entityType) }}</td>
+                <td class="small" style="white-space:nowrap">{{ entityLabel(log.entityType) }}</td>
                 <td class="small muted">{{ log.ipAddress || '—' }}</td>
                 <td class="small audit-detail">
                   <div class="audit-lines">
@@ -88,8 +88,8 @@ export class AuditComponent {
   action = '';
   entityType = '';
 
-  readonly actions = ['LOGIN', 'CREATE', 'UPDATE', 'DELETE', 'CANCEL', 'UPLOAD', 'BULK_CREATE', 'RENEW', 'CHANGE_PASSWORD'];
-  readonly entityTypes = ['INVOICE', 'INVOICE_DELIVERY', 'CHEQUE', 'PAYMENT', 'RECEIPT', 'CONTRACT', 'HOSPITAL', 'ATTACHMENT', 'USER', 'AUTH'];
+  readonly actions = ['LOGIN', 'CREATE', 'UPDATE', 'DELETE', 'CANCEL', 'UPLOAD', 'RENEW', 'CHANGE_PASSWORD', 'INVITE_LINK', 'SET_PASSWORD'];
+  readonly entityTypes = ['INVOICE', 'INVOICE_DELIVERY', 'CHEQUE', 'PAYMENT', 'RECEIPT', 'CONTRACT', 'HOSPITAL', 'CATEGORY', 'ATTACHMENT', 'USER'];
 
   readonly thaiDateTime = thaiDateTime;
   readonly actionLabel = (a: string) => ACTION_LABEL[a] ?? a;
@@ -112,7 +112,7 @@ export class AuditComponent {
   describe(log: AuditLog): AuditLine[] {
     let lines = this.described.get(log);
     if (!lines) {
-      lines = describeAudit(log.payload);
+      lines = describeAudit(log.payload, log.entityType);
       this.described.set(log, lines);
     }
     return lines;

@@ -3,7 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { map, tap } from 'rxjs';
 import {
   AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
-  GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Region, RepArea, UninvoicedPeriod,
+  GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Province, Region, RepArea, UninvoicedPeriod,
   UnpaidInvoice, User,
   PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail,
 } from './models';
@@ -29,12 +29,15 @@ export class ApiService {
   regions() {
     return this.http.get<Region[]>('/api/master/regions');
   }
+  provinces() {
+    return this.http.get<Province[]>('/api/master/provinces');
+  }
   // คู่ของจังหวัดกับผู้แทนที่ดูแล ใช้ทำตัวเลือกในช่องกรอง
   repAreas() {
     return this.http.get<RepArea[]>('/api/master/rep-areas');
   }
-  hospitals(params?: Params) {
-    return this.http.get<Hospital[]>('/api/master/hospitals', { params: toParams(params) });
+  hospitals() {
+    return this.http.get<Hospital[]>('/api/master/hospitals');
   }
   users() {
     return this.http.get<User[]>('/api/master/users');

@@ -12,7 +12,7 @@ import { ListLoader } from '../core/page-helpers';
 import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 import { AreaFilterComponent, RepProvinceFilter } from '../core/rep-province-filter';
 import { TableSort } from '../core/table-sort';
-import { MonthInputComponent } from '../core/month-input.component';
+import { MonthRangeComponent } from '../core/month-input.component';
 
 // คอลัมน์ที่กดเรียงได้ในตารางสรุปตามผู้แทน
 type RepSortKey = 'hospitalCount' | 'dueNotInvoicedPeriods' | 'invoiceAmount' | 'chequeAmount' | 'awaitingAmount' | 'collectionRate';
@@ -22,7 +22,7 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthInputComponent, KpiComponent, LoadStateComponent, AreaFilterComponent, SortHeaderComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, KpiComponent, LoadStateComponent, AreaFilterComponent, SortHeaderComponent],
   template: `
     <div class="page-head">
       <div>
@@ -46,14 +46,7 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
     }
 
     <div class="filters" style="margin-bottom:14px">
-      <div class="field" style="flex:0 0 170px">
-        <label>ตั้งแต่เดือน</label>
-        <app-month-input ariaLabel="ตั้งแต่เดือน" [(ngModel)]="monthFrom" (ngModelChange)="load()" />
-      </div>
-      <div class="field" style="flex:0 0 170px">
-        <label>ถึงเดือน</label>
-        <app-month-input ariaLabel="ถึงเดือน" [(ngModel)]="monthTo" (ngModelChange)="load()" />
-      </div>
+      <app-month-range [(from)]="monthFrom" [(to)]="monthTo" (changed)="load()" />
       <app-area-filter [area]="area" (changed)="load()" />
       <div class="field">
         <label>หมวดหมู่</label>

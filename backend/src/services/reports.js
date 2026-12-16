@@ -36,24 +36,17 @@ function categoryPart(p, category, column) {
 
 // ขอบเขตข้อมูลตามภาค จังหวัด ผู้แทน โรงพยาบาล สัญญา และหมวดหมู่
 // หมวดหมู่ใช้คอลัมน์ที่ส่งมา รายงานตามใบแจ้งหนี้ใช้หมวดของใบ รายงานตามงวดใช้หมวดของสัญญา
-function scopeClause(p, { repId, regionId, province, hospitalId, contractId, category } = {}, prefix = 'h', categoryColumn = null) {
+function scopeClause(p, { repId, province, hospitalId, contractId, category } = {}, prefix = 'h', categoryColumn = null) {
   const parts = [];
   const cat = categoryPart(p, category, categoryColumn);
   if (cat) parts.push(cat);
   if (repId) parts.push(`${prefix}.rep_id = ${p.add(repId)}`);
-  if (regionId) parts.push(`${prefix}.region_id = ${p.add(regionId)}`);
   // NONE คือโรงพยาบาลที่ยังไม่ระบุจังหวัด
   if (province === 'NONE') parts.push(`COALESCE(TRIM(${prefix}.province), '') = ''`);
   else if (province) parts.push(`TRIM(${prefix}.province) = ${p.add(province)}`);
   if (hospitalId) parts.push(`${prefix}.id = ${p.add(hospitalId)}`);
   if (contractId) parts.push(`c.id = ${p.add(contractId)}`);
   return parts.length ? ` AND ${parts.join(' AND ')}` : '';
-}
-
-// จำกัดจำนวนแถวเฉพาะเมื่อขอมา ถ้าไม่ส่งจำนวนมา ส่งกลับครบทุกแถว
-function limitClause(p, value) {
-  const n = Math.floor(Number(value));
-  return Number.isFinite(n) && n > 0 ? `LIMIT ${p.add(n)}` : '';
 }
 
 // กรองช่วงวันที่ออกใบแจ้งหนี้ ใบที่ไม่มีวันที่ออกนับรวมทุกครั้ง
@@ -320,7 +313,8 @@ export function createReportsService(db) {
       FROM inv v
       JOIN hospitals h ON h.id = v.hospital_id
       LEFT JOIN contracts c ON c.id = v.contract_id
-      ${isRep ? 'LEFT JOIN users u ON u.id = h.rep_id LEFT JOIN regions r ON r.id = u.region_id' : 'LEFT JOIN users u ON u.id = h.rep_id'}
+      LEFT JOIN users u ON u.id = h.rep_id
+      LEFT JOIN regions r ON r.id = u.region_id
       WHERE TRUE ${filter1} ${dates1}
       GROUP BY 1,2,3`;
 
@@ -340,12 +334,12 @@ export function createReportsService(db) {
              COUNT(*)::int AS total_periods,
              COUNT(invoice_id)::int AS invoiced_periods,
              COUNT(*) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOfRef}::date)::int AS due_not_invoiced_periods,
-             COALESCE(SUM(estimated_amount) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOfRef}::date), 0) AS due_not_invoiced_amount,
-             COALESCE(SUM(estimated_amount) FILTER (WHERE invoice_id IS NULL), 0) AS remaining_value
+             COALESCE(SUM(estimated_amount) FILTER (WHERE invoice_id IS NULL AND period_start <= ${asOfRef}::date), 0) AS due_not_invoiced_amount
         FROM base
         JOIN contracts c ON c.id = base.contract_id
         JOIN hospitals h ON h.id = c.hospital_id
-        ${isRep ? 'LEFT JOIN users u ON u.id = h.rep_id LEFT JOIN regions r ON r.id = u.region_id' : 'LEFT JOIN users u ON u.id = h.rep_id'}
+        LEFT JOIN users u ON u.id = h.rep_id
+        LEFT JOIN regions r ON r.id = u.region_id
        GROUP BY 1, 2, 3`;
 
     const [inv, per] = await Promise.all([
@@ -370,7 +364,6 @@ export function createReportsService(db) {
         invoicedPeriods: num(pm.invoiced_periods),
         dueNotInvoicedPeriods: num(pm.due_not_invoiced_periods),
         dueNotInvoicedAmount: round2(pm.due_not_invoiced_amount),
-        remainingValue: round2(pm.remaining_value),
         collectionRate: collectionRateOf(r.cheque_amount, r.invoice_amount, r.wht_amount),
       };
     });
@@ -394,7 +387,6 @@ export function createReportsService(db) {
           invoicedPeriods: num(pr.invoiced_periods),
           dueNotInvoicedPeriods: num(pr.due_not_invoiced_periods),
           dueNotInvoicedAmount: round2(pr.due_not_invoiced_amount),
-          remainingValue: round2(pr.remaining_value),
           collectionRate: 0,
         });
       }
@@ -500,16 +492,13 @@ export function createReportsService(db) {
              (${asOf}::date - b.due_date) AS days_overdue,
              c.contract_no, c.contract_type,
              h.id AS hospital_id, h.name AS hospital_name, h.code AS hospital_code,
-             h.rep_id, COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name,
-             r.name AS region_name
+             h.rep_id, COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name
         FROM base b
         JOIN contracts c ON c.id = b.contract_id
         JOIN hospitals h ON h.id = c.hospital_id
         LEFT JOIN users u ON u.id = h.rep_id
-        LEFT JOIN regions r ON r.id = h.region_id
        WHERE b.invoice_id IS NULL AND b.period_start <= ${asOf}
-       ORDER BY b.due_date ASC
-       ${limitClause(p, filters.limit)}`;
+       ORDER BY b.due_date ASC`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
       id: r.id,
@@ -528,7 +517,6 @@ export function createReportsService(db) {
       hospitalCode: r.hospital_code,
       repId: r.rep_id,
       repName: r.rep_name,
-      regionName: r.region_name,
     }));
   }
 
@@ -551,8 +539,7 @@ export function createReportsService(db) {
         LEFT JOIN users u ON u.id = h.rep_id
        WHERE v.status <> 'CANCELLED' AND v.outstanding_amount > 0 ${filter} ${dates}
          ${filters.needsCheque ? 'AND v.unallocated_amount > 0' : ''}
-       ORDER BY v.due_date ASC
-       ${limitClause(p, filters.limit)}`;
+       ORDER BY v.due_date ASC`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
       id: r.id,
@@ -575,30 +562,34 @@ export function createReportsService(db) {
   /** ความครบถ้วนของการส่งใบแจ้งหนี้ แยกตามสัญญา */
   async function deliveryCoverage(filters = {}) {
     const p = new Params();
-    const filter = scopeClause(p, filters, 'h', 'c.category_code');
+    const filter = scopeClause(p, filters, 'h', 'v.category_code');
     // เลือกช่วงเดือนแล้ว นับเฉพาะใบแจ้งหนี้ที่ออกในช่วงนั้น
     const dates = issueDateClause(p, 'v.issue_date', filters);
     const asOf = p.add(filters.asOf || todayIso());
+    // ใบที่มีสัญญานับทุกใบ ใบที่ไม่มีสัญญารวมเป็นแถวของแต่ละโรงพยาบาล
+    // และนับเฉพาะใบที่ยังไม่ได้รับเงิน ใบเก่าที่จ่ายแล้วไม่ต้องตามส่ง
     const sql = `
       WITH ${invoicesAsOfCte(asOf)}
-      SELECT c.id AS contract_id, c.contract_no, h.name AS hospital_name,
+      SELECT c.id AS contract_id, c.contract_no, h.id AS hospital_id, h.name AS hospital_name,
              COALESCE(u.full_name,'ยังไม่กำหนดผู้แทน') AS rep_name,
-             COUNT(v.id)::int AS invoice_count,
+             COUNT(*)::int AS invoice_count,
              COUNT(v.hospital_received_on)::int AS delivered_count,
-             (COUNT(v.id) - COUNT(v.hospital_received_on))::int AS undelivered_count
-        FROM contracts c
-        JOIN hospitals h ON h.id = c.hospital_id
+             (COUNT(*) - COUNT(v.hospital_received_on))::int AS undelivered_count
+        FROM inv v
+        LEFT JOIN contracts c ON c.id = v.contract_id
+        JOIN hospitals h ON h.id = COALESCE(c.hospital_id, v.hospital_id)
         LEFT JOIN users u ON u.id = h.rep_id
-        LEFT JOIN inv v ON v.contract_id = c.id AND v.status <> 'CANCELLED' ${dates}
-       WHERE c.status <> 'CANCELLED' ${filter}
-       GROUP BY 1,2,3,4
-      -- แสดงเฉพาะสัญญาที่ยังมีใบแจ้งหนี้ที่ยังไม่ถึงโรงพยาบาล
-      HAVING COUNT(v.id) - COUNT(v.hospital_received_on) > 0
-       ORDER BY undelivered_count DESC, invoice_count DESC`;
+       WHERE v.status <> 'CANCELLED'
+         AND (c.status <> 'CANCELLED' OR (v.contract_id IS NULL AND v.outstanding_amount > 0))
+         ${filter} ${dates}
+       GROUP BY 1,2,3,4,5
+       -- สัญญาที่ส่งครบแล้วอยู่ท้ายตาราง
+       ORDER BY undelivered_count DESC, invoice_count DESC, h.name, c.contract_no, c.id`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
       contractId: r.contract_id,
       contractNo: r.contract_no,
+      hospitalId: r.hospital_id,
       hospitalName: r.hospital_name,
       repName: r.rep_name,
       invoiceCount: num(r.invoice_count),
@@ -638,7 +629,7 @@ export function createReportsService(db) {
              -- วันครบกำหนด ถ้ายังไม่มีให้นับเครดิตจากวันออกใบ
              COALESCE(i.due_date, i.issue_date + COALESCE(c.payment_term_days, i.payment_term_days, 30))::text AS due_date,
              c.contract_no, cp.period_no,
-             h.name AS hospital_name, COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name,
+             h.name AS hospital_name, h.rep_id, h.province, COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน') AS rep_name,
              (SELECT MIN(pd.received_date) FROM paid pd
                WHERE pd.invoice_id = i.id AND pd.running_total + i.wht_amount >= i.total_amount) AS paid_date
         FROM invoices i
@@ -663,6 +654,8 @@ export function createReportsService(db) {
       periodNo: r.period_no,
       hospitalId: r.hospital_id,
       hospitalName: r.hospital_name,
+      repId: r.rep_id,
+      province: r.province,
       repName: r.rep_name,
       totalAmount: round2(r.total_amount),
       issueDate: r.issue_date,
@@ -679,6 +672,7 @@ export function createReportsService(db) {
       let h = byHospital.get(inv.hospitalId);
       if (!h) {
         h = { hospitalId: inv.hospitalId, hospitalName: inv.hospitalName, repName: inv.repName,
+              repId: inv.repId, province: inv.province,
               total: 0, paidCount: 0, unpaidCount: 0, countedTotal: 0, countedMonths: 0 };
         byHospital.set(inv.hospitalId, h);
       }
@@ -716,7 +710,6 @@ export function createReportsService(db) {
     } else if (category) parts.push(`v.category_code = ${p.add(category)}`);
     if (filters.paid === 'unpaid') parts.push('v.outstanding_amount > 0');
     if (filters.paid === 'paid') parts.push('v.outstanding_amount <= 0');
-    if (filters.sellerId) parts.push(`COALESCE(v.seller_id, v.rep_id) = ${p.add(filters.sellerId)}`);
     if (filters.search) {
       const ref = p.add(`%${filters.search}%`);
       parts.push(ilikeAny(ref, ['v.invoice_no', 'h.name', 'v.description', 'c.contract_no']));
@@ -728,8 +721,7 @@ export function createReportsService(db) {
         JOIN hospitals h ON h.id = v.hospital_id
         LEFT JOIN contracts c ON c.id = v.contract_id
        WHERE v.status <> 'CANCELLED' ${filter} ${dates} ${extra}
-       ORDER BY v.issue_date, v.invoice_no
-       ${limitClause(p, filters.limit)}`;
+       ORDER BY v.issue_date, v.invoice_no`;
     const { rows } = await db.query(sql, p.values);
     return rows.map((r) => ({
       id: r.id,

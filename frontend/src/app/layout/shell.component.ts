@@ -13,12 +13,15 @@ import { IconComponent } from '../core/icon.component';
 
 const SESSION_CHECK_MS = 60_000;
 
+// ชื่อที่ใช้จำว่าผู้ใช้ย่อหรือกางเมนูไว้
+const NAV_KEY = 'rds.nav';
+
 @Component({
   selector: 'app-shell',
   standalone: true,
   imports: [CommonModule, RouterOutlet, RouterLink, RouterLinkActive, FormsModule, ModalDirective, IconComponent],
   template: `
-    <div class="app-shell" [class.nav-open]="navOpen()">
+    <div class="app-shell" [class.nav-open]="navOpen()" [class.nav-mini]="navMini()">
       <!-- พื้นหลังมืดตอนเปิดเมนูบนจอเล็ก กดแล้วปิดเมนู -->
       <div class="nav-backdrop" (click)="navOpen.set(false)"></div>
       <aside class="sidebar">
@@ -32,25 +35,25 @@ const SESSION_CHECK_MS = 60_000;
 
         <nav class="nav" aria-label="เมนูหลัก">
           <div class="nav-label">งานประจำวัน</div>
-          <a routerLink="/dashboard" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="dashboard"></svg><span>ภาพรวม</span></a>
-          <a routerLink="/contracts" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="contract"></svg><span>สัญญาเช่า</span></a>
-          <a routerLink="/invoices" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="invoice"></svg><span>ใบแจ้งหนี้</span></a>
-          <a routerLink="/cheques" [class.active]="onPaymentPage()" [attr.aria-current]="onPaymentPage() ? 'page' : null"><svg class="ic" appIcon="cheque"></svg><span>เช็ค / รับชำระ</span></a>
-          <a routerLink="/receipts" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="receipt"></svg><span>ใบเสร็จ / ใบกำกับภาษี</span></a>
+          <a routerLink="/dashboard" title="ภาพรวม" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="dashboard"></svg><span>ภาพรวม</span></a>
+          <a routerLink="/contracts" title="สัญญาเช่า" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="contract"></svg><span>สัญญาเช่า</span></a>
+          <a routerLink="/invoices" title="ใบแจ้งหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="invoice"></svg><span>ใบแจ้งหนี้</span></a>
+          <a routerLink="/cheques" title="เช็ค / รับชำระ" [class.active]="onPaymentPage()" [attr.aria-current]="onPaymentPage() ? 'page' : null"><svg class="ic" appIcon="cheque"></svg><span>เช็ค / รับชำระ</span></a>
+          <a routerLink="/receipts" title="ใบเสร็จ / ใบกำกับภาษี" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="receipt"></svg><span>ใบเสร็จ / ใบกำกับภาษี</span></a>
 
           <div class="nav-label">วิเคราะห์</div>
-          <a routerLink="/reports" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="pie"></svg><span>รายงานสรุปหนี้</span></a>
-          <a routerLink="/invoice-report" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="report"></svg><span>รายงานใบแจ้งหนี้</span></a>
-          <a routerLink="/payment-chart" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="chart"></svg><span>กราฟการจ่ายเงิน</span></a>
-          <a routerLink="/hospitals" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="hospital"></svg><span>โรงพยาบาล</span></a>
-          <a routerLink="/categories" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="tag"></svg><span>หมวดหมู่สินค้า</span></a>
+          <a routerLink="/reports" title="รายงานสรุปหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="pie"></svg><span>รายงานสรุปหนี้</span></a>
+          <a routerLink="/invoice-report" title="รายงานใบแจ้งหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="report"></svg><span>รายงานใบแจ้งหนี้</span></a>
+          <a routerLink="/payment-chart" title="กราฟการจ่ายเงิน" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="chart"></svg><span>กราฟการจ่ายเงิน</span></a>
+          <a routerLink="/hospitals" title="โรงพยาบาล" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="hospital"></svg><span>โรงพยาบาล</span></a>
+          <a routerLink="/categories" title="หมวดหมู่สินค้า" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="tag"></svg><span>หมวดหมู่สินค้า</span></a>
 
           @if (auth.canViewAudit()) {
             <div class="nav-label">ผู้ดูแลระบบ</div>
             @if (auth.isAdmin()) {
-              <a routerLink="/users" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="users"></svg><span>ผู้ใช้งาน</span></a>
+              <a routerLink="/users" title="ผู้ใช้งาน" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="users"></svg><span>ผู้ใช้งาน</span></a>
             }
-            <a routerLink="/audit" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="history"></svg><span>บันทึกการใช้งาน</span></a>
+            <a routerLink="/audit" title="บันทึกการใช้งาน" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="history"></svg><span>บันทึกการใช้งาน</span></a>
           }
         </nav>
 
@@ -63,8 +66,8 @@ const SESSION_CHECK_MS = 60_000;
       <div class="main">
         <header class="topbar">
           <div class="row">
-            <!-- ปุ่มเปิดเมนู แสดงเฉพาะจอเล็ก -->
-            <button class="nav-toggle" aria-label="เปิดเมนู" (click)="navOpen.set(!navOpen())"><svg appIcon="menu"></svg></button>
+            <!-- จอใหญ่กดแล้วย่อหรือกางเมนู จอเล็กกดแล้วเปิดเมนู -->
+            <button class="nav-toggle" aria-label="ย่อหรือกางเมนู" title="ย่อหรือกางเมนู" (click)="toggleNav()"><svg appIcon="menu"></svg></button>
             <div class="crumb">{{ title() }}</div>
           </div>
           <div class="who">
@@ -127,6 +130,8 @@ export class ShellComponent {
 
   readonly menuOpen = signal(false);
   readonly navOpen = signal(false);
+  // เริ่มต้นย่อเมนูเหลือแต่ไอคอน ถ้าเคยกางไว้ให้จำไว้ในเครื่องนี้
+  readonly navMini = signal(localStorage.getItem(NAV_KEY) !== 'full');
   readonly passwordOpen = signal(false);
   readonly title = signal('ภาพรวม');
   // หน้าเช็คและหน้ารายละเอียดรับชำระ อยู่ในเมนูเช็คและรับชำระเดียวกัน
@@ -136,6 +141,15 @@ export class ShellComponent {
   readonly today = new Intl.DateTimeFormat('th-TH', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date());
   readonly initials = computed(() => (this.auth.user()?.fullName ?? '?').trim().charAt(0));
   readonly roleLabel = computed(() => ROLE_LABEL[this.auth.user()?.role ?? ''] ?? '');
+
+  toggleNav() {
+    if (window.matchMedia('(max-width: 1023px)').matches) {
+      this.navOpen.set(!this.navOpen());
+      return;
+    }
+    this.navMini.set(!this.navMini());
+    localStorage.setItem(NAV_KEY, this.navMini() ? 'mini' : 'full');
+  }
 
   constructor() {
     this.router.events.pipe(filter((e) => e instanceof NavigationEnd)).subscribe(() => {

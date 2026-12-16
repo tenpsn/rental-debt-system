@@ -23,10 +23,11 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 
 | Method | Path | สิทธิ์ | คำอธิบาย |
 | --- | --- | --- | --- |
-| GET | `/master/regions` | ทุกคน | ภาค + จำนวนโรงพยาบาล |
+| GET | `/master/regions` | ทุกคน | 10 ภาค |
+| GET | `/master/provinces` | ทุกคน | 77 จังหวัด + ภาคที่สังกัด |
 | GET | `/master/rep-areas?rep_id` | ทุกคน (REP เห็นเฉพาะพื้นที่) | คู่จังหวัดกับผู้แทนที่ดูแล + จำนวนโรงพยาบาล |
-| GET | `/master/hospitals?search&region_id&rep_id` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการโรงพยาบาล |
-| POST | `/master/hospitals` | ADMIN, MANAGER | สร้างโรงพยาบาล |
+| GET | `/master/hospitals` | ทุกคน (REP เห็นเฉพาะพื้นที่) | รายการโรงพยาบาล |
+| POST | `/master/hospitals` | ADMIN, MANAGER | สร้างโรงพยาบาล ภาคไม่ต้องส่ง ระบบใส่ให้จากจังหวัด |
 | PATCH | `/master/hospitals/:id` | ADMIN, MANAGER | แก้ไข |
 | GET | `/master/users` | ทุกคน | ADMIN ได้ข้อมูลเต็ม ตำแหน่งอื่นได้แค่ `{id, fullName, role, regionId}` ของผู้ใช้ที่เปิดใช้งาน |
 | POST | `/master/users` | ADMIN | สร้างผู้ใช้ (ไม่ส่ง password ได้ ผู้ใช้จะเข้าระบบไม่ได้จนกว่าจะตั้งรหัสจากลิงก์) |
@@ -204,18 +205,18 @@ body บันทึกเช็ค
 | GET | `/reports/aging` | ยอดค้างแบ่งช่วงอายุหนี้ |
 | GET | `/reports/by-rep` | สรุปตามผู้แทน |
 | GET | `/reports/by-hospital` | สรุปตามโรงพยาบาล |
-| GET | `/reports/uninvoiced-periods?limit` | งวดที่ถึงรอบแล้วยังไม่แจ้งหนี้ |
-| GET | `/reports/unpaid-invoices?limit&needs_cheque=true` | ใบแจ้งหนี้ที่เงินยังไม่เข้า (`needs_cheque=true` เอาเฉพาะใบที่ยังรับเช็คเพิ่มได้) |
+| GET | `/reports/uninvoiced-periods` | งวดที่ถึงรอบแล้วยังไม่แจ้งหนี้ |
+| GET | `/reports/unpaid-invoices?needs_cheque=true` | ใบแจ้งหนี้ที่เงินยังไม่เข้า (`needs_cheque=true` เอาเฉพาะใบที่ยังรับเช็คเพิ่มได้) |
 | — | `POST /contracts`, `PATCH /contracts/:id` | รับ `periodDueDates: [{ periodNo, dueDate }]` เพิ่มได้ ใช้แก้วันควรวางบิลรายงวดพร้อมกับบันทึกสัญญา ใส่หลังสร้างงวดใหม่ จึงไม่หายเมื่อแก้เงื่อนไขสัญญา |
 | PATCH | `/contracts/:id/periods/:periodId` | แก้วันควรวางบิลของงวดเดียว body `{ dueDate }` (ADMIN, MANAGER) เฉพาะงวดที่ยังไม่ออกใบแจ้งหนี้ และต้องไม่ก่อนวันเริ่มงวด |
 | GET | `/reports/delivery-coverage` | ความครบถ้วนของการบันทึกการส่ง |
-| GET | `/reports/payment-timeliness?as_of&region_id&rep_id` | ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่รับเช็คครบยอด ใบที่ยังไม่ได้เช็คนับถึงเดือนของ `as_of` ไม่นับใบแจ้งหนี้และสัญญาที่ยกเลิก คืน `hospitals` (สรุปต่อ รพ. มี `avgMonths` คิดจากใบที่ชำระครบรวมกับใบที่ค้างเลยกำหนด) และ `invoices` (รายใบ มี `months`, `paid`, `overdue`, `dueDate`) |
-| GET | `/reports/audit-logs?action&entity_type&search&limit` | บันทึกการใช้งาน (ADMIN) |
+| GET | `/reports/payment-timeliness?as_of&province&rep_id` | ระยะเวลาที่โรงพยาบาลจ่ายเงิน นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ถึงเดือนที่รับเช็คครบยอด ใบที่ยังไม่ได้เช็คนับถึงเดือนของ `as_of` ไม่นับใบแจ้งหนี้และสัญญาที่ยกเลิก คืน `hospitals` (สรุปต่อ รพ. มี `repId`, `province` และ `avgMonths` คิดจากใบที่ชำระครบรวมกับใบที่ค้างเลยกำหนด) และ `invoices` (รายใบ มี `months`, `paid`, `overdue`, `dueDate`) |
+| GET | `/reports/audit-logs?action&entity_type&search` | บันทึกการใช้งาน (ADMIN) |
 
-- ทุก endpoint ของ reports รับตัวกรอง `region_id`, `province` (`NONE` = ยังไม่ระบุจังหวัด), `rep_id`, `hospital_id`, `contract_id`, `date_from`, `date_to`
+- ทุก endpoint ของ reports รับตัวกรอง `province` (`NONE` = ยังไม่ระบุจังหวัด), `rep_id`, `hospital_id`, `contract_id`, `date_from`, `date_to`
 - `as_of` (YYYY-MM-DD) คำนวณย้อนหลัง ณ วันนั้น นับเฉพาะใบแจ้งหนี้ที่ออก เช็คที่รับ และการส่งที่เกิดขึ้นภายในวันนั้น ไม่ส่งจะใช้วันนี้ตามเวลาประเทศไทย
 - REP เห็นเฉพาะข้อมูลของตัวเองเสมอ ไม่ว่าจะส่งตัวกรองอะไรมา
-- `limit` สูงสุด 1000 รายการ
+
 
 ## รูปแบบ error
 

@@ -12,7 +12,7 @@ import { errorMessage } from '../core/auth.interceptor';
 import { Cheque, Hospital, PaymentListRow } from '../core/models';
 import { ListLoader } from '../core/page-helpers';
 import { KpiComponent, TableStateComponent } from '../core/ui.components';
-import { CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, PAYMENT_METHOD_LABEL, baht, fileIcon, fileSize, thaiDateShort, todayIso } from '../core/format';
+import { CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, PAYMENT_METHOD_LABEL, baht, fileIcon, fileSize, thaiDateShort, todayIso, dayNumber } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 import { InvoiceAllocation, InvoiceAllocationComponent } from '../core/invoice-allocation.component';
 import { ModalDirective } from '../core/modal.directive';
@@ -23,8 +23,6 @@ import { TableSort } from '../core/table-sort';
 type ChequeSortKey = 'chequeDay' | 'receivedDay' | 'amount' | 'allocatedAmount';
 type PaymentSortKey = 'paidDay' | 'amount';
 
-// แปลงวันที่เป็นตัวเลขไว้เรียงลำดับ รายการที่ไม่มีวันที่อยู่ท้ายเมื่อเรียงจากใหม่ไปเก่า
-const dayNumber = (date: string | null) => Number((date ?? '').replaceAll('-', ''));
 
 @Component({
   selector: 'app-cheques',

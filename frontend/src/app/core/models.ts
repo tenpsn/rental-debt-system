@@ -21,11 +21,15 @@ export interface RepArea {
   hospitalCount: number;
 }
 
+// จังหวัดกับภาคที่สังกัด
+export interface Province {
+  name: string;
+  regionName: string;
+}
+
 export interface Region {
   id: number;
-  code: string;
   name: string;
-  hospitalCount: number;
 }
 
 export interface Hospital {
@@ -34,8 +38,6 @@ export interface Hospital {
   name: string;
   hospitalType: string | null;
   province: string | null;
-  regionId: number | null;
-  regionName: string | null;
   repId: string | null;
   repName: string | null;
   address?: string | null;
@@ -396,7 +398,6 @@ export interface GroupRow {
   invoicedPeriods: number;
   dueNotInvoicedPeriods: number;
   dueNotInvoicedAmount: number;
-  remainingValue: number;
   collectionRate: number;
 }
 
@@ -458,7 +459,6 @@ export interface UninvoicedPeriod {
   hospitalCode: string;
   repId: string | null;
   repName: string;
-  regionName: string | null;
 }
 
 export interface UnpaidInvoice {
@@ -490,8 +490,9 @@ export interface AuditLog {
 }
 
 export interface DeliveryCoverageRow {
-  contractId: string;
-  contractNo: string;
+  contractId: string | null;
+  contractNo: string | null;
+  hospitalId: string;
   hospitalName: string;
   repName: string;
   invoiceCount: number;
@@ -503,6 +504,8 @@ export interface DeliveryCoverageRow {
 export interface TimelinessHospital {
   hospitalId: string;
   hospitalName: string;
+  repId: string | null;
+  province: string | null;
   repName: string;
   total: number;
   paidCount: number;

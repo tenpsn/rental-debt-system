@@ -1,6 +1,6 @@
 import {
   CHEQUE_DELIVERY_LABEL, CHEQUE_STATUS_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, DELIVERY_STATUS_LABEL,
-  BILLING_CYCLE_LABEL, DELIVERY_METHOD_LABEL, RECEIPT_TYPE_LABEL, ROLE_LABEL, baht, fileSize, thaiDate,
+  BILLING_CYCLE_LABEL, DELIVERY_METHOD_LABEL, PAYMENT_METHOD_LABEL, RECEIPT_TYPE_LABEL, ROLE_LABEL, baht, fileSize, thaiDate, thaiDateTime,
 } from './format';
 
 export interface AuditLine {
@@ -19,6 +19,7 @@ export const ENTITY_LABEL: Record<string, string> = {
   CHEQUE: 'เช็ค',
   CONTRACT: 'สัญญา',
   HOSPITAL: 'โรงพยาบาล',
+  CATEGORY: 'หมวดหมู่สินค้า',
   ATTACHMENT: 'ไฟล์แนบ',
   USER: 'ผู้ใช้',
   AUTH: 'การเข้าสู่ระบบ',
@@ -49,17 +50,20 @@ const FIELD_LABEL: Record<string, string> = {
   equipmentList: 'รายการเครื่อง', regenerated: 'สร้างงวดใหม่',
   name: 'ชื่อ', code: 'รหัส', province: 'จังหวัด', hospitalType: 'ประเภท',
   contactName: 'ผู้ประสานงาน', contactPhone: 'โทรศัพท์ผู้ประสานงาน', contactEmail: 'อีเมลผู้ประสานงาน', address: 'ที่อยู่',
-  fullName: 'ชื่อ', email: 'อีเมล', role: 'ตำแหน่ง', phone: 'โทรศัพท์', isActive: 'สถานะบัญชี',
+  fullName: 'ชื่อ', email: 'อีเมล', role: 'ตำแหน่ง', phone: 'โทรศัพท์', isActive: 'สถานะ',
+  sortOrder: 'ลำดับการแสดง', categoryCode: 'หมวดหมู่สินค้า', taxId: 'เลขประจำตัวผู้เสียภาษี', description: 'รายละเอียด',
+  paidAmount: 'จำนวนเงิน', paymentMethod: 'วิธีชำระ', paidOn: 'วันที่รับชำระ', reference: 'เลขอ้างอิง', expiresAt: 'ใช้ลิงก์ได้ถึง', cancelReason: 'เหตุผลที่ยกเลิก',
+  periodLabel: 'งวด', periodStart: 'วันเริ่มงวด', periodEnd: 'วันสิ้นสุดงวด', vatAmount: 'VAT', whtFlag: 'มีหัก ณ ที่จ่าย',
 };
 
 // ช่องที่เป็นรหัสภายในระบบ ไม่ต้องแสดงให้ผู้ใช้เห็น
 const HIDDEN = new Set([
   'id', 'invoiceId', 'invoice_id', 'entityId', 'entity_id', 'hospitalId', 'hospital_id', 'contractId', 'contract_id',
   'periodId', 'period_id', 'periodIds', 'recorded_by', 'created_at', 'updated_at', 'uploaded_by', 'receivedBy',
-  'password', 'stored_name', 'docNo', 'regionId', 'repId', 'equipment', 'invoices', 'allocations', 'deleted', 'before', 'after',
+  'password', 'stored_name', 'docNo', 'regionId', 'repId', 'sellerId', 'renewalOfId', 'invoiceIds', 'equipment', 'invoices', 'allocations', 'deleted', 'before', 'after',
 ]);
 
-const MONEY = new Set(['amount', 'vat', 'total', 'totalAmount', 'allocatedTotal', 'outstandingBefore', 'periodAmount', 'unitPrice']);
+const MONEY = new Set(['amount', 'paidAmount', 'vat', 'total', 'totalAmount', 'vatAmount', 'allocatedTotal', 'outstandingBefore', 'periodAmount', 'unitPrice']);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatValue(key: string, value: unknown): string {
@@ -67,6 +71,7 @@ function formatValue(key: string, value: unknown): string {
   if (MONEY.has(key)) return baht(Number(value), 2);
   if (key === 'sizeBytes' || key === 'size') return fileSize(Number(value));
   if (key === 'method') return DELIVERY_METHOD_LABEL[String(value)] ?? String(value);
+  if (key === 'paymentMethod') return PAYMENT_METHOD_LABEL[String(value)] ?? String(value);
   if (key === 'deliveryMethod') return CHEQUE_DELIVERY_LABEL[String(value)] ?? String(value);
   if (key === 'recipient_type' || key === 'recipientType') {
     return ({ REP: 'ผู้แทน', HOSPITAL: 'โรงพยาบาล', OTHER: 'อื่น ๆ' } as Record<string, string>)[String(value)] ?? String(value);
@@ -81,9 +86,10 @@ function formatValue(key: string, value: unknown): string {
   if (key === 'invoiceNos' && Array.isArray(value)) return value.join(', ');
   if (key === 'billingCycle') return BILLING_CYCLE_LABEL[String(value)] ?? String(value);
   if (key === 'pricingMode') return value === 'PAY_PER_USE' ? 'จ่ายตามใช้' : value === 'FIXED' ? 'เหมารายงวด' : String(value);
+  if (key === 'expiresAt') return thaiDateTime(String(value));
   if (key === 'role') return ROLE_LABEL[String(value)] ?? String(value);
   if (key === 'isActive') return value ? 'ใช้งาน' : 'ปิดใช้งาน';
-  if (key === 'regenerated' || key === 'priceIncludesVat') return value ? 'ใช่' : 'ไม่';
+  if (key === 'regenerated' || key === 'priceIncludesVat' || key === 'whtFlag') return value ? 'ใช่' : 'ไม่';
   if (typeof value === 'string' && ISO_DATE.test(value.slice(0, 10)) && value.length <= 10) return thaiDate(value);
   if (typeof value === 'object') return '';
   return String(value);
@@ -97,7 +103,7 @@ const ORDER = [
   'contractType', 'billingCycle', 'pricingMode', 'periodAmount', 'unitPrice', 'unitName', 'paymentTermDays', 'vatRate', 'priceIncludesVat', 'whtRate', 'periods',
   'method', 'deliveryMethod', 'recipient_type', 'recipientType', 'recipient_name', 'recipientName',
   'courier_name', 'courierName', 'tracking_no', 'trackingNo',
-  'bankName', 'bankBranch', 'amount', 'vat', 'total', 'totalAmount', 'allocatedTotal', 'count',
+  'bankName', 'bankBranch', 'paidOn', 'paymentMethod', 'paidAmount', 'reference', 'amount', 'vat', 'total', 'totalAmount', 'allocatedTotal', 'count',
   'status', 'role', 'isActive', 'note',
 ];
 const rank = (key: string) => {
@@ -121,9 +127,16 @@ function flatLines(data: Record<string, unknown>): AuditLine[] {
 }
 
 // แปลงรายละเอียดของบันทึกการใช้งานหนึ่งรายการ เป็นบรรทัดภาษาไทยที่อ่านง่าย
-export function describeAudit(payload: unknown): AuditLine[] {
+export function describeAudit(payload: unknown, entityType = ''): AuditLine[] {
   if (!payload || typeof payload !== 'object') return [];
-  const data = payload as Record<string, unknown>;
+  const data = { ...(payload as Record<string, unknown>) };
+  // เช็คและรับชำระใช้ชื่อช่องซ้ำกับใบแจ้งหนี้และการส่ง แต่ความหมายต่างกัน จึงแยกชื่อก่อนแสดง
+  if (entityType === 'CHEQUE' || entityType === 'PAYMENT') {
+    data['paidAmount'] = data['amount'];
+    data['paymentMethod'] = data['method'];
+    delete data['amount'];
+    delete data['method'];
+  }
   const lines = flatLines(data);
 
   // ข้อมูลที่ถูกลบ

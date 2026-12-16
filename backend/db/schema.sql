@@ -78,15 +78,20 @@ CREATE TABLE IF NOT EXISTS regions (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- ภาคเริ่มต้นห้าภาค ถ้ามีรหัสภาคนั้นอยู่แล้วจะไม่แก้อะไร
-INSERT INTO regions (code, name) VALUES
-  ('NE', 'ภาคตะวันออกเฉียงเหนือ'),
-  ('N', 'ภาคเหนือ'),
-  ('C', 'ภาคกลาง'),
-  ('S', 'ภาคใต้'),
-  ('E', 'ภาคตะวันออก'),
-  ('W', 'ภาคตะวันตก')
-ON CONFLICT (code) DO NOTHING;
+-- สิบภาคตามเขตที่บริษัทแบ่งให้ผู้แทน เลขท้ายคือลำดับที่แสดงในช่องเลือก
+ALTER TABLE regions ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 99;
+INSERT INTO regions (code, name, sort_order) VALUES
+  ('NU', 'ภาคเหนือบน', 1),
+  ('NL', 'ภาคเหนือล่าง', 2),
+  ('C', 'ภาคกลาง', 3),
+  ('W', 'ภาคตะวันตก', 4),
+  ('E', 'ภาคตะวันออก', 5),
+  ('NES', 'ภาคอีสานใต้', 6),
+  ('NEN', 'ภาคอีสานเหนือ', 7),
+  ('NEM', 'ภาคอีสาน', 8),
+  ('S', 'ภาคใต้', 9),
+  ('BKK', 'ส่วนกลาง', 10)
+ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, sort_order = EXCLUDED.sort_order;
 
 CREATE TABLE IF NOT EXISTS users (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -138,6 +143,51 @@ CREATE TABLE IF NOT EXISTS hospitals (
 );
 CREATE INDEX IF NOT EXISTS idx_hospitals_region ON hospitals(region_id);
 CREATE INDEX IF NOT EXISTS idx_hospitals_rep ON hospitals(rep_id);
+
+-- จังหวัดทั้งหมดและภาคที่สังกัด ใช้หาภาคของโรงพยาบาลจากจังหวัด
+-- ถ้าบริษัทย้ายจังหวัดไปภาคอื่น แก้รายการนี้แล้วรันไฟล์นี้ซ้ำ
+CREATE TABLE IF NOT EXISTS provinces (
+  name       TEXT PRIMARY KEY,
+  region_id  INTEGER NOT NULL REFERENCES regions(id)
+);
+INSERT INTO provinces (name, region_id)
+SELECT unnest(m.names), r.id
+  FROM (VALUES
+  ('NU', ARRAY['เชียงราย', 'เชียงใหม่', 'น่าน', 'แม่ฮ่องสอน', 'พะเยา', 'ลำปาง', 'ลำพูน']),
+  ('NL', ARRAY['ตาก', 'สุโขทัย', 'กำแพงเพชร', 'พิษณุโลก', 'พิจิตร', 'แพร่', 'อุตรดิตถ์']),
+  ('C', ARRAY['นครสวรรค์', 'อุทัยธานี', 'ชัยนาท', 'สระบุรี', 'ลพบุรี', 'เพชรบูรณ์', 'สิงห์บุรี', 'อ่างทอง', 'พระนครศรีอยุธยา']),
+  ('W', ARRAY['นครปฐม', 'กาญจนบุรี', 'เพชรบุรี', 'ราชบุรี', 'สุพรรณบุรี', 'สมุทรสงคราม', 'ประจวบคีรีขันธ์']),
+  ('E', ARRAY['ฉะเชิงเทรา', 'ชลบุรี', 'ระยอง', 'จันทบุรี', 'ตราด', 'นครนายก', 'ปราจีนบุรี', 'สระแก้ว']),
+  ('NES', ARRAY['ชัยภูมิ', 'นครราชสีมา', 'บุรีรัมย์', 'สุรินทร์', 'ศรีสะเกษ', 'อุบลราชธานี']),
+  ('NEN', ARRAY['เลย', 'หนองบัวลำภู', 'อุดรธานี', 'หนองคาย', 'บึงกาฬ', 'สกลนคร', 'มุกดาหาร', 'นครพนม']),
+  ('NEM', ARRAY['ขอนแก่น', 'กาฬสินธุ์', 'ร้อยเอ็ด', 'ยโสธร', 'อำนาจเจริญ', 'มหาสารคาม']),
+  ('S', ARRAY['ชุมพร', 'สุราษฎร์ธานี', 'นครศรีธรรมราช', 'พัทลุง', 'สงขลา', 'ปัตตานี', 'นราธิวาส', 'ยะลา', 'สตูล', 'ตรัง', 'กระบี่', 'พังงา', 'ระนอง', 'ภูเก็ต']),
+  ('BKK', ARRAY['กรุงเทพมหานคร', 'นนทบุรี', 'ปทุมธานี', 'สมุทรปราการ', 'สมุทรสาคร'])
+  ) AS m(region_code, names)
+  JOIN regions r ON r.code = m.region_code
+ON CONFLICT (name) DO UPDATE SET region_id = EXCLUDED.region_id;
+
+-- ใส่ภาคให้โรงพยาบาลเองจากจังหวัด ทุกครั้งที่เพิ่มหรือแก้จังหวัด
+-- จังหวัดว่างหรือไม่อยู่ในรายการ ภาคจะว่างด้วย
+CREATE OR REPLACE FUNCTION set_hospital_region() RETURNS TRIGGER AS $$
+BEGIN
+  NEW.region_id = (SELECT p.region_id FROM provinces p WHERE p.name = TRIM(NEW.province));
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_hospital_region ON hospitals;
+CREATE TRIGGER trg_hospital_region BEFORE INSERT OR UPDATE OF province, region_id ON hospitals
+  FOR EACH ROW EXECUTE FUNCTION set_hospital_region();
+
+-- ปรับภาคของโรงพยาบาลเดิมให้ตรงกับรายการจังหวัด
+UPDATE hospitals h SET region_id = p.region_id
+  FROM provinces p WHERE p.name = TRIM(h.province) AND h.region_id IS DISTINCT FROM p.region_id;
+
+-- ลบภาคแบบเดิมที่ถูกแบ่งย่อยแล้ว ถ้ายังมีผู้ใช้หรือโรงพยาบาลอ้างถึงอยู่จะเก็บไว้ก่อน
+DELETE FROM regions r
+ WHERE r.code IN ('N', 'NE')
+   AND NOT EXISTS (SELECT 1 FROM users u WHERE u.region_id = r.id)
+   AND NOT EXISTS (SELECT 1 FROM hospitals h WHERE h.region_id = r.id);
 
 -- ---------------------------------------------------------------------------
 -- สัญญาเช่า / ใบสั่งซื้อ

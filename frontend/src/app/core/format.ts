@@ -292,6 +292,14 @@ export const NO_DATE_COLOR = 'var(--age-none)';
 export const bucketColor = (bucket: string) => MONTH_BUCKETS[bucket as MonthBucket]?.color ?? NO_DATE_COLOR;
 export const MONTH_BUCKET_ORDER: MonthBucket[] = ['M0_2', 'M3_5', 'M6_8', 'M9'];
 
+// จำนวนเดือนนี้อยู่กลุ่มไหน
+export function bucketOfMonths(months: number): MonthBucket {
+  if (months <= 2) return 'M0_2';
+  if (months <= 5) return 'M3_5';
+  if (months <= 8) return 'M6_8';
+  return 'M9';
+}
+
 const THAI_DIGITS = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
 const THAI_PLACES = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน'];
 
@@ -337,3 +345,6 @@ export function collectedPercent(received: number, total: number, wht: number): 
   const expected = Number(total) - Number(wht || 0);
   return expected > 0 ? (Number(received) / expected) * 100 : 0;
 }
+
+// แปลงวันที่เป็นตัวเลขไว้ใช้เรียงตาราง ไม่มีวันที่ได้ศูนย์
+export const dayNumber = (date: string | null) => Number((date ?? '').replaceAll('-', ''));

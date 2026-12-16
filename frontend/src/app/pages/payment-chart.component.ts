@@ -7,25 +7,10 @@ import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { TimelinessHospital, TimelinessInvoice } from '../core/models';
-import { MONTH_BUCKETS, MONTH_BUCKET_ORDER, MonthBucket } from '../core/format';
+import { MONTH_BUCKETS, MONTH_BUCKET_ORDER, MonthBucket, bucketOfMonths } from '../core/format';
 import { ListLoader } from '../core/page-helpers';
+import { AreaFilterComponent, RepProvinceFilter, hospitalsOf } from '../core/rep-province-filter';
 import { KpiComponent, LoadStateComponent, TableStateComponent } from '../core/ui.components';
-
-type Bucket = MonthBucket;
-
-// กลุ่มตามจำนวนเดือนตามปฏิทิน ใช้ทั้งกล่องสรุป แท่ง และกราฟวงกลม สีเดียวกับหน้าภาพรวมและรายงาน
-const BUCKET_INFO = MONTH_BUCKETS;
-const BUCKET_ORDER = MONTH_BUCKET_ORDER;
-
-// นับเดือนตามปฏิทินจากเดือนที่ออกใบแจ้งหนี้ ถึงเดือนที่ชำระครบ
-// ใบที่ยังชำระไม่ครบ นับถึงเดือนนี้
-function bucketOf(inv: TimelinessInvoice): Bucket {
-  const months = inv.months;
-  if (months <= 2) return 'M0_2';
-  if (months <= 5) return 'M3_5';
-  if (months <= 8) return 'M6_8';
-  return 'M9';
-}
 
 // จำนวนวันระหว่างสองวันที่ในรูปแบบ ปปปป-ดด-วว
 function daysBetween(from: string, to: string) {
@@ -33,9 +18,9 @@ function daysBetween(from: string, to: string) {
 }
 
 // คอลัมน์ที่กดเรียงได้ในตารางจัดอันดับ
-type SortKey = 'rank' | 'name' | 'paid' | 'unpaid' | Bucket;
+type SortKey = 'rank' | 'paid' | 'unpaid' | MonthBucket;
 
-const emptyCounts =(): Record<Bucket, number> => ({ M0_2: 0, M3_5: 0, M6_8: 0, M9: 0 });
+const emptyCounts = (): Record<MonthBucket, number> => ({ M0_2: 0, M3_5: 0, M6_8: 0, M9: 0 });
 
 interface Tooltip { x: number; y: number; title: string; lines: string[] }
 
@@ -43,54 +28,54 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
 @Component({
   selector: 'app-payment-chart',
   standalone: true,
-  imports: [CommonModule, FormsModule, PagerComponent, KpiComponent, LoadStateComponent, TableStateComponent, SortHeaderComponent],
+  imports: [CommonModule, FormsModule, AreaFilterComponent, PagerComponent, KpiComponent, LoadStateComponent, TableStateComponent, SortHeaderComponent],
   template: `
     <div class="page-head">
       <div>
         <h1>กราฟการจ่ายเงิน</h1>
-        <p>
-          นับเป็นเดือนตามปฏิทิน จากเดือนที่ออกใบแจ้งหนี้ ถึงเดือนที่ชำระครบ ใบที่ยังชำระไม่ครบนับถึงเดือนนี้
-          ค่าเฉลี่ยนับใบที่ชำระครบ รวมกับใบที่ค้างเลยกำหนดแล้ว
-          <br />
-          ยอดชำระนับรวมทุกช่องทาง ได้แก่ เช็ค (นับวันที่เงินเข้า) เงินโอนและเงินสด (นับวันที่ได้รับเงิน) และหัก ณ ที่จ่าย
-          ไม่นับเช็คที่ยังรอเงินเข้า เช็คเด้ง หรือเช็คที่คืนแล้ว
-        </p>
+        <p>โรงพยาบาลใช้เวลาจ่ายกี่เดือน นับจากเดือนที่ออกใบแจ้งหนี้ ถึงเดือนที่ชำระครบ</p>
       </div>
     </div>
 
-    <div class="tabs">
-      <button [class.active]="tab() === 'chart'" (click)="tab.set('chart')">กราฟรายโรงพยาบาล</button>
-      <button [class.active]="tab() === 'rank'" (click)="tab.set('rank')">จัดอันดับความเร็วการจ่าย</button>
+    <div class="tiles">
+      <div class="kpi" app-kpi [value]="avgText(overallAvg())"
+           [label]="!filtering() ? 'ค่าเฉลี่ยทุกโรงพยาบาล' : filteredHospitals().length === 1 ? 'ค่าเฉลี่ย' : 'ค่าเฉลี่ยของ ' + (filteredHospitals().length | number) + ' โรงพยาบาลที่เลือก'"
+           [meta]="'จากใบที่ชำระครบ ' + (overallPaid() | number) + ' ใบ และค้างเลยกำหนด ' + (overallOverdue() | number) + ' ใบ'"></div>
+      @for (s of bucketOrder; track s) {
+        <div class="kpi" style="--tint: 6%" [style.--tone]="info[s].color">
+          <div class="bar"></div>
+          <div class="label">{{ info[s].label }}</div>
+          <div class="value">{{ totals()[s] | number }} <small>งวด</small></div>
+          <div class="meta">{{ share(totals()[s]) }} ของทั้งหมด</div>
+        </div>
+      }
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="card-body">
+        <div class="filters filters-grid" [style.--filter-cols]="auth.isRep() ? 1 : 3">
+          <div class="field">
+            <label>ค้นหา</label>
+            <input [ngModel]="search()" (ngModelChange)="search.set($event); onFilter()" placeholder="ชื่อโรงพยาบาล" />
+          </div>
+          <app-area-filter [area]="area" (changed)="onFilter()" />
+        </div>
+        <div class="tabs" style="margin:12px 0 0">
+          <button [class.active]="tab() === 'chart'" (click)="tab.set('chart')">กราฟรายโรงพยาบาล</button>
+          <button [class.active]="tab() === 'rank'" (click)="tab.set('rank')">จัดอันดับความเร็วการจ่าย</button>
+        </div>
+      </div>
     </div>
 
     @if (tab() === 'rank') {
-      <div class="card" style="margin-bottom:14px">
-        <div class="card-body">
-          <div class="filters">
-            <div class="field" style="flex:1;min-width:220px;max-width:420px">
-              <label>ค้นหาโรงพยาบาล</label>
-              <input [ngModel]="rankSearch()" (ngModelChange)="rankSearch.set($event); rankPager.reset()" placeholder="พิมพ์ชื่อโรงพยาบาล" />
-            </div>
-          </div>
-          <p class="small muted" style="margin:10px 0 0">
-            กดที่หัวคอลัมน์เพื่อเรียงตามคอลัมน์นั้น กดซ้ำเพื่อสลับมากไปน้อยหรือน้อยไปมาก
-            <br />
-            จัดอันดับทุกโรงพยาบาลจากจำนวนเดือนเฉลี่ยตามปฏิทิน ตั้งแต่เดือนที่ออกใบแจ้งหนี้ถึงเดือนที่ชำระครบ เหมือนแท็บกราฟ
-            ถ้าเดือนเฉลี่ยเท่ากัน ใช้จำนวนวันเฉลี่ยตัดสิน
-            ใบที่ค้างเลยกำหนดชำระแล้วนับถึงวันนี้ ใบที่ยังไม่ถึงกำหนดไม่นับ
-            ใบที่ยังไม่มีวันครบกำหนด ถือว่าครบกำหนดเมื่อพ้นเครดิตนับจากวันออกใบ
-          </p>
-        </div>
-      </div>
-
       <div class="card">
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th class="num" style="width:80px" appSort="rank" [sort]="sort" (sorted)="rankPager.reset()">อันดับ</th>
-                <th appSort="name" [sort]="sort" (sorted)="rankPager.reset()">โรงพยาบาล</th>
-                <th class="num" appSort="rank" [sort]="sort" (sorted)="rankPager.reset()">เฉลี่ยเดือนที่ใช้จ่าย</th>
+                <th>โรงพยาบาล</th>
+                <th class="num">เฉลี่ยเดือนที่ใช้จ่าย</th>
                 <th class="num" appSort="paid" [sort]="sort" (sorted)="rankPager.reset()">ชำระครบ</th>
                 @for (s of bucketOrder; track s) {
                   <th class="num" [appSort]="s" [sort]="sort" (sorted)="rankPager.reset()"><i class="dot" [style.background]="info[s].color"></i>{{ info[s].label }}</th>
@@ -113,7 +98,7 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
                   </td>
                   <td class="num">{{ r.paidCount | number }} ใบ</td>
                 @for (s of bucketOrder; track s) {
-                  <td class="num" [class.muted]="!bucketOfHospital(r.hospitalId, s)">{{ bucketOfHospital(r.hospitalId, s) | number }} งวด</td>
+                  <td class="num" [class.muted]="!countOf(r.hospitalId, s)">{{ countOf(r.hospitalId, s) | number }} งวด</td>
                 }
                   <td class="num" [style.color]="r.unpaidCount ? 'var(--amber)' : 'var(--muted)'">
                     @if (r.unpaidCount) {
@@ -131,34 +116,7 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
         <app-pager [pager]="rankPager" />
       </div>
     } @else {
-    <div class="card" style="margin-bottom:14px">
-      <div class="card-body">
-        <div class="filters">
-          <div class="field" style="flex:1;min-width:220px;max-width:420px">
-            <label>ค้นหาโรงพยาบาล</label>
-            <input [ngModel]="search()" (ngModelChange)="onSearch($event)" placeholder="พิมพ์ชื่อโรงพยาบาล" />
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="tiles">
-      <div class="kpi" app-kpi [value]="avgText(overallAvg())"
-           [label]="!search().trim() ? 'ค่าเฉลี่ยทุกโรงพยาบาล' : filteredHospitals().length === 1 ? 'ค่าเฉลี่ย' : 'ค่าเฉลี่ยของ ' + filteredHospitals().length + ' โรงพยาบาลที่ค้นหา'"
-           [meta]="'จากใบที่ชำระครบ ' + (overallPaid() | number) + ' ใบ และค้างเลยกำหนด ' + (overallOverdue() | number) + ' ใบ'"></div>
-      @for (s of bucketOrder; track s) {
-        <div class="kpi" style="--tint: 6%" [style.--tone]="info[s].color">
-          <div class="bar"></div>
-          <div class="label">{{ info[s].label }}</div>
-          <div class="value">{{ totals()[s] }} <small>งวด</small></div>
-          <div class="meta">{{ share(totals()[s]) }} ของทั้งหมด</div>
-        </div>
-      }
-    </div>
-
-    @if (!search().trim()) {
-      <div class="card"><div class="empty">พิมพ์ชื่อโรงพยาบาลในช่องค้นหา เพื่อดูกราฟการจ่ายเงิน</div></div>
-    } @else if (list.loading() || list.error()) {
+    @if (list.loading() || list.error()) {
       <app-load-state [error]="list.error()" />
     } @else {
     <div class="card" style="margin-bottom:14px">
@@ -181,10 +139,10 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
             <div class="h-bar">
               <div class="stack" [style.width.%]="(h.total / maxTotal()) * 100">
                 @for (s of bucketOrder; track s) {
-                  @if (count(h, s) > 0) {
-                    <div class="seg" [style.flex-grow]="count(h, s)" [style.background]="info[s].color"
+                  @if (countOf(h.hospitalId, s) > 0) {
+                    <div class="seg" [style.flex-grow]="countOf(h.hospitalId, s)" [style.background]="info[s].color"
                          (mouseenter)="showHospitalTip($event, h, s)" (mousemove)="moveTip($event)" (mouseleave)="tip.set(null)">
-                      <span>{{ count(h, s) | number }}</span>
+                      <span>{{ countOf(h.hospitalId, s) | number }}</span>
                     </div>
                   }
                 }
@@ -196,7 +154,7 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
             </div>
           </div>
         } @empty {
-          <div class="empty">ไม่พบโรงพยาบาลที่ชื่อตรงกับคำค้นหา</div>
+          <div class="empty">ไม่พบโรงพยาบาลตามเงื่อนไข</div>
         }
       </div>
       <app-pager [pager]="hospitalPager" />
@@ -305,23 +263,22 @@ export class PaymentChartComponent {
   readonly selectedId = signal<string | null>(null);
   readonly tip = signal<Tooltip | null>(null);
   readonly search = signal('');
+  readonly area = new RepProvinceFilter();
+  readonly filtering = computed(() => !!(this.search().trim() || this.area.repId() || this.area.province()));
 
   // แท็บที่เปิดอยู่ กราฟรายโรงพยาบาล หรือ ตารางจัดอันดับ
   readonly tab = signal<'chart' | 'rank'>('chart');
-  readonly rankSearch = signal('');
 
   // สรุปความเร็วการจ่ายของทุกโรงพยาบาล นับเป็นวันจากวันออกใบถึงวันที่ชำระครบ
   // ใบที่ค้างเลยกำหนดนับถึงวันนี้ ใบที่ยังไม่ถึงกำหนดไม่นับ
   readonly rankAll = computed(() => {
     const today = new Date().toISOString().slice(0, 10);
-    const stats = new Map<string, { days: number[]; paid: number; unpaid: number; overdue: number; oldest: number }>();
+    const stats = new Map<string, { days: number[]; overdue: number; oldest: number }>();
     for (const inv of this.invoices()) {
-      const st = stats.get(inv.hospitalId) ?? { days: [], paid: 0, unpaid: 0, overdue: 0, oldest: 0 };
+      const st = stats.get(inv.hospitalId) ?? { days: [], overdue: 0, oldest: 0 };
       if (inv.paid && inv.paidDate) {
-        st.paid++;
         st.days.push(daysBetween(inv.issueDate, inv.paidDate));
       } else {
-        st.unpaid++;
         st.oldest = Math.max(st.oldest, daysBetween(inv.issueDate, today));
         if (inv.overdue) {
           st.overdue++;
@@ -340,9 +297,9 @@ export class PaymentChartComponent {
           repName: h.repName,
           avgMonths: h.avgMonths,
           counted,
-          paidCount: st?.paid ?? 0,
+          paidCount: h.paidCount,
           avgDays: counted ? st!.days.reduce((a, b) => a + b, 0) / counted : 0,
-          unpaidCount: st?.unpaid ?? 0,
+          unpaidCount: h.unpaidCount,
           overdueCount: st?.overdue ?? 0,
           oldestUnpaidDays: st?.oldest ?? 0,
           rank: 0,
@@ -361,49 +318,45 @@ export class PaymentChartComponent {
 
 
   // คอลัมน์ที่ใช้เรียง และทิศทาง ค่าเริ่มต้นคืออันดับจากเร็วไปช้า
-  // อันดับและชื่อเริ่มจากน้อยไปมาก ตัวเลขอื่นเริ่มจากมากไปน้อย
-  readonly sort = new TableSort<SortKey>('rank', ['rank', 'name']);
+  // อันดับเริ่มจากน้อยไปมาก ตัวเลขอื่นเริ่มจากมากไปน้อย
+  readonly sort = new TableSort<SortKey>('rank', ['rank']);
 
   readonly rankRows = computed(() => {
-    const keyword = this.rankSearch().trim().toLowerCase();
-    const rows = keyword ? this.rankAll().filter((r) => r.hospitalName.toLowerCase().includes(keyword)) : this.rankAll();
+    // กรองหลังจัดอันดับแล้ว เลขอันดับจึงเทียบกับทุกโรงพยาบาลเสมอ
+    const ids = new Set(this.filteredHospitals().map((h) => h.hospitalId));
+    const rows = this.rankAll().filter((r) => ids.has(r.hospitalId));
     const { sort, dir: direction } = this.sort.params();
     const key = sort ?? 'rank';
     const dir = direction === 'asc' ? 1 : -1;
-    const value = (r: (typeof rows)[number]): number | string => {
+    const value = (r: (typeof rows)[number]): number => {
       if (key === 'rank') return r.rank;
-      if (key === 'name') return r.hospitalName;
       if (key === 'paid') return r.paidCount;
       if (key === 'unpaid') return r.unpaidCount;
-      return this.bucketOfHospital(r.hospitalId, key);
+      return this.countOf(r.hospitalId, key);
     };
     // ค่าเท่ากันให้เรียงตามอันดับ
-    return [...rows].sort((a, b) => {
-      const x = value(a);
-      const y = value(b);
-      const diff = typeof x === 'string' ? x.localeCompare(y as string, 'th') : x - (y as number);
-      return diff * dir || a.rank - b.rank;
-    });
+    return [...rows].sort((a, b) => (value(a) - value(b)) * dir || a.rank - b.rank);
   });
   readonly list = new ListLoader();
   readonly rankPager = new Pager(this.rankRows, 10, () => this.list);
 
-  // รายชื่อโรงพยาบาลที่ชื่อตรงกับคำค้นหา ถ้าไม่ได้พิมพ์อะไรจะแสดงทั้งหมด
+  // โรงพยาบาลตามคำค้นหา ผู้แทน และจังหวัด ไม่กรองอะไรเลยคือแสดงทั้งหมด
+  // ทั้งกล่องสรุป กราฟ และตารางจัดอันดับใช้รายชื่อชุดนี้
   readonly filteredHospitals = computed(() => {
     const keyword = this.search().trim().toLowerCase();
-    if (!keyword) return [];
-    return this.hospitals().filter((h) => h.hospitalName.toLowerCase().includes(keyword));
+    return hospitalsOf(this.hospitals(), this.area.repId(), this.area.province())
+      .filter((h) => h.hospitalName.toLowerCase().includes(keyword));
   });
 
-  readonly info = BUCKET_INFO;
-  readonly bucketOrder = BUCKET_ORDER;
+  readonly info = MONTH_BUCKETS;
+  readonly bucketOrder = MONTH_BUCKET_ORDER;
 
   // จำนวนงวดของแต่ละโรงพยาบาล แยกตามกลุ่มเดือน
   readonly countsByHospital = computed(() => {
-    const map = new Map<string, Record<Bucket, number>>();
+    const map = new Map<string, Record<MonthBucket, number>>();
     for (const inv of this.invoices()) {
       const counts = map.get(inv.hospitalId) ?? emptyCounts();
-      counts[bucketOf(inv)]++;
+      counts[bucketOfMonths(inv.months)]++;
       map.set(inv.hospitalId, counts);
     }
     return map;
@@ -426,13 +379,13 @@ export class PaymentChartComponent {
     return no ? this.hospitalInvoices().filter((i) => i.contractNo === no) : this.hospitalInvoices();
   });
 
-  // ความยาวแท่งเทียบกับโรงพยาบาลที่มีงวดมากที่สุด ในบรรดาโรงพยาบาลที่ค้นหา
-  readonly maxTotal = computed(() => Math.max(1, ...this.filteredHospitals().map((h) => h.total)));
+  // ความยาวแท่งเทียบกับโรงพยาบาลที่มีงวดมากที่สุด ในหน้าที่แสดงอยู่
+  readonly maxTotal = computed(() => Math.max(1, ...this.hospitalPager.rows().map((h) => h.total)));
 
   // จำนวนงวดแต่ละกลุ่มเดือน ของงวดที่แสดงในกราฟรายงวด
   readonly detailCounts = computed(() => {
     const counts = emptyCounts();
-    for (const inv of this.selectedInvoices()) counts[bucketOf(inv)]++;
+    for (const inv of this.selectedInvoices()) counts[bucketOfMonths(inv.months)]++;
     return counts;
   });
 
@@ -440,7 +393,7 @@ export class PaymentChartComponent {
   readonly donut = computed(() => {
     const total = this.selectedInvoices().length;
     const circumference = 2 * Math.PI * 46;
-    const used = BUCKET_ORDER.filter((b) => this.detailCounts()[b] > 0);
+    const used = MONTH_BUCKET_ORDER.filter((b) => this.detailCounts()[b] > 0);
     const gap = used.length > 1 ? 2 : 0;
     let start = 0;
     return used.map((b) => {
@@ -451,18 +404,15 @@ export class PaymentChartComponent {
     });
   });
 
-  // กล่องสรุปใช้ทุกโรงพยาบาลเมื่อยังไม่พิมพ์ชื่อ ถ้าพิมพ์แล้วใช้เฉพาะโรงพยาบาลที่ค้นหา
-  readonly summaryHospitals = computed(() => (this.search().trim() ? this.filteredHospitals() : this.hospitals()));
-
   readonly totals = computed(() => {
     const sum = emptyCounts();
-    for (const h of this.summaryHospitals()) for (const s of BUCKET_ORDER) sum[s] += this.count(h, s);
+    for (const h of this.filteredHospitals()) for (const s of MONTH_BUCKET_ORDER) sum[s] += this.countOf(h.hospitalId, s);
     return sum;
   });
-  readonly grandTotal = computed(() => BUCKET_ORDER.reduce((n, s) => n + this.totals()[s], 0));
-  // ใบที่ชำระครบและใบที่ค้างเลยกำหนด เฉพาะโรงพยาบาลที่ตรงกับคำค้นหา ใช้คิดค่าเฉลี่ยในกล่องสรุป
+  readonly grandTotal = computed(() => MONTH_BUCKET_ORDER.reduce((n, s) => n + this.totals()[s], 0));
+  // ใบที่ชำระครบและใบที่ค้างเลยกำหนด เฉพาะโรงพยาบาลที่กรองไว้ ใช้คิดค่าเฉลี่ยในกล่องสรุป
   readonly filteredCounted = computed(() => {
-    const ids = new Set(this.summaryHospitals().map((h) => h.hospitalId));
+    const ids = new Set(this.filteredHospitals().map((h) => h.hospitalId));
     return this.invoices().filter((i) => (i.paid || i.overdue) && ids.has(i.hospitalId));
   });
   readonly overallPaid = computed(() => this.filteredCounted().filter((i) => i.paid).length);
@@ -476,12 +426,14 @@ export class PaymentChartComponent {
     this.load();
   }
 
-  // พิมพ์ค้นหาแล้วกลับไปหน้าแรก และเลือกโรงพยาบาลแรกที่ตรงกับคำค้นหา
-  onSearch(value: string) {
-    this.search.set(value);
+  // เปลี่ยนตัวกรองแล้วกลับไปหน้าแรก
+  // ถ้าพิมพ์ชื่อไว้ให้เปิดรายงวดของแห่งแรกที่ตรงเลย ถ้าไม่ได้พิมพ์ให้ปิดไว้
+  onFilter() {
     this.hospitalPager.reset();
-    const first = this.filteredHospitals()[0];
-    if (first && first.hospitalId !== this.selectedId()) this.selectHospital(first.hospitalId);
+    this.rankPager.reset();
+    const first = this.search().trim() ? this.filteredHospitals()[0] : undefined;
+    if (!first) this.selectedId.set(null);
+    else if (first.hospitalId !== this.selectedId()) this.selectHospital(first.hospitalId);
   }
 
   load() {
@@ -505,21 +457,17 @@ export class PaymentChartComponent {
     this.contractNo.set(null);
   }
 
-  bucketCount(s: Bucket) {
+  bucketCount(s: MonthBucket) {
     return this.detailCounts()[s];
   }
 
-  bucketShare(s: Bucket) {
+  bucketShare(s: MonthBucket) {
     const total = this.selectedInvoices().length;
     return total ? `${Math.round((this.detailCounts()[s] / total) * 100)}%` : '0%';
   }
 
-  count(h: TimelinessHospital, s: Bucket) {
-    return this.bucketOfHospital(h.hospitalId, s);
-  }
-
   // จำนวนงวดของโรงพยาบาลในแต่ละช่วงเดือน นับแบบเดียวกับแท่งในแท็บกราฟ
-  bucketOfHospital(hospitalId: string, s: Bucket) {
+  countOf(hospitalId: string, s: MonthBucket) {
     return this.countsByHospital().get(hospitalId)?.[s] ?? 0;
   }
 
@@ -536,12 +484,12 @@ export class PaymentChartComponent {
     return months <= 0 ? 'เฉลี่ยจ่ายในเดือนที่ออกใบ' : `เฉลี่ย ${months} เดือนหลังออกใบ`;
   }
 
-  showHospitalTip(event: MouseEvent, h: TimelinessHospital, s: Bucket) {
-    const n = this.count(h, s);
+  showHospitalTip(event: MouseEvent, h: TimelinessHospital, s: MonthBucket) {
+    const n = this.countOf(h.hospitalId, s);
     this.tip.set({
       x: event.clientX, y: event.clientY,
       title: h.hospitalName,
-      lines: [`${BUCKET_INFO[s].label} ${n} งวด จาก ${h.total} งวด`, this.avgText(h.avgMonths)],
+      lines: [`${MONTH_BUCKETS[s].label} ${n} งวด จาก ${h.total} งวด`, this.avgText(h.avgMonths)],
     });
   }
 

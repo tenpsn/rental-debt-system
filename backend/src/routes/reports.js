@@ -7,7 +7,6 @@ import { Filters } from '../lib/query.js';
 
 function filtersFrom(req) {
   const f = {
-    regionId: req.query.region_id ? Number(req.query.region_id) : null,
     repId: req.query.rep_id || null,
     province: req.query.province || null,
     hospitalId: req.query.hospital_id || null,
@@ -20,7 +19,6 @@ function filtersFrom(req) {
   // ผู้แทนเห็นเฉพาะพื้นที่ของตัวเอง
   if (req.user.role === 'REP') {
     f.repId = req.user.id;
-    f.regionId = null;
   }
   return f;
 }
@@ -46,13 +44,12 @@ export default function reportRoutes(db) {
   }));
 
   router.get('/uninvoiced-periods', asyncHandler(async (req, res) => {
-    res.json(await reports.uninvoicedPeriods({ ...filtersFrom(req), limit: req.query.limit }));
+    res.json(await reports.uninvoicedPeriods(filtersFrom(req)));
   }));
 
   router.get('/unpaid-invoices', asyncHandler(async (req, res) => {
     res.json(await reports.unpaidInvoices({
       ...filtersFrom(req),
-      limit: req.query.limit,
       needsCheque: req.query.needs_cheque === 'true',
     }));
   }));
@@ -66,9 +63,7 @@ export default function reportRoutes(db) {
       ...filtersFrom(req),
       category: req.query.category || '',
       paid: req.query.paid || '',
-      sellerId: req.query.seller_id || null,
       search: req.query.search || '',
-      limit: req.query.limit,
     }));
   }));
 

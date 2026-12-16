@@ -1,5 +1,5 @@
-import { Component, ElementRef, Injector, OnDestroy, afterNextRender, computed, forwardRef, inject, input, signal, viewChild } from '@angular/core';
-import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
+import { Component, ElementRef, Injector, OnDestroy, afterNextRender, computed, forwardRef, inject, input, model, output, signal, viewChild } from '@angular/core';
+import { ControlValueAccessor, FormsModule, NG_VALUE_ACCESSOR } from '@angular/forms';
 import { THAI_MONTHS_LONG, THAI_MONTHS_SHORT, todayIso } from './format';
 
 const PANEL_MIN_WIDTH = 209;
@@ -281,4 +281,27 @@ export class MonthInputComponent implements ControlValueAccessor, OnDestroy {
     const now = parseMonth(todayIso())!;
     return now.year === this.viewYear() && now.month === month;
   }
+}
+
+// ช่องตั้งแต่เดือนถึงเดือน วางในแถวตัวกรองของหน้าไหนก็ได้
+@Component({
+  selector: 'app-month-range',
+  standalone: true,
+  imports: [FormsModule, MonthInputComponent],
+  template: `
+    <div class="field">
+      <label>ตั้งแต่เดือน</label>
+      <app-month-input ariaLabel="ตั้งแต่เดือน" [ngModel]="from()" (ngModelChange)="from.set($event); changed.emit()" />
+    </div>
+    <div class="field">
+      <label>ถึงเดือน</label>
+      <app-month-input ariaLabel="ถึงเดือน" [ngModel]="to()" (ngModelChange)="to.set($event); changed.emit()" />
+    </div>
+  `,
+  styles: `:host { display: contents; }`,
+})
+export class MonthRangeComponent {
+  readonly from = model.required<string>();
+  readonly to = model.required<string>();
+  readonly changed = output<void>();
 }

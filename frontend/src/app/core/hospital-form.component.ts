@@ -4,7 +4,8 @@ import { finalize } from 'rxjs';
 import { ApiService } from './api.service';
 import { ToastService } from './toast.service';
 import { errorMessage } from './auth.interceptor';
-import { Hospital, Region } from './models';
+import { Hospital } from './models';
+import { SearchOption, SearchSelectComponent } from './search-select.component';
 import { RepSelectComponent } from './ui.components';
 import { ModalDirective } from './modal.directive';
 
@@ -12,7 +13,7 @@ import { ModalDirective } from './modal.directive';
 @Component({
   selector: 'app-hospital-form',
   standalone: true,
-  imports: [FormsModule, ModalDirective, RepSelectComponent],
+  imports: [FormsModule, ModalDirective, SearchSelectComponent, RepSelectComponent],
   template: `
     <div class="modal-backdrop" appModal (dismiss)="closed.emit()">
       <div class="modal" (click)="$event.stopPropagation()">
@@ -22,15 +23,11 @@ import { ModalDirective } from './modal.directive';
             <div class="field"><label>รหัส</label><input [(ngModel)]="form.code" placeholder="ไม่บังคับ เช่น H-001" /></div>
             <div class="field"><label>ชื่อโรงพยาบาล *</label><input [(ngModel)]="form.name" /></div>
           </div>
-          <div class="grid grid-3">
+          <div class="grid grid-2">
             <div class="field"><label>ประเภท</label><input [(ngModel)]="form.hospitalType" placeholder="รพ.ศูนย์ / รพ.ทั่วไป" /></div>
-            <div class="field"><label>จังหวัด</label><input [(ngModel)]="form.province" /></div>
             <div class="field">
-              <label>ภาค</label>
-              <select [(ngModel)]="form.regionId">
-                <option [ngValue]="null">— ไม่ระบุ —</option>
-                @for (r of regions(); track r.id) { <option [ngValue]="r.id">{{ r.name }}</option> }
-              </select>
+              <label>จังหวัด</label>
+              <app-search-select ariaLabel="จังหวัด" emptyLabel="— ไม่ระบุ —" [options]="provinceOptions()" [(ngModel)]="form.province" />
             </div>
           </div>
           <div class="field">
@@ -63,22 +60,29 @@ export class HospitalFormComponent implements OnInit {
 
   private api = inject(ApiService);
   private toast = inject(ToastService);
-  readonly regions = signal<Region[]>([]);
+  // ภาคแสดงต่อท้ายชื่อจังหวัด ระบบใส่ภาคให้เองตอนบันทึก
+  readonly provinceOptions = signal<SearchOption[]>([]);
   readonly busy = signal(false);
 
   form = {
-    code: '', name: '', hospitalType: '', province: '',
-    regionId: null as number | null, repId: null as string | null,
+    code: '', name: '', hospitalType: '', province: null as string | null,
+    repId: null as string | null,
     contactName: '', contactPhone: '', contactEmail: '', address: '', taxId: '',
   };
 
   ngOnInit(): void {
-    this.api.regions().subscribe((r) => this.regions.set(r));
+    this.api.provinces().subscribe((rows) => {
+      const options = rows.map((p) => ({ value: p.name, label: p.name, sub: p.regionName }));
+      // จังหวัดเดิมที่ไม่อยู่ในรายการ ยังให้เห็นและเก็บไว้ได้
+      const current = this.form.province;
+      if (current && !rows.some((p) => p.name === current)) options.unshift({ value: current, label: current, sub: '' });
+      this.provinceOptions.set(options);
+    });
     const h = this.hospital();
     if (h) {
       this.form = {
-        code: h.code ?? '', name: h.name, hospitalType: h.hospitalType ?? '', province: h.province ?? '',
-        regionId: h.regionId, repId: h.repId,
+        code: h.code ?? '', name: h.name, hospitalType: h.hospitalType ?? '', province: h.province?.trim() || null,
+        repId: h.repId,
         contactName: h.contactName ?? '', contactPhone: h.contactPhone ?? '', contactEmail: h.contactEmail ?? '',
         address: h.address ?? '', taxId: h.taxId ?? '',
       };
