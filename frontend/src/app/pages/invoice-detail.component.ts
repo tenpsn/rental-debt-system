@@ -9,7 +9,7 @@ import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
 import { AttachmentActions, AttachmentCardComponent } from '../core/attachment-card.component';
 import { errorMessage } from '../core/auth.interceptor';
-import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
+import { Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
 import { collectedPercent, invoiceStateLabel, CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, percent, thaiDate, thaiDateShort, todayIso, round2 } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
@@ -45,7 +45,9 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
           @if (i.status !== 'CANCELLED') {
             <a class="btn" target="_blank" rel="noopener" [routerLink]="['/print/invoice', i.id]">พิมพ์ใบแจ้งหนี้</a>
           }
-          <button class="btn primary" (click)="openDelivery()">+ บันทึกการจัดส่ง</button>
+          @if (i.status !== 'CANCELLED') {
+            <button class="btn primary" (click)="openDelivery()">+ บันทึกการจัดส่ง</button>
+          }
           @if (auth.canCancelInvoice() && i.status !== 'CANCELLED') {
             <button class="btn danger" (click)="cancel()">ยกเลิกใบแจ้งหนี้</button>
           }
@@ -267,15 +269,6 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
               </div>
             }
             <div class="field"><label>รายละเอียดสินค้า</label><input [(ngModel)]="edit.description" /></div>
-            @if (categoryChoices(i).length) {
-              <div class="field">
-                <label>หมวดหมู่</label>
-                <select [(ngModel)]="edit.categoryCode">
-                  <option value="">ให้ระบบจัดเอง</option>
-                  @for (c of categoryChoices(i); track c.code) { <option [value]="c.code">{{ c.code }} · {{ c.name }}</option> }
-                </select>
-              </div>
-            }
             <div class="grid grid-2">
               <div class="field"><label>งวดที่</label><input [(ngModel)]="edit.periodLabel" placeholder="9/26" /></div>
               <div class="field">
@@ -400,18 +393,12 @@ export class InvoiceDetailComponent {
   readonly inv = this.detail.data;
   readonly deliveryOpen = signal(false);
   readonly editOpen = signal(false);
-  readonly customCategories = signal<Category[]>([]);
   readonly users = signal<User[]>([]);
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly paymentMethod = (m: string | null) => (m ? PAYMENT_METHOD_LABEL[m] ?? m : 'ไม่ระบุ');
 
   // ยอดเช็คที่รับมาแล้วแต่เงินยังไม่เข้า ยังไม่นับเป็นยอดรับชำระ
-  // หมวดที่ปิดใช้งานแล้วเลือกใหม่ไม่ได้ แต่ใบที่ใช้อยู่ยังเห็น
-  categoryChoices(i: InvoiceDetail): Category[] {
-    return this.customCategories().filter((c) => c.isActive || c.code === i.pickedCategory);
-  }
-
   pendingCheque(i: InvoiceDetail): number {
     return round2(i.chequeReceivedAmount - (i.clearedAmount - i.whtAmount));
   }
@@ -428,7 +415,7 @@ export class InvoiceDetailComponent {
   });
 
   edit = {
-    invoiceNo: '', issueDate: '' as string | null, hospitalId: '', description: '', categoryCode: '', periodLabel: '',
+    invoiceNo: '', issueDate: '' as string | null, hospitalId: '', description: '', periodLabel: '',
     sellerId: null as string | null, totalAmount: 0, vatRate: 7, whtRate: 0, note: '',
     contractId: null as string | null, periodId: null as string | null,
   };
@@ -462,7 +449,6 @@ export class InvoiceDetailComponent {
 
   constructor() {
     this.api.users().subscribe((u) => this.users.set(u));
-    this.api.categories().subscribe((rows) => this.customCategories.set(rows.filter((c) => c.isCustom)));
   }
 
   // เลือกผู้รับให้ตรงกับวิธีส่ง กันเลือกขัดกันเอง
@@ -519,7 +505,6 @@ export class InvoiceDetailComponent {
       issueDate: i.issueDate,
       hospitalId: i.hospitalId,
       description: i.description ?? '',
-      categoryCode: i.pickedCategory ?? '',
       periodLabel: i.periodLabel ?? '',
       sellerId: i.sellerId,
       totalAmount: Number(i.totalAmount),
@@ -580,7 +565,6 @@ export class InvoiceDetailComponent {
     if ((e.contractId || null) !== (i.contractId || null)) body['contractId'] = e.contractId || null;
     if ((e.periodId || null) !== (i.periodId || null)) body['periodId'] = e.periodId || null;
     if (text(e.description) !== (i.description ?? null)) body['description'] = text(e.description);
-    if ((e.categoryCode || null) !== i.pickedCategory) body['categoryCode'] = e.categoryCode || null;
     if (text(e.periodLabel) !== (i.periodLabel ?? null)) body['periodLabel'] = text(e.periodLabel);
     if (e.sellerId !== i.sellerId) body['sellerId'] = e.sellerId;
     if (text(e.note) !== (i.note ?? null)) body['note'] = text(e.note);

@@ -32,7 +32,7 @@ import { AllocationTableComponent, CancelledNoteComponent, KpiComponent, LoadSta
           <p>{{ c.hospitalName }} · {{ c.bankName }}{{ c.bankBranch ? ' สาขา' + c.bankBranch : '' }}</p>
         </div>
         <div class="row wrap">
-          @if ((auth.canInvoice() || auth.isRep()) && c.status !== 'CANCELLED' && statusChoices().length > 1) {
+          @if (canChangeStatus() && c.status !== 'CANCELLED' && statusChoices().length > 1) {
             <select [(ngModel)]="newStatus" (ngModelChange)="onStatusPicked(c)" style="width:170px">
               @for (s of statusChoices(); track s) { <option [value]="s">{{ statusLabel(s) }}</option> }
             </select>
@@ -139,6 +139,13 @@ export class ChequeDetailComponent {
   readonly thaiDate = thaiDate;
   readonly statusLabel = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
   readonly deliveryLabel = (m: string) => CHEQUE_DELIVERY_LABEL[m] ?? m;
+
+  // ผู้แทนเปลี่ยนสถานะได้เฉพาะเช็คของโรงพยาบาลที่ตัวเองดูแลอยู่ตอนนี้
+  // ถ้าโรงพยาบาลย้ายไปให้คนอื่นแล้ว ยังเปิดดูได้แต่เปลี่ยนสถานะไม่ได้
+  readonly canChangeStatus = computed(() => {
+    if (this.auth.canInvoice()) return true;
+    return this.auth.isRep() && this.ch()?.repId === this.auth.user()?.id;
+  });
 
   // ตัวเลือกสถานะ คนทั่วไปเลือกได้แค่ขั้นถัดไป ผู้ดูแลระบบและผู้จัดการเลือกได้ทุกสถานะไว้แก้กรณีกดผิด
   readonly statusChoices = computed(() => {

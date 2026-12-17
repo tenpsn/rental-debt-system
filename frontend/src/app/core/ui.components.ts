@@ -1,8 +1,9 @@
-import { Component, booleanAttribute, computed, inject, input, model } from '@angular/core';
+import { Component, booleanAttribute, computed, effect, inject, input, model } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ApiService } from './api.service';
+import { AuthService } from './auth.service';
 import { AllocationRow } from './models';
 import { PAYMENT_STATE_LABEL, baht, labelOf, thaiDateShort, thaiDateTime, toneOf } from './format';
 
@@ -161,7 +162,7 @@ export class ActiveSwitchComponent {
   standalone: true,
   imports: [FormsModule],
   template: `
-    <select [ngModel]="value()" (ngModelChange)="value.set($event)">
+    <select [ngModel]="value()" (ngModelChange)="value.set($event)" [disabled]="isRep">
       <option [ngValue]="null">{{ emptyLabel() }}</option>
       @for (u of shownReps(); track u.id) { <option [ngValue]="u.id">{{ u.fullName }}</option> }
     </select>
@@ -173,9 +174,19 @@ export class RepSelectComponent {
   readonly emptyLabel = input('ทุกคน');
   // ใส่รหัสผู้แทนที่ให้เลือกได้ ถ้าเป็น null คือเลือกได้ทุกคน
   readonly onlyIds = input<string[] | null>(null);
+  // ผู้แทนที่เข้าระบบ ช่องนี้เป็นชื่อตัวเองเสมอและเปลี่ยนไม่ได้
+  private readonly auth = inject(AuthService);
+  readonly isRep = this.auth.isRep();
   readonly reps = toSignal(inject(ApiService).reps(), { initialValue: [] });
   readonly shownReps = computed(() => {
     const ids = this.onlyIds();
     return ids ? this.reps().filter((u) => ids.includes(u.id)) : this.reps();
   });
+
+  constructor() {
+    effect(() => {
+      const myId = this.auth.user()?.id ?? null;
+      if (this.isRep && myId && this.value() !== myId) this.value.set(myId);
+    });
+  }
 }

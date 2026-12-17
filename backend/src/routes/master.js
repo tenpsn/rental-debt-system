@@ -7,7 +7,7 @@ import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { Filters, buildSet, updateRow } from '../lib/query.js';
 import { throwMissingOr } from '../lib/checks.js';
-import { NMA_GROUP, isReservedCode } from '../lib/invoice-group.js';
+import { NMA_GROUP } from '../lib/invoice-group.js';
 import { classifyInvoices, groupOf } from '../services/invoice-deal.js';
 import { INVITE_DAYS, newInviteToken, hashInviteToken, unusablePassword } from '../lib/invite.js';
 
@@ -38,20 +38,6 @@ const userSchema = z.object({
   password: z.string().min(8).optional(),
   isActive: z.boolean().optional(),
 });
-
-const categorySchema = z.object({
-  // NOT: ใช้ในตัวกรองหมวด จึงห้ามขึ้นต้นรหัสด้วยคำนี้
-  code: z.string().trim().min(1, 'กรุณากรอกรหัสหมวดหมู่').max(40)
-    .refine((v) => !/^NOT:/i.test(v), 'รหัสหมวดหมู่ขึ้นต้นด้วย NOT: ไม่ได้'),
-  name: z.string().trim().min(1, 'กรุณากรอกชื่อหมวดหมู่').max(200),
-  // ข้อความในช่อง มีอะไรบ้าง เว้นว่างได้
-  rule: z.string().trim().max(500).optional().nullable().transform((v) => (v === '' ? null : v)),
-  isActive: z.boolean().optional(),
-});
-
-function assertCustomCode(code) {
-  if (isReservedCode(code)) throw ApiError.conflict('รหัสนี้เป็นหมวดของระบบ ใช้ซ้ำหรือแก้ไขไม่ได้');
-}
 
 // ผู้แทนพื้นที่ต้องมีภาคเสมอ บทบาทอื่นไม่ต้องมี
 function assertRepRegion(role, regionId) {
@@ -172,13 +158,18 @@ export default function masterRoutes(db) {
   );
 
   // ---------- หมวดหมู่สินค้า ----------
-  // หมวดของระบบมาจากกฎ แก้ไม่ได้ ส่วนหมวดที่ผู้ใช้เพิ่มเองแก้ได้
+  // หมวดทั้งหมดมาจากกฎของระบบ เพิ่ม แก้ หรือลบไม่ได้
   router.get(
     '/categories',
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req, res) => {
+      // ผู้แทนนับเฉพาะใบแจ้งหนี้ของโรงพยาบาลที่ตัวเองดูแล
+      const { params, where } = new Filters(["i.status <> 'CANCELLED'"]).rep(req);
       const [classes, active] = await Promise.all([
         classifyInvoices(db),
-        db.query("SELECT id FROM invoices WHERE status <> 'CANCELLED'"),
+        db.query(
+          `SELECT i.id FROM invoices i JOIN hospitals h ON h.id = i.hospital_id WHERE ${where.join(' AND ')}`,
+          params,
+        ),
       ]);
       const counts = new Map(classes.groups.map((g) => [g.code, { rentCount: 0, saleCount: 0, invoiceCount: 0 }]));
       for (const { id } of active.rows) {
@@ -190,39 +181,7 @@ export default function masterRoutes(db) {
           if (deal === 'SALE') count.saleCount += 1;
         }
       }
-      res.json(classes.groups.map((g) => ({ isCustom: false, isActive: true, ...g, ...counts.get(g.code) })));
-    }),
-  );
-
-  router.post(
-    '/categories',
-    authorize('ADMIN', 'MANAGER'),
-    asyncHandler(async (req, res) => {
-      const b = parse(categorySchema, req.body);
-      assertCustomCode(b.code);
-      const { rowCount } = await db.query(
-        `INSERT INTO product_categories (code, name, description) VALUES ($1,$2,$3) ON CONFLICT (code) DO NOTHING`,
-        [b.code, b.name, b.rule ?? null],
-      );
-      if (!rowCount) throw ApiError.conflict('รหัสหมวดหมู่นี้มีอยู่แล้ว');
-      await audit(db, req, { action: 'CREATE', entityType: 'CATEGORY', entityId: b.code, payload: b });
-      res.status(201).json({ code: b.code });
-    }),
-  );
-
-  router.patch(
-    '/categories/:code',
-    authorize('ADMIN', 'MANAGER'),
-    asyncHandler(async (req, res) => {
-      const b = parse(categorySchema.partial(), req.body);
-      assertCustomCode(req.params.code);
-      if (b.code) assertCustomCode(b.code);
-      await updateRow(db, {
-        table: 'product_categories', keyColumn: 'code', key: req.params.code, body: b,
-        map: { code: 'code', name: 'name', rule: 'description', isActive: 'is_active' }, notFound: 'ไม่พบหมวดหมู่',
-      });
-      await audit(db, req, { action: 'UPDATE', entityType: 'CATEGORY', entityId: req.params.code, payload: b });
-      res.json({ ok: true });
+      res.json(classes.groups.map((g) => ({ ...g, ...counts.get(g.code) })));
     }),
   );
 

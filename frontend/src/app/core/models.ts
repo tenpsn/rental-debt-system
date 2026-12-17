@@ -150,7 +150,6 @@ export interface Invoice {
   deal: 'RENT' | 'SALE' | null;
   isNma: boolean;
   // หมวดที่ผู้ใช้เลือกเอง ค่าว่างคือให้ระบบจัดให้
-  pickedCategory: string | null;
   periodLabel: string | null;
   sellerId: string | null;
   sellerName: string | null;
@@ -203,13 +202,11 @@ export interface PaymentListRow {
   cancelledByName: string | null;
 }
 
-// หมวดหมู่สินค้า ระบบแยกให้เอง และมีหมวดที่ผู้ใช้เพิ่มเองได้
+// หมวดหมู่สินค้า ระบบแยกให้เองจากรายละเอียดสินค้า
 export interface Category {
   code: string;
   name: string;
   rule: string;
-  isCustom: boolean;
-  isActive: boolean;
   rentCount: number;
   saleCount: number;
   invoiceCount: number;
@@ -355,6 +352,8 @@ export interface Cheque {
   hospitalId: string;
   hospitalName: string;
   repName: string | null;
+  // ผู้แทนที่ดูแลโรงพยาบาลอยู่ตอนนี้ มีเฉพาะหน้ารายละเอียดเช็ค
+  repId?: string | null;
   deliveryMethod: string;
   companyReceivedDate: string | null;
   depositedDate: string | null;

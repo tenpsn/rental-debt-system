@@ -1,9 +1,13 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { Component, HostListener, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { Title } from '@angular/platform-browser';
 import { ApiService } from '../core/api.service';
 import { errorMessage } from '../core/auth.interceptor';
 import { ContractDetail, InvoiceDetail, ReceiptDetail } from '../core/models';
 import { money, thaiBahtText, round2 } from '../core/format';
+
+// ความกว้างกระดาษ A4 บนจอ และระยะขอบเมื่อย่อให้พอดีจอเล็ก
+const SHEET_WIDTH_PX = 794;
+const SMALL_SCREEN_GAP_PX = 16;
 
 // ข้อมูลบริษัทที่พิมพ์หัวใบเสร็จ
 const COMPANY = {
@@ -23,13 +27,13 @@ const COMPANY = {
   standalone: true,
   template: `
     <div class="toolbar no-print">
-      <span>{{ docTitleTh() }} {{ doc()?.number }}</span>
+      <span class="doc-name">{{ docTitleTh() }} {{ doc()?.number }}</span>
       <span class="hint">กดพิมพ์ แล้วเลือกเครื่องพิมพ์ หรือเลือก บันทึกเป็น PDF</span>
       <button class="print-btn" (click)="print()" [disabled]="!doc()">พิมพ์ / บันทึก PDF</button>
     </div>
 
     @if (doc(); as rc) {
-      <div class="sheet">
+      <div class="sheet" [style.zoom]="sheetZoom()">
         <header class="company">
           <div class="logo">
             @if (showLogo()) {
@@ -206,6 +210,12 @@ const COMPANY = {
       font-size: 14px;
     }
     .toolbar .hint { color: #6b7085; font-size: 13px; flex: 1; }
+    /* จอเล็กให้ข้อความแนะนำลงไปอยู่บรรทัดล่าง ชื่อเอกสารกับปุ่มพิมพ์อยู่บรรทัดบน */
+    @media (max-width: 640px) {
+      .toolbar { flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; }
+      .toolbar .doc-name { flex: 1; font-weight: 600; }
+      .toolbar .hint { order: 3; flex-basis: 100%; font-size: 12px; }
+    }
     .print-btn {
       background: #2b2f6b; color: #fff; border: 0; border-radius: 8px;
       padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer;
@@ -217,6 +227,10 @@ const COMPANY = {
       width: 210mm; min-height: 297mm; margin: 20px auto; padding: 9mm 11mm 6mm;
       background: #fff; box-sizing: border-box; box-shadow: 0 2px 12px rgba(0,0,0,.12);
       font-size: 10pt; line-height: 1.25;
+    }
+    /* จอแคบกว่ากระดาษ ย่อทั้งแผ่นลงให้พอดีจอ ขอบรอบแผ่นจึงแคบลงด้วย */
+    @media (max-width: 830px) {
+      .sheet { margin: 8px auto; }
     }
     .val { color: var(--val); font-weight: 600; }
     .num { text-align: right; white-space: nowrap; }
@@ -306,7 +320,7 @@ const COMPANY = {
     @media print {
       :host { background: #fff; min-height: 0; }
       .no-print { display: none !important; }
-      .sheet { margin: 0; box-shadow: none; min-height: 0; }
+      .sheet { margin: 0; box-shadow: none; min-height: 0; zoom: 1 !important; }
       * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   `,
@@ -328,6 +342,18 @@ export class ReceiptPrintComponent {
   readonly bahtText = thaiBahtText;
 
   readonly docTitleTh = computed(() => this.doc()?.titleTh ?? '');
+
+  // จอแคบกว่ากระดาษ A4 ให้ย่อแผ่นลงพอดีจอ ตอนพิมพ์ใช้ขนาดจริงเสมอ
+  private readonly screenWidth = signal(document.documentElement.clientWidth);
+  readonly sheetZoom = computed(() => {
+    const room = this.screenWidth() - SMALL_SCREEN_GAP_PX;
+    return room < SHEET_WIDTH_PX ? room / SHEET_WIDTH_PX : null;
+  });
+
+  @HostListener('window:resize')
+  onResize() {
+    this.screenWidth.set(document.documentElement.clientWidth);
+  }
   readonly docTitleEn = computed(() => this.doc()?.titleEn ?? '');
 
   // อัตรา VAT คิดจากยอด VAT เทียบยอดก่อน VAT

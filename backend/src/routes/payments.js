@@ -136,9 +136,10 @@ export default function paymentRoutes(db) {
   );
 
   /** บันทึกรับชำระแบบโอนหรือเงินสด ยอดตัดชำระรวมต้องเท่ากับยอดเงินที่ได้รับ */
+  // ผู้แทนบันทึกได้เฉพาะโรงพยาบาลที่ตัวเองดูแล
   router.post(
     '/',
-    authorize('ADMIN', 'ACCOUNTING', 'MANAGER'),
+    authorize('ADMIN', 'ACCOUNTING', 'MANAGER', 'REP'),
     asyncHandler(async (req, res) => {
       const b = parse(createSchema, req.body);
       const totalAllocated = round2(b.allocations.reduce((sum, a) => sum + a.amount, 0));
@@ -150,8 +151,11 @@ export default function paymentRoutes(db) {
       }
 
       const created = await db.tx(async (client) => {
-        const h = await client.query('SELECT 1 FROM hospitals WHERE id = $1', [b.hospitalId]);
+        const h = await client.query('SELECT rep_id FROM hospitals WHERE id = $1', [b.hospitalId]);
         if (!h.rowCount) throw ApiError.badRequest('ไม่พบโรงพยาบาล');
+        if (req.user.role === 'REP' && h.rows[0].rep_id !== req.user.id) {
+          throw ApiError.forbidden('บันทึกรับชำระได้เฉพาะโรงพยาบาลที่คุณดูแล');
+        }
 
         await lockInvoices(client, b.allocations.map((a) => a.invoiceId));
         const details = [];

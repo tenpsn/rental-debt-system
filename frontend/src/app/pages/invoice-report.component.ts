@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal, viewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -6,6 +6,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { Category, DealKey, LedgerRow, User } from '../core/models';
+import { CategoryPickerComponent } from '../core/category-picker.component';
 import { DEAL_LABEL, DealTabsComponent } from '../core/deal-tabs.component';
 import { MonthRangeComponent } from '../core/month-input.component';
 import { Pager, PagerComponent } from '../core/pager.component';
@@ -58,7 +59,7 @@ const COLUMNS: LedgerColumn[] = [
 @Component({
   selector: 'app-invoice-report',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, PagerComponent, AreaFilterComponent, SortHeaderComponent, TableStateComponent, DealTabsComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, PagerComponent, AreaFilterComponent, SortHeaderComponent, TableStateComponent, DealTabsComponent, CategoryPickerComponent],
   template: `
     <div class="page-head no-print">
       <div>
@@ -86,13 +87,7 @@ const COLUMNS: LedgerColumn[] = [
           <app-area-filter [area]="area" (changed)="load()" />
           <div class="field">
             <label>หมวดหมู่</label>
-            <select [(ngModel)]="category" (ngModelChange)="load()">
-              <option value="">ทั้งหมด</option>
-              @for (c of categories(); track c.code) {
-                <option [value]="c.code">{{ c.code }} · {{ c.name }}</option>
-                <option [value]="'NOT:' + c.code">ทุกหมวดยกเว้น {{ c.code }}</option>
-              }
-            </select>
+            <app-category-picker [categories]="categories()" (changed)="category = $event; load()" />
           </div>
           <div class="field">
             <label>สถานะการชำระ</label>
@@ -216,6 +211,7 @@ export class InvoiceReportComponent {
   monthFrom = '';
   monthTo = '';
   category = '';
+  private readonly categoryPicker = viewChild(CategoryPickerComponent);
   dealTab: DealKey = 'all';
   paid = '';
   search = '';
@@ -260,14 +256,8 @@ export class InvoiceReportComponent {
   filterLabel() {
     const parts = this.area.labels(this.reps());
     if (this.dealTab !== 'all') parts.push(`ประเภท: ${DEAL_LABEL[this.dealTab]}`);
-    if (this.category) {
-      const name = (code: string) => {
-        const c = this.categories().find((x) => x.code === code);
-        return c ? `${c.code} ${c.name}` : code;
-      };
-      if (this.category.startsWith('NOT:')) parts.push(`หมวดหมู่: ทุกหมวดยกเว้น ${name(this.category.slice(4))}`);
-      else parts.push(`หมวดหมู่: ${name(this.category)}`);
-    }
+    const categoryText = this.categoryPicker()?.label();
+    if (categoryText) parts.push(`หมวดหมู่: ${categoryText}`);
     if (this.paid) parts.push(`สถานะการชำระ: ${this.paid === 'unpaid' ? 'ยังไม่ชำระครบ' : 'ชำระครบ'}`);
     if (this.search.trim()) parts.push(`ค้นหา: ${this.search.trim()}`);
     return parts.join(' · ');

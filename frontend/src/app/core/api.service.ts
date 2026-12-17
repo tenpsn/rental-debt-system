@@ -74,12 +74,6 @@ export class ApiService {
   categories() {
     return this.http.get<Category[]>('/api/master/categories');
   }
-  createCategory(body: unknown) {
-    return this.http.post<{ code: string }>('/api/master/categories', body);
-  }
-  updateCategory(code: string, body: unknown) {
-    return this.http.patch(`/api/master/categories/${encodeURIComponent(code)}`, body);
-  }
 
   // ---------- contracts ----------
   contracts(params?: Params) {

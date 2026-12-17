@@ -472,8 +472,7 @@ export function createReportsService(db) {
         collectionRate: collectionRateOf(t.received, t.amount, t.wht),
       };
     };
-    // หมวดที่เพิ่มเองและปิดใช้งานแล้ว แสดงเฉพาะเมื่อยังมีใบอยู่
-    const groups = classes.groups.filter((g) => g.isActive !== false || tabs.ALL.get(g.code).count > 0);
+    const { groups } = classes;
     const dealGroups = groups.filter((g) => g.code !== OUTSOURCE_GROUP);
     // แท็บงานจ้างแสดงกลุ่ม OUTSOURCE และหมวดอื่นที่มีใบงานจ้างอยู่
     const outsourceGroups = groups.filter((g) => g.code === OUTSOURCE_GROUP || tabs.OUTSOURCE.get(g.code).count > 0);

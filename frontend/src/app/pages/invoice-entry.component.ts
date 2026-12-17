@@ -6,7 +6,7 @@ import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { Category, Contract, Hospital, Period, User } from '../core/models';
+import { Contract, Hospital, Period, User } from '../core/models';
 import { baht, todayIso, round2, withVat } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 import { ActiveSwitchComponent } from '../core/ui.components';
@@ -17,8 +17,6 @@ interface EntryRow {
   invoiceNo: string;
   customerName: string;
   description: string;
-  // หมวดที่เลือกเอง ว่างคือให้ระบบจัดให้
-  categoryCode: string;
   contractId: string | null;
   // งวดของสัญญาที่ใบนี้เรียกเก็บ ว่างได้ถ้าไม่ผูกงวด
   periodId: string | null;
@@ -89,16 +87,7 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
               <label>รายละเอียดสินค้า</label>
               <input [(ngModel)]="r.description" placeholder="เช่น เช่า PACS ประจำเดือน ก.ย.69" />
             </div>
-            @if (customCategories().length) {
-              <div class="field">
-                <label>หมวดหมู่</label>
-                <select [(ngModel)]="r.categoryCode">
-                  <option value="">ให้ระบบจัดเอง</option>
-                  @for (c of customCategories(); track c.code) { <option [value]="c.code">{{ c.code }} · {{ c.name }}</option> }
-                </select>
-              </div>
-            }
-            <div class="field" [class.span-2]="!customCategories().length">
+            <div class="field span-2">
               <label>ผู้ขาย</label>
               <select [(ngModel)]="r.sellerId">
                 <option [ngValue]="null">—</option>
@@ -205,7 +194,6 @@ export class InvoiceEntryComponent {
   readonly hospitals = signal<Hospital[]>([]);
   readonly contracts = signal<Contract[]>([]);
   readonly users = signal<User[]>([]);
-  readonly customCategories = signal<Category[]>([]);
   readonly busy = signal(false);
   readonly errorRow = signal<number | null>(null);
   readonly saved = signal<string[]>([]);
@@ -235,7 +223,6 @@ export class InvoiceEntryComponent {
     });
     this.api.contracts({ status: 'ACTIVE' }).subscribe((list) => this.contracts.set(list));
     this.api.users().subscribe((list) => this.users.set(list));
-    this.api.categories().subscribe((list) => this.customCategories.set(list.filter((c) => c.isCustom && c.isActive)));
   }
 
   private blankRow(from?: EntryRow): EntryRow {
@@ -244,7 +231,6 @@ export class InvoiceEntryComponent {
       invoiceNo: '',
       customerName: '',
       description: '',
-      categoryCode: from?.categoryCode ?? '',
       contractId: null,
       periodId: null,
       periodLabel: '',
@@ -398,7 +384,6 @@ export class InvoiceEntryComponent {
       contractId: r.contractId,
       periodId: r.contractId ? r.periodId : null,
       description: r.description.trim() || null,
-      categoryCode: r.categoryCode || null,
       periodLabel: r.periodLabel.trim() || null,
       ...(r.includesVat ? { totalAmount: Number(r.enteredAmount) } : { amount: Number(r.enteredAmount) }),
       vatRate: Number(r.vatRate) || 0,

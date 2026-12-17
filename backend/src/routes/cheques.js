@@ -65,6 +65,7 @@ const mapCheque = (c) => ({
   hospitalId: c.hospital_id,
   hospitalName: c.hospital_name,
   repName: c.rep_name,
+  repId: c.rep_id ?? null,
   deliveryMethod: c.delivery_method,
   companyReceivedDate: c.company_received_date,
   depositedDate: c.deposited_date,
@@ -126,7 +127,7 @@ export default function chequeRoutes(db) {
     asyncHandler(async (req, res) => {
       await assertRepAccess(db, req.user, 'CHEQUE', req.params.id);
       const { rows } = await db.query(
-        `SELECT ch.*, h.name AS hospital_name, u.full_name AS received_by_name, rp.full_name AS rep_name,
+        `SELECT ch.*, h.name AS hospital_name, h.rep_id, u.full_name AS received_by_name, rp.full_name AS rep_name,
                 xu.full_name AS cancelled_by_name, COALESCE(a.allocated_amount, 0) AS allocated_amount
            FROM cheques ch
            JOIN hospitals h ON h.id = ch.hospital_id

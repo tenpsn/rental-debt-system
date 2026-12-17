@@ -17,10 +17,6 @@ export const NMA_GROUP = {
   code: 'NMA', name: 'โคราช', rule: 'โรงพยาบาลในโคราช รวมทุกหมวดของโรงพยาบาลเหล่านั้น',
 };
 
-// รหัสที่ระบบใช้อยู่แล้ว รวมรหัสเดิมจาก Access หมวดที่ผู้ใช้เพิ่มเองห้ามใช้ซ้ำ
-const RESERVED_CODES = new Set([...GROUPS.map((g) => g.code), NMA_GROUP.code, 'CR']);
-export const isReservedCode = (code) => RESERVED_CODES.has(code.toUpperCase());
-
 const RENT = /เช่า|\brent/i;
 const MONTHLY = /(ม\.?ค|ก\.?พ|มี\.?ค|เม\.?ย|พ\.*ค|มิ\.?ย|ก\.?ค|ส\.?ค|ก\.?ย|ต\.?ค|พ\.*ย|ธ\.?ค)\.?\s*\d|ประจำเดือน/;
 const MAIN_RENTAL = /PACS|\bDR\b|\bCR\b/i;

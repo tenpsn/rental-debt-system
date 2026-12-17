@@ -452,10 +452,9 @@ export class ChequesComponent {
     });
   }
 
-  // คนที่ไม่มีสิทธิ์รับชำระแบบโอน ให้เปิดหน้าบันทึกเช็คเลย
+  // ทุกบทบาทเลือกได้ทั้งเช็ค และโอนหรือเงินสด ผู้แทนเห็นเฉพาะโรงพยาบาลของตัวเอง
   openChooser() {
-    if (this.auth.canInvoice()) this.chooserOpen.set(true);
-    else this.openCreate();
+    this.chooserOpen.set(true);
   }
 
   // เปลี่ยนผู้แทนหรือจังหวัดแล้ว ถ้าโรงพยาบาลที่เลือกไว้ไม่อยู่ในกลุ่มนั้นให้ล้างออก

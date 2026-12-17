@@ -694,8 +694,10 @@ export default function invoiceRoutes(db) {
     asyncHandler(async (req, res) => {
       await assertRepAccess(db, req.user, 'INVOICE', req.params.id);
       const b = parse(deliverySchema, req.body);
-      const { rowCount } = await db.query('SELECT 1 FROM invoices WHERE id = $1', [req.params.id]);
-      if (!rowCount) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
+      const inv = await db.query('SELECT status FROM invoices WHERE id = $1', [req.params.id]);
+      if (!inv.rowCount) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
+      // ใบแจ้งหนี้ที่ยกเลิกแล้วไม่ต้องส่งให้ลูกค้า จึงบันทึกการจัดส่งไม่ได้
+      if (inv.rows[0].status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกแล้ว บันทึกการจัดส่งไม่ได้');
 
       const { rows } = await db.query(
         `INSERT INTO invoice_deliveries
