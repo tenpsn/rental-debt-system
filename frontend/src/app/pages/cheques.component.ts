@@ -196,8 +196,7 @@ type PaymentSortKey = 'paidDay' | 'amount';
                   }
                 </td>
                 <td>
-                  <span class="chip" [class.green]="c.status === 'CLEARED'" [class.blue]="c.status === 'RECEIVED'"
-                        [class.violet]="c.status === 'DEPOSITED'" [class.red]="c.status === 'BOUNCED' || c.status === 'RETURNED' || c.status === 'CANCELLED'">
+                  <span [class]="'chip ' + statusTone(c.status)">
                     {{ statusLabel(c.status) }}
                   </span>
                   @if (c.attachmentCount) { <div class="small muted">📎 {{ c.attachmentCount }}</div> }
@@ -246,7 +245,7 @@ type PaymentSortKey = 'paidDay' | 'amount';
               <div class="field">
                 <label>สถานะเช็ค</label>
                 <select [(ngModel)]="form.status">
-                  @for (s of newChequeStatuses; track s) { <option [value]="s">{{ statusLabel(s) }}</option> }
+                  @for (s of newChequeStatuses(); track s) { <option [value]="s">{{ statusLabel(s) }}</option> }
                 </select>
               </div>
               @if (needsDepositDate()) {
@@ -276,7 +275,7 @@ type PaymentSortKey = 'paidDay' | 'amount';
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <app-hospital-picker [hospitals]="hospitals()" [(hospitalId)]="payment.hospitalId" (hospitalIdChange)="paymentAllocation.load($event)" />
             <div class="grid grid-2">
-              <div class="field"><label>วันที่ได้รับเงิน</label><app-date-input [(ngModel)]="payment.paidOn" /></div>
+              <div class="field"><label>วันที่ได้รับเงิน *</label><app-date-input [(ngModel)]="payment.paidOn" /></div>
               <div class="field">
                 <label>วิธีชำระ</label>
                 <select [(ngModel)]="payment.method">
@@ -405,11 +404,14 @@ export class ChequesComponent {
 
   form = this.blankForm();
   // สถานะที่เลือกได้ตอนบันทึกเช็ค การยกเลิกทำจากหน้ารายละเอียดเท่านั้น
-  readonly newChequeStatuses = Object.keys(CHEQUE_STATUS_LABEL).filter((s) => s !== 'CANCELLED');
+  // ผู้แทนเลือกเงินเข้าแล้วไม่ได้ ต้องให้บัญชียืนยัน
+  readonly newChequeStatuses = computed(() => Object.keys(CHEQUE_STATUS_LABEL)
+    .filter((s) => s !== 'CANCELLED' && !(s === 'CLEARED' && this.auth.isRep())));
 
   readonly baht = baht;
   readonly thaiDateShort = thaiDateShort;
   readonly statusLabel = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
+  readonly statusTone = (s: string) => CHEQUE_STATUS_LABEL[s]?.tone ?? '';
   readonly deliveryLabel = (m: string) => CHEQUE_DELIVERY_LABEL[m] ?? m;
   readonly methodLabel = (m: string | null) => (m ? PAYMENT_METHOD_LABEL[m] ?? m : 'ไม่ระบุ');
 
@@ -509,19 +511,28 @@ export class ChequesComponent {
       clearedDate: this.form.status === 'CLEARED' ? this.form.clearedDate : null,
       allocations: this.chequeAllocation.entries(),
     };
-    const photo = this.pickedFile;
+    this.saveWithFile(this.api.createCheque(body), 'CHEQUE', (photoError) => {
+      this.createOpen.set(false);
+      if (photoError) this.toast.error(`บันทึกเช็คแล้ว แต่แนบรูปไม่สำเร็จ ${photoError} แนบใหม่ได้ที่หน้ารายละเอียดเช็ค`);
+      else this.toast.success('บันทึกเช็คแล้ว');
+    });
+  }
+
+  // บันทึกรายการแล้วแนบไฟล์ที่เลือกไว้ต่อ ใช้ร่วมกันทั้งเช็คและเงินโอน
+  // เสร็จหรือผิดพลาดให้โหลดรายการใหม่เสมอ
+  private saveWithFile(request: Observable<{ id: string }>, entityType: 'CHEQUE' | 'PAYMENT', onSaved: (fileError: string) => void) {
+    const file = this.pickedFile;
     this.saving.set(true);
-    this.api.createCheque(body).pipe(switchMap((res) => this.attachFile('CHEQUE', res.id, photo))).subscribe({
-      next: (photoError) => {
+    request.pipe(switchMap((res) => this.attachFile(entityType, res.id, file))).subscribe({
+      next: (fileError) => {
         this.saving.set(false);
-        this.createOpen.set(false);
-        if (photoError) this.toast.error(`บันทึกเช็คแล้ว แต่แนบรูปไม่สำเร็จ ${photoError} แนบใหม่ได้ที่หน้ารายละเอียดเช็ค`);
-        else this.toast.success('บันทึกเช็คแล้ว');
+        onSaved(fileError);
         this.load();
       },
       error: (e) => {
         this.saving.set(false);
         this.toast.error(errorMessage(e));
+        this.load();
       },
     });
   }
@@ -561,32 +572,26 @@ export class ChequesComponent {
       this.toast.error('ติ๊กเลือกใบแจ้งหนี้ที่จะตัดชำระอย่างน้อย 1 ใบ');
       return;
     }
+    // รายการใหม่ต้องมีวันที่ได้รับเงิน
+    if (!this.payment.paidOn) {
+      this.toast.error('กรุณาระบุวันที่ได้รับเงิน');
+      return;
+    }
     if (this.saving()) return;
     const body = {
       hospitalId: this.payment.hospitalId,
-      paidOn: this.payment.paidOn || null,
+      paidOn: this.payment.paidOn,
       method: this.payment.method || null,
       amount: this.paymentAllocation.total(),
       reference: this.payment.reference.trim() || null,
       note: this.payment.note.trim() || null,
       allocations,
     };
-    const slip = this.pickedFile;
-    this.saving.set(true);
-    this.api.createPayment(body).pipe(switchMap((res) => this.attachFile('PAYMENT', res.id, slip))).subscribe({
-      next: (slipError) => {
-        this.saving.set(false);
-        this.paymentOpen.set(false);
-        this.tab.set('TRANSFER');
-        if (slipError) this.toast.error(`บันทึกรับชำระแล้ว แต่แนบสลิปไม่สำเร็จ ${slipError} แนบใหม่ได้ที่หน้ารายละเอียดการรับชำระ`);
-        else this.toast.success(`บันทึกรับชำระ ${allocations.length} ใบแจ้งหนี้แล้ว`);
-        this.load();
-      },
-      error: (e) => {
-        this.saving.set(false);
-        this.toast.error(errorMessage(e));
-        this.load();
-      },
+    this.saveWithFile(this.api.createPayment(body), 'PAYMENT', (slipError) => {
+      this.paymentOpen.set(false);
+      this.tab.set('TRANSFER');
+      if (slipError) this.toast.error(`บันทึกรับชำระแล้ว แต่แนบสลิปไม่สำเร็จ ${slipError} แนบใหม่ได้ที่หน้ารายละเอียดการรับชำระ`);
+      else this.toast.success(`บันทึกรับชำระ ${allocations.length} ใบแจ้งหนี้แล้ว`);
     });
   }
 }

@@ -46,6 +46,8 @@ export interface Hospital {
   contactPhone?: string | null;
   contactEmail?: string | null;
   isActive: boolean;
+  // อยู่ในกลุ่ม NMA โคราช
+  isNma: boolean;
   activeContracts: number;
 }
 
@@ -58,7 +60,11 @@ export interface Contract {
   repId: string | null;
   repName: string | null;
   province: string | null;
-  contractType: 'LEASE' | 'PURCHASE_ORDER' | 'SHORT_TERM' | 'SALE';
+  contractType: 'LEASE' | 'PURCHASE_ORDER' | 'SHORT_TERM' | 'SALE' | 'HIRE';
+  // หมวดหมู่สินค้าที่เลือกในหน้าสัญญา สัญญาเก่าอาจยังว่าง
+  pickedGroup?: string | null;
+  // หมวดที่ระบบจัดให้ ส่งมาเฉพาะหน้ารายละเอียดสัญญา
+  autoGroup?: string | null;
   title: string | null;
   startDate: string;
   endDate: string;
@@ -94,6 +100,7 @@ export interface Period {
   expectedAmount: number | null;
   invoiceId: string | null;
   invoiceNo: string | null;
+  invoiceAmount?: number | null;
   totalAmount: number | null;
   outstandingAmount: number | null;
   paymentState: string | null;
@@ -105,6 +112,7 @@ export interface Period {
 
 export interface ContractDetail extends Contract {
   remainingValue: number;
+  invoicedNetAmount?: number;
   hospitalAddress: string | null;
   hospitalTaxId: string | null;
   hospitalContactName: string | null;
@@ -115,6 +123,10 @@ export interface ContractDetail extends Contract {
 export interface Invoice {
   id: string;
   invoiceNo: string;
+  // หมวดที่เลือกในใบ หมวดของสัญญาที่ผูกอยู่ และใบนี้มาจาก Access หรือไม่
+  pickedGroup?: string | null;
+  contractGroup?: string | null;
+  fromAccess?: boolean;
   hospitalId: string;
   hospitalName: string;
   hospitalCode: string;
@@ -203,13 +215,33 @@ export interface PaymentListRow {
 }
 
 // หมวดหมู่สินค้า ระบบแยกให้เองจากรายละเอียดสินค้า
-export interface Category {
+// รหัสหมวดโคราช ระบบดูจากชื่อโรงพยาบาลเอง เลือกเป็นหมวดของสัญญาหรือใบแจ้งหนี้ไม่ได้
+export const NMA_CODE = 'NMA';
+
+// จำนวนใบแจ้งหนี้ของหมวดหนึ่ง
+export interface CategoryCount {
   code: string;
   name: string;
-  rule: string;
   rentCount: number;
   saleCount: number;
+  outsourceCount: number;
   invoiceCount: number;
+}
+
+export interface Category extends CategoryCount {
+  rule: string;
+  // หมวดของระบบลบไม่ได้
+  isSystem: boolean;
+  items: ProductItem[];
+  // มีเฉพาะกลุ่ม NMA บอกว่าในกลุ่มมีหมวดละกี่ใบ
+  breakdown?: CategoryCount[];
+}
+
+// สินค้าในหมวด ใช้เป็นตัวเลือกช่องรายการในสัญญา
+export interface ProductItem {
+  name: string;
+  models: string;
+  groupCode?: string;
 }
 
 // หนึ่งแถวของรายงานใบแจ้งหนี้แบบ Access
@@ -316,6 +348,7 @@ export interface ReceiptDetail extends Receipt {
     description: string | null;
     periodLabel: string | null;
     amount: number;
+    vatRate?: number | null;
     vatAmount: number;
     totalAmount: number;
     // ใช้พิมพ์ใบเสร็จ
@@ -537,7 +570,7 @@ export interface TimelinessHospital {
 export interface TimelinessInvoice {
   id: string;
   invoiceNo: string;
-  contractNo: string;
+  contractNo: string | null;
   periodNo: number | null;
   hospitalId: string;
   hospitalName: string;

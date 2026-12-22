@@ -8,9 +8,13 @@
 
 import { ApiError } from '../lib/errors.js';
 import { todayIso } from '../lib/dates.js';
+import { HIRE_CONTRACT_TYPE } from './invoice-deal.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_CONTRACT_DAYS = 3660;
+
+// เงื่อนไข SQL ว่างวด cp ออกใบแจ้งหนี้ที่ยังไม่ยกเลิกแล้ว
+export const PERIOD_HAS_INVOICE = "EXISTS (SELECT 1 FROM invoices i WHERE i.period_id = cp.id AND i.status <> 'CANCELLED')";
 
 export function toDate(value) {
   if (value instanceof Date) return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
@@ -51,6 +55,8 @@ export function buildPeriods({
   paymentTermDays = 30,
   pricingMode = 'FIXED',
   periodAmount = null,
+  // ยอดแต่ละงวดไม่เท่ากัน กรอกเองตอนออกใบแจ้งหนี้
+  variableAmount = false,
   // สัญญาไม่มีวันสิ้นสุด ไม่จำกัดความยาว 10 ปี
   noLimit = false,
 }) {
@@ -87,7 +93,7 @@ export function buildPeriods({
       period_start: fmt(cursor),
       period_end: fmt(periodEnd),
       due_date: fmt(dueDate),
-      expected_amount: pricingMode === 'PAY_PER_USE' ? null : Number(periodAmount ?? 0),
+      expected_amount: variableAmount || pricingMode === 'PAY_PER_USE' ? null : Number(periodAmount ?? 0),
     });
 
     cursor = addDays(periodEnd, 1);
@@ -118,21 +124,25 @@ function targetPeriods(contract) {
     paymentTermDays: contract.payment_term_days,
     pricingMode: contract.pricing_mode,
     periodAmount: contract.period_amount,
+    variableAmount: contract.contract_type === HIRE_CONTRACT_TYPE,
     noLimit: open,
   });
+}
+
+// เพิ่มงวดหนึ่งงวดของสัญญา
+function insertPeriod(client, contractId, p) {
+  return client.query(
+    `INSERT INTO contract_periods (contract_id, period_no, period_start, period_end, due_date, expected_amount)
+     VALUES ($1,$2,$3,$4,$5,$6)`,
+    [contractId, p.period_no, p.period_start, p.period_end, p.due_date, p.expected_amount],
+  );
 }
 
 /** แทนที่งวดทั้งหมดของสัญญา (ใช้เมื่อแก้ไขช่วงสัญญา/รอบจ่าย) */
 export async function regeneratePeriods(client, contract) {
   const periods = targetPeriods(contract);
   await client.query('DELETE FROM contract_periods WHERE contract_id = $1', [contract.id]);
-  for (const p of periods) {
-    await client.query(
-      `INSERT INTO contract_periods (contract_id, period_no, period_start, period_end, due_date, expected_amount)
-       VALUES ($1,$2,$3,$4,$5,$6)`,
-      [contract.id, p.period_no, p.period_start, p.period_end, p.due_date, p.expected_amount],
-    );
-  }
+  for (const p of periods) await insertPeriod(client, contract.id, p);
   return periods.length;
 }
 
@@ -141,7 +151,7 @@ export async function regeneratePeriods(client, contract) {
 export async function syncPeriods(client, contract) {
   const target = targetPeriods(contract);
   const { rows: existing } = await client.query(
-    `SELECT cp.*, EXISTS (SELECT 1 FROM invoices i WHERE i.period_id = cp.id AND i.status <> 'CANCELLED') AS has_invoice
+    `SELECT cp.*, ${PERIOD_HAS_INVOICE} AS has_invoice
        FROM contract_periods cp WHERE cp.contract_id = $1 ORDER BY cp.period_no`,
     [contract.id],
   );
@@ -158,11 +168,7 @@ export async function syncPeriods(client, contract) {
   for (const t of target) {
     const e = byNo.get(t.period_no);
     if (!e) {
-      await client.query(
-        `INSERT INTO contract_periods (contract_id, period_no, period_start, period_end, due_date, expected_amount)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
-        [contract.id, t.period_no, t.period_start, t.period_end, t.due_date, t.expected_amount],
-      );
+      await insertPeriod(client, contract.id, t);
     } else if (e.period_end !== t.period_end) {
       // งวดสุดท้ายยาวขึ้นหรือสั้นลง วันควรวางบิลที่แก้เองไว้ให้คงเดิม
       const dueDate = e.due_date === e.period_end ? t.due_date : e.due_date;

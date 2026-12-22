@@ -137,7 +137,7 @@ export default function receiptRoutes(db) {
         if (!own.rowCount) throw ApiError.notFound('ไม่พบใบเสร็จ');
       }
       const items = await db.query(
-        `SELECT ri.*, i.invoice_no, i.issue_date, i.description, i.period_label, i.usage_qty,
+        `SELECT ri.*, i.invoice_no, i.issue_date, i.description, i.period_label, i.usage_qty, i.vat_rate,
                 c.pricing_mode, c.unit_name, c.title AS contract_title, c.payment_term_days,
                 (SELECT string_agg(e.name
                                    || COALESCE(' รุ่น ' || NULLIF(e.model, ''), '')
@@ -170,6 +170,7 @@ export default function receiptRoutes(db) {
           amount: it.amount,
           vatAmount: it.vat_amount,
           totalAmount: it.total_amount,
+          vatRate: it.vat_rate,
           usageQty: it.usage_qty,
           pricingMode: it.pricing_mode,
           unitName: it.unit_name,
@@ -193,7 +194,7 @@ export default function receiptRoutes(db) {
         // ล็อกใบแจ้งหนี้ที่เลือกไว้ กันสองคนออกใบเสร็จให้ใบเดียวกันพร้อมกัน
         await lockInvoices(client, invoiceIds);
         const { rows: invoices } = await client.query(
-          `SELECT v.id, v.invoice_no, v.hospital_id, v.payment_state, v.amount, v.vat_amount, v.total_amount,
+          `SELECT v.id, v.invoice_no, v.hospital_id, v.payment_state, v.amount, v.vat_amount, v.total_amount, v.vat_rate,
                   (SELECT r.receipt_no FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
                     WHERE ri.invoice_id = v.id AND ri.is_active LIMIT 1) AS active_receipt_no
              FROM v_invoice_receivable v WHERE v.id = ANY($1::uuid[]) ORDER BY v.invoice_no`,
@@ -207,6 +208,9 @@ export default function receiptRoutes(db) {
           }
           if (inv.payment_state !== 'PAID') throw ApiError.conflict(`ใบแจ้งหนี้ ${inv.invoice_no} ยังชำระไม่ครบ`);
         }
+        // ใบเสร็จหนึ่งใบพิมพ์อัตรา VAT ได้อัตราเดียว ห้ามรวมใบแจ้งหนี้ที่อัตรา VAT ต่างกัน
+        const vatRates = new Set(invoices.map((i) => Number(i.vat_rate)));
+        if (vatRates.size > 1) throw ApiError.badRequest('ใบแจ้งหนี้ที่เลือกมีอัตรา VAT ต่างกัน กรุณาออกใบเสร็จแยกกัน');
 
         const amount = round4(invoices.reduce((s, i) => s + Number(i.amount), 0));
         const vat = round4(invoices.reduce((s, i) => s + Number(i.vat_amount), 0));

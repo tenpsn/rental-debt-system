@@ -1,8 +1,12 @@
 import { Component, ElementRef, HostListener, computed, inject, input, output, signal } from '@angular/core';
-import { Category } from './models';
+import { Category, NMA_CODE } from './models';
 
-// รหัสหมวดโคราช เป็นตัวกรองแยกเพราะโรงพยาบาลโคราชมีได้หลายหมวด
-const NMA_CODE = 'NMA';
+/** ตัวกรองนี้เลือกไว้แค่หมวดเดียวคือ code หรือไม่ ไม่นับติ๊กโคราช */
+export function isOnlyCategory(value: string, code: string) {
+  if (!value.startsWith('[')) return value === code;
+  const codes = (JSON.parse(value) as string[]).filter((c) => c !== NMA_CODE);
+  return codes.length === 1 && codes[0] === code;
+}
 
 @Component({
   selector: 'app-category-picker',

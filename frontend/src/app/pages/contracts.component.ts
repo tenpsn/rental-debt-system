@@ -22,7 +22,7 @@ type ContractSortKey = 'price' | 'progress' | 'outstandingAmount';
   template: `
     <div class="page-head">
       <div>
-        <h1>สัญญาเช่า / ใบสั่งซื้อ</h1>
+        <h1>สัญญา</h1>
         <p>ติดตามงวดการเรียกเก็บทั้งหมดในสัญญา และส่วนที่ยังไม่ได้แจ้งหนี้</p>
       </div>
       @if (auth.canEdit()) {
@@ -85,14 +85,18 @@ type ContractSortKey = 'price' | 'progress' | 'outstandingAmount';
                 </td>
                 <td>
                   <span [class]="'chip ' + contractTypeTone(c.contractType)">{{ contractType(c.contractType) }}</span>
-                  <div class="small muted" style="margin-top:3px">{{ c.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้' }}</div>
+                  @if (c.contractType !== 'HIRE') {
+                    <div class="small muted" style="margin-top:3px">{{ c.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้' }}</div>
+                  }
                 </td>
                 <td>
                   <div>{{ thaiDate(c.startDate) }}</div>
                   <div class="small muted">{{ c.startDate && !c.endDate ? 'ไม่มีกำหนดสิ้นสุด' : 'ถึง ' + thaiDate(c.endDate) }} · {{ cycle(c.billingCycle) }}</div>
                 </td>
                 <td class="num">
-                  @if (c.pricingMode === 'FIXED') {
+                  @if (c.contractType === 'HIRE') {
+                    <span class="small muted">กรอกตอนออกใบ</span>
+                  } @else if (c.pricingMode === 'FIXED') {
                     {{ baht(c.periodAmount) }}<div class="small muted">/ งวด ก่อน VAT</div>
                     <div class="small muted">รวม VAT {{ baht(withVat(c.periodAmount, c.vatRate)) }}</div>
                   } @else {

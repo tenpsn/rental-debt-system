@@ -5,9 +5,8 @@ import { asyncHandler, ApiError } from '../lib/errors.js';
 import { cancelSchema, dateStr, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { lockInvoices } from '../lib/locks.js';
 import { Filters } from '../lib/query.js';
-import { assertNoActiveReceipt } from '../lib/checks.js';
+import { lockAndAssertNoActiveReceipt, validateAllocations } from '../lib/checks.js';
 import { round2 } from '../lib/numbers.js';
 
 const createSchema = z.object({
@@ -52,6 +51,14 @@ function datesForNewCheque(b) {
   if (cleared && cleared < deposited) throw ApiError.badRequest('วันที่เงินเข้าต้องไม่อยู่ก่อนวันที่นำฝาก');
   return { deposited, cleared };
 }
+
+// ผู้แทนเปลี่ยนเช็คเป็นเงินเข้าแล้วไม่ได้ ต้องให้บัญชีหรือผู้ดูแลยืนยันยอดเงินเข้าเอง
+function assertCanClear(user, status) {
+  if (user.role === 'REP' && status === 'CLEARED') throw ApiError.forbidden('ผู้แทนเปลี่ยนเช็คเป็นเงินเข้าแล้วไม่ได้');
+}
+
+// สถานะที่ไม่นับเป็นยอดชำระ คือเช็คเด้งหรือคืนลูกค้า
+const INACTIVE_CHEQUE_STATUS = ['BOUNCED', 'RETURNED'];
 
 const mapCheque = (c) => ({
   id: c.id,
@@ -167,6 +174,7 @@ export default function chequeRoutes(db) {
     authorize('ADMIN', 'ACCOUNTING', 'MANAGER', 'REP'),
     asyncHandler(async (req, res) => {
       const b = parse(createSchema, req.body);
+      assertCanClear(req.user, b.status);
       const { deposited, cleared } = datesForNewCheque(b);
 
       const created = await db.tx(async (client) => {
@@ -177,31 +185,10 @@ export default function chequeRoutes(db) {
         }
 
         const totalAllocated = round2(b.allocations.reduce((sum, a) => sum + a.amount, 0));
-        if (totalAllocated > round2(b.amount) + 0.01) {
+        if (totalAllocated > round2(b.amount) + 0.005) {
           throw ApiError.badRequest('ยอดตัดชำระรวมมากกว่ายอดเช็ค');
         }
-
-        await lockInvoices(client, b.allocations.map((a) => a.invoiceId));
-        const allocationDetails = [];
-        for (const a of b.allocations) {
-          const inv = await client.query(
-            `SELECT v.id, v.invoice_no, v.hospital_id, v.unallocated_amount FROM v_invoice_receivable v
-              WHERE v.id = $1 AND v.status <> 'CANCELLED'`,
-            [a.invoiceId],
-          );
-          if (!inv.rowCount) throw ApiError.badRequest(`ไม่พบใบแจ้งหนี้ ${a.invoiceId}`);
-          allocationDetails.push({
-            invoiceNo: inv.rows[0].invoice_no,
-            amount: round2(a.amount),
-            outstandingBefore: round2(inv.rows[0].unallocated_amount),
-          });
-          if (inv.rows[0].hospital_id !== b.hospitalId) {
-            throw ApiError.badRequest('ใบแจ้งหนี้ไม่ได้เป็นของโรงพยาบาลเดียวกับเช็ค');
-          }
-          if (round2(a.amount) > round2(inv.rows[0].unallocated_amount) + 0.01) {
-            throw ApiError.badRequest('ยอดตัดชำระมากกว่ายอดค้างของใบแจ้งหนี้');
-          }
-        }
+        const allocationDetails = await validateAllocations(client, b.hospitalId, b.allocations);
 
         // ผู้แทนบันทึกได้เฉพาะเช็คที่ตัวเองเป็นคนรับ คนอื่นระบุผู้รับได้
         const receivedBy = req.user.role === 'REP' ? req.user.id : b.receivedBy || req.user.id;
@@ -279,7 +266,7 @@ export default function chequeRoutes(db) {
       if (!sets.length && b.depositedDate === undefined && b.clearedDate === undefined) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
       // เก็บค่าเดิมไว้ เพื่อบันทึกว่าเปลี่ยนจากอะไรเป็นอะไร
       const before = await db.query(
-        'SELECT cheque_no, status, company_received_date, deposited_date, cleared_date, received_date, note FROM cheques WHERE id = $1',
+        'SELECT cheque_no, hospital_id, status, company_received_date, deposited_date, cleared_date, received_date, note FROM cheques WHERE id = $1',
         [req.params.id],
       );
       if (!before.rowCount) throw ApiError.notFound('ไม่พบเช็ค');
@@ -290,6 +277,7 @@ export default function chequeRoutes(db) {
           && !NEXT_CHEQUE_STATUS[fromStatus].includes(b.status)) {
         throw ApiError.conflict('สถานะเช็คต้องเปลี่ยนตามลำดับ รับเช็ค นำฝาก แล้วเงินเข้าหรือเด้ง ถ้ากดผิดให้ผู้ดูแลระบบหรือผู้จัดการแก้');
       }
+      if (b.status !== fromStatus) assertCanClear(req.user, b.status);
       // วันที่นำฝาก ตอนเปลี่ยนเป็นนำฝากแล้วถ้าไม่ระบุใช้วันนี้ ถ้าย้อนกลับไปรับเช็คแล้วให้ล้างทิ้ง
       let depositedDate = b.depositedDate;
       // ต้องระบุวันที่นำฝาก ยกเว้นเคยนำฝากแล้ว เช่น ผู้ดูแลระบบย้อนจากเงินเข้า ให้ใช้วันที่เดิม
@@ -307,6 +295,10 @@ export default function chequeRoutes(db) {
       if (b.status === 'CLEARED' && fromStatus !== 'CLEARED' && !clearedDate) {
         throw ApiError.badRequest('กรุณาระบุวันที่เงินเข้า');
       }
+      // เงินเข้าแล้วต้องมีวันที่นำฝากเสมอ ถ้ายังไม่เคยนำฝากต้องระบุมาด้วย
+      if (b.status === 'CLEARED' && fromStatus !== 'CLEARED' && !(depositedDate === undefined ? before.rows[0].deposited_date : depositedDate)) {
+        throw ApiError.badRequest('กรุณาระบุวันที่นำฝาก');
+      }
       if (b.status && b.status !== 'CLEARED') clearedDate = null;
       const earliest = (depositedDate === undefined ? before.rows[0].deposited_date : depositedDate) || before.rows[0].received_date;
       if (clearedDate && clearedDate < earliest) {
@@ -319,11 +311,15 @@ export default function chequeRoutes(db) {
       const rowCount = await db.tx(async (client) => {
         // เช็คที่เงินเข้าแล้วและออกใบเสร็จไปแล้ว ห้ามย้อนสถานะ ต้องยกเลิกใบเสร็จก่อน
         if (fromStatus === 'CLEARED' && b.status && b.status !== 'CLEARED') {
-          const inv = await client.query('SELECT invoice_id FROM cheque_allocations WHERE cheque_id = $1', [req.params.id]);
-          await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
-          await assertNoActiveReceipt(client, {
+          await lockAndAssertNoActiveReceipt(client, {
             table: 'cheque_allocations', column: 'cheque_id', id: req.params.id, message: 'ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว',
           });
+        }
+        // เช็คเด้งหรือคืนแล้วกลับมานับยอดอีกครั้ง ต้องดูว่ายอดยังไม่เกินยอดค้างของใบแจ้งหนี้
+        if (INACTIVE_CHEQUE_STATUS.includes(fromStatus) && b.status && !INACTIVE_CHEQUE_STATUS.includes(b.status)) {
+          const allocs = await client.query('SELECT invoice_id, amount FROM cheque_allocations WHERE cheque_id = $1', [req.params.id]);
+          await validateAllocations(client, before.rows[0].hospital_id,
+            allocs.rows.map((a) => ({ invoiceId: a.invoice_id, amount: Number(a.amount) })));
         }
         const upd = await client.query(
           `UPDATE cheques SET ${sets.join(', ')} WHERE id = $${params.length - 1} AND status = $${params.length}`,
@@ -365,12 +361,13 @@ export default function chequeRoutes(db) {
         const cheque = rows[0];
         if (!cheque) throw ApiError.notFound('ไม่พบเช็ค');
         if (cheque.status === 'CANCELLED') throw ApiError.conflict('เช็คนี้ยกเลิกไปแล้ว');
-        const inv = await client.query('SELECT invoice_id FROM cheque_allocations WHERE cheque_id = $1', [cheque.id]);
-        await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
         // ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว ห้ามยกเลิก ต้องยกเลิกใบเสร็จก่อน
-        await assertNoActiveReceipt(client, {
-          table: 'cheque_allocations', column: 'cheque_id', id: cheque.id, message: 'ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว',
-        });
+        // เช็คเด้งหรือคืนแล้วไม่ได้นับเป็นยอดชำระ จึงยกเลิกได้เลย
+        if (!INACTIVE_CHEQUE_STATUS.includes(cheque.status)) {
+          await lockAndAssertNoActiveReceipt(client, {
+            table: 'cheque_allocations', column: 'cheque_id', id: cheque.id, message: 'ใบแจ้งหนี้ของเช็คนี้ออกใบเสร็จแล้ว',
+          });
+        }
         const allocations = await client.query(
           `SELECT a.amount, i.invoice_no FROM cheque_allocations a JOIN invoices i ON i.id = a.invoice_id
             WHERE a.cheque_id = $1 ORDER BY i.invoice_no`,

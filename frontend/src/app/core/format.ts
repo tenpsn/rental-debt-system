@@ -152,6 +152,7 @@ export const CONTRACT_TYPE_LABEL: Record<string, string> = {
   PURCHASE_ORDER: 'ใบสั่งซื้อ',
   SHORT_TERM: 'สัญญาระยะสั้น',
   SALE: 'สัญญาขาย',
+  HIRE: 'สัญญาจ้าง',
 };
 
 // แบบของใบเสร็จ
@@ -166,6 +167,7 @@ export const CONTRACT_TYPE_TONE: Record<string, string> = {
   PURCHASE_ORDER: 'violet',
   SHORT_TERM: 'amber',
   SALE: 'green',
+  HIRE: '',
 };
 
 // ส่งออกไปแล้วแต่ยังไม่ถึงโรงพยาบาล ให้ขึ้นว่ากำลังส่ง ใบที่ตีกลับถือว่ายังไม่ส่ง
@@ -196,7 +198,6 @@ export const ACTION_LABEL: Record<string, string> = {
   CANCEL: 'ยกเลิก',
   UPLOAD: 'อัปโหลดไฟล์',
   BULK_CREATE: 'ออกใบแจ้งหนี้หลายใบ',
-  RENEW: 'ต่อสัญญา',
   CHANGE_PASSWORD: 'เปลี่ยนรหัสผ่าน',
   INVITE_LINK: 'ขอลิงก์ตั้งรหัสผ่าน',
   SET_PASSWORD: 'ตั้งรหัสผ่านจากลิงก์',
@@ -208,7 +209,6 @@ export const ACTION_TONE: Record<string, string> = {
   LOGIN: 'blue',
   CREATE: 'green',
   BULK_CREATE: 'green',
-  RENEW: 'green',
   UPDATE: 'amber',
   CHANGE_PASSWORD: 'amber',
   INVITE_LINK: 'blue',
@@ -263,6 +263,12 @@ export function withVat(amount: number | null | undefined, rate: number | null |
 export function withoutVat(total: number | null | undefined, rate: number | null | undefined): number {
   return Math.round(((Number(total) || 0) * 1000000) / (100 + (Number(rate) || 0))) / 10000;
 }
+
+// ปัดเศษเป็นทศนิยมสี่ตำแหน่ง ใช้กับยอดก่อน VAT และ VAT แบบเดียวกับ Access
+export function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
 
 // ปัดเศษเป็นทศนิยมสองตำแหน่ง ใช้กับยอดเงิน
 export function round2(value: number): number {

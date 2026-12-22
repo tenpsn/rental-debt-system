@@ -35,9 +35,9 @@ export function authenticate(db) {
     if (issuedBefore(payload, user.password_changed_at)) {
       throw ApiError.unauthorized('รหัสผ่านถูกเปลี่ยนแล้ว กรุณาเข้าสู่ระบบใหม่');
     }
-    // token ที่ออกก่อนผู้ดูแลเปลี่ยนบทบาท ใช้ไม่ได้แล้ว
+    // token ที่ออกก่อนผู้ดูแลเปลี่ยนบทบาทหรือเปิดปิดบัญชี ใช้ไม่ได้แล้ว
     if (issuedBefore(payload, user.sessions_revoked_at)) {
-      throw ApiError.unauthorized('บทบาทของบัญชีถูกเปลี่ยน กรุณาเข้าสู่ระบบใหม่');
+      throw ApiError.unauthorized('บัญชีถูกเปลี่ยนสิทธิ์หรือสถานะ กรุณาเข้าสู่ระบบใหม่');
     }
     delete user.password_changed_at;
     delete user.sessions_revoked_at;
@@ -66,17 +66,17 @@ export function isScopedRep(user) {
   return user.role === 'REP';
 }
 
+// หาผู้แทนที่ดูแลเอกสารที่ผูกกับโรงพยาบาล receivedBy คือคอลัมน์ผู้รับเอกสาร ถ้ามี
+const ownerQuery = (table, receivedBy = 'NULL::uuid') =>
+  `SELECT h.rep_id, ${receivedBy} AS received_by FROM ${table} d JOIN hospitals h ON h.id = d.hospital_id WHERE d.id = $1`;
+
 // หาผู้แทนที่ดูแลเอกสารแต่ละประเภท
 const OWNER_QUERY = {
   HOSPITAL: 'SELECT h.rep_id, NULL::uuid AS received_by FROM hospitals h WHERE h.id = $1',
-  CONTRACT: `SELECT h.rep_id, NULL::uuid AS received_by
-               FROM contracts c JOIN hospitals h ON h.id = c.hospital_id WHERE c.id = $1`,
-  INVOICE: `SELECT h.rep_id, NULL::uuid AS received_by
-              FROM invoices i JOIN hospitals h ON h.id = i.hospital_id WHERE i.id = $1`,
-  PAYMENT: `SELECT h.rep_id, NULL::uuid AS received_by
-              FROM payments p JOIN hospitals h ON h.id = p.hospital_id WHERE p.id = $1`,
-  CHEQUE: `SELECT h.rep_id, ch.received_by
-             FROM cheques ch JOIN hospitals h ON h.id = ch.hospital_id WHERE ch.id = $1`,
+  CONTRACT: ownerQuery('contracts'),
+  INVOICE: ownerQuery('invoices'),
+  PAYMENT: ownerQuery('payments'),
+  CHEQUE: ownerQuery('cheques', 'd.received_by'),
 };
 
 // ผู้แทนเปิดหรือแก้ได้เฉพาะเอกสารของโรงพยาบาลที่ตัวเองดูแล

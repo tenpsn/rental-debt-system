@@ -1,6 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { AuthService } from '../core/auth.service';
@@ -29,12 +30,20 @@ import { TableSort } from '../core/table-sort';
 
     <div class="card" style="margin-bottom:14px">
       <div class="card-body">
-        <div class="filters filters-grid" [style.--filter-cols]="auth.isRep() ? 1 : 3">
+        <div class="filters filters-grid" [style.--filter-cols]="auth.isRep() ? 2 : 4">
           <div class="field">
             <label>ค้นหา</label>
             <input [ngModel]="search()" (ngModelChange)="search.set($event); pager.reset()" placeholder="ชื่อ หรือรหัสโรงพยาบาล" />
           </div>
           <app-area-filter [area]="area" (changed)="pager.reset()" />
+          <div class="field">
+            <label>กลุ่ม</label>
+            <select [ngModel]="nmaFilter()" (ngModelChange)="nmaFilter.set($event); pager.reset()">
+              <option value="">ทั้งหมด</option>
+              <option value="NMA">เฉพาะ NMA (โคราช)</option>
+              <option value="OTHER">ไม่อยู่ใน NMA</option>
+            </select>
+          </div>
         </div>
       </div>
     </div>
@@ -54,7 +63,7 @@ import { TableSort } from '../core/table-sort';
           <tbody>
             @for (h of pager.rows(); track h.id) {
               <tr>
-                <td><b>{{ h.name }}</b><div class="small muted">{{ subText(h) }}</div></td>
+                <td><b>{{ h.name }}</b>@if (h.isNma) { <span class="chip" style="margin-left:6px">NMA</span> }<div class="small muted">{{ subText(h) }}</div></td>
                 <td>{{ h.repName || 'ยังไม่กำหนดผู้แทน' }}<div class="small muted">{{ h.province || 'ยังไม่ระบุจังหวัด' }}</div></td>
                 <td class="small">
                   {{ h.contactName || '—' }}
@@ -87,14 +96,18 @@ export class HospitalsComponent {
 
   readonly hospitals = signal<Hospital[]>([]);
   readonly search = signal('');
+  // กรองกลุ่ม NMA หน้าหมวดหมู่สินค้าส่งค่ามาในลิงก์ได้
+  readonly nmaFilter = signal(inject(ActivatedRoute).snapshot.queryParamMap.get('group') === 'NMA' ? 'NMA' : '');
   readonly area = new RepProvinceFilter();
   readonly sort = new TableSort<'activeContracts'>();
 
   // กรองจากรายชื่อที่โหลดมาแล้วทั้งหมด พิมพ์หรือเลือกแล้วเห็นผลทันที
   readonly shownHospitals = computed(() => {
     const keyword = this.search().trim().toLowerCase();
+    const group = this.nmaFilter();
     const rows = hospitalsOf(this.hospitals(), this.area.repId(), this.area.province())
-      .filter((h) => h.name.toLowerCase().includes(keyword) || (h.code ?? '').toLowerCase().includes(keyword));
+      .filter((h) => h.name.toLowerCase().includes(keyword) || (h.code ?? '').toLowerCase().includes(keyword))
+      .filter((h) => !group || h.isNma === (group === 'NMA'));
     return this.sort.apply(rows);
   });
 

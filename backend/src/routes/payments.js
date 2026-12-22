@@ -4,10 +4,9 @@ import { listAttachments, mapAllocation } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
 import { cancelSchema, dateStr, parse, positiveMoney } from '../lib/validate.js';
 import { Filters } from '../lib/query.js';
-import { assertNoActiveReceipt } from '../lib/checks.js';
+import { lockAndAssertNoActiveReceipt, validateAllocations } from '../lib/checks.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { lockInvoices } from '../lib/locks.js';
 import { round2 } from '../lib/numbers.js';
 
 // รับชำระแบบโอนหรือเงินสด 1 ครั้ง ตัดชำระได้หลายใบแจ้งหนี้
@@ -142,12 +141,11 @@ export default function paymentRoutes(db) {
     authorize('ADMIN', 'ACCOUNTING', 'MANAGER', 'REP'),
     asyncHandler(async (req, res) => {
       const b = parse(createSchema, req.body);
+      // รายการใหม่ต้องมีวันที่ได้รับเงิน รายการเก่าที่ไม่มีวันที่ยังคงไว้ตามเดิม
+      if (!b.paidOn) throw ApiError.badRequest('กรุณาระบุวันที่ได้รับเงิน');
       const totalAllocated = round2(b.allocations.reduce((sum, a) => sum + a.amount, 0));
-      if (Math.abs(totalAllocated - round2(b.amount)) > 0.01) {
+      if (Math.abs(totalAllocated - round2(b.amount)) > 0.005) {
         throw ApiError.badRequest('ยอดตัดชำระรวมต้องเท่ากับจำนวนเงินที่ได้รับ');
-      }
-      if (new Set(b.allocations.map((a) => a.invoiceId)).size !== b.allocations.length) {
-        throw ApiError.badRequest('เลือกใบแจ้งหนี้ซ้ำกัน');
       }
 
       const created = await db.tx(async (client) => {
@@ -157,39 +155,19 @@ export default function paymentRoutes(db) {
           throw ApiError.forbidden('บันทึกรับชำระได้เฉพาะโรงพยาบาลที่คุณดูแล');
         }
 
-        await lockInvoices(client, b.allocations.map((a) => a.invoiceId));
-        const details = [];
-        for (const a of b.allocations) {
-          // ล็อกใบแจ้งหนี้ไว้ กันบันทึกรับเงินซ้อนกันจนเกินยอด
-          const lock = await client.query('SELECT status FROM invoices WHERE id = $1 FOR UPDATE', [a.invoiceId]);
-          if (!lock.rowCount) throw ApiError.badRequest('ไม่พบใบแจ้งหนี้');
-          if (lock.rows[0].status === 'CANCELLED') throw ApiError.conflict('มีใบแจ้งหนี้ที่ถูกยกเลิกแล้ว');
-          const inv = await client.query(
-            'SELECT invoice_no, hospital_id, unallocated_amount FROM v_invoice_receivable WHERE id = $1',
-            [a.invoiceId],
-          );
-          const row = inv.rows[0];
-          if (row.hospital_id !== b.hospitalId) {
-            throw ApiError.badRequest(`ใบแจ้งหนี้ ${row.invoice_no} ไม่ได้เป็นของโรงพยาบาลที่เลือก`);
-          }
-          const remaining = round2(row.unallocated_amount);
-          if (round2(a.amount) > remaining + 0.01) {
-            throw ApiError.badRequest(`ยอดตัดชำระ ${row.invoice_no} เกินยอดคงเหลือ (คงเหลือ ${remaining.toLocaleString('th-TH')} บาท)`);
-          }
-          details.push({ invoiceNo: row.invoice_no, amount: round2(a.amount) });
-        }
+        const details = await validateAllocations(client, b.hospitalId, b.allocations);
 
         const ins = await client.query(
           `INSERT INTO payments (hospital_id, paid_on, method, amount, reference, note, recorded_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-          [b.hospitalId, b.paidOn ?? null, b.method ?? null, b.amount, b.reference ?? null, b.note ?? null, req.user.id],
+          [b.hospitalId, b.paidOn, b.method ?? null, b.amount, b.reference ?? null, b.note ?? null, req.user.id],
         );
         const paymentId = ins.rows[0].id;
         for (const a of b.allocations) {
           await client.query(
             `INSERT INTO invoice_payments (payment_id, invoice_id, paid_on, method, amount, reference, note, recorded_by)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-            [paymentId, a.invoiceId, b.paidOn ?? null, b.method ?? null, a.amount, b.reference ?? null, b.note ?? null, req.user.id],
+            [paymentId, a.invoiceId, b.paidOn, b.method ?? null, a.amount, b.reference ?? null, b.note ?? null, req.user.id],
           );
         }
         return { paymentId, details };
@@ -219,10 +197,8 @@ export default function paymentRoutes(db) {
         const payment = rows[0];
         if (!payment) throw ApiError.notFound('ไม่พบรายการรับชำระ');
         if (payment.status === 'CANCELLED') throw ApiError.conflict('รายการรับชำระนี้ยกเลิกไปแล้ว');
-        const inv = await client.query('SELECT invoice_id FROM invoice_payments WHERE payment_id = $1', [payment.id]);
-        await lockInvoices(client, inv.rows.map((r) => r.invoice_id));
         // ใบที่ออกใบเสร็จแล้ว ห้ามยกเลิกรายการรับชำระ ต้องยกเลิกใบเสร็จก่อน
-        await assertNoActiveReceipt(client, {
+        await lockAndAssertNoActiveReceipt(client, {
           table: 'invoice_payments', column: 'payment_id', id: payment.id, message: 'มีใบแจ้งหนี้ที่ออกใบเสร็จแล้ว',
         });
         const allocations = await client.query(

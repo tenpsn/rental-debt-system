@@ -31,6 +31,8 @@ export class DealSplitComponent {
   // ไม่ใส่จำนวน จะแสดงแค่ยอดเงิน
   readonly countKey = input<keyof KpiDeal>();
   readonly unit = input('ใบ');
+  // เลือกหมวดงานจ้างอยู่ งานจ้างไม่มีเช่าหรือขาย แสดงแค่บรรทัดงานจ้าง
+  readonly outsourceOnly = input(false);
   readonly compactBaht = compactBaht;
 
   readonly rows = computed(() => {
@@ -43,6 +45,7 @@ export class DealSplitComponent {
     });
     const rows = [toRow('เช่า', rent), toRow('ขาย', sale)];
     const rest = toRow('งานจ้าง', outsource);
+    if (this.outsourceOnly()) return [rest];
     return rest.count || rest.amount ? [...rows, rest] : rows;
   });
 }

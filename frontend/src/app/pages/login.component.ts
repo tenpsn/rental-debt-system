@@ -243,7 +243,8 @@ export class LoginComponent {
       next: () => {
         this.loading.set(false);
         // กลับไปหน้าที่ค้างไว้ ถ้าเป็นที่อยู่ภายในระบบเท่านั้น
-        const target = this.returnUrl && this.returnUrl.startsWith('/') && !this.returnUrl.startsWith('//') ? this.returnUrl : '/dashboard';
+        const url = this.returnUrl ?? '';
+        const target = url.startsWith('/') && !/^\/[\/\\]/.test(url) && !url.startsWith('/login') ? url : '/dashboard';
         this.router.navigateByUrl(target);
       },
       error: (e) => {

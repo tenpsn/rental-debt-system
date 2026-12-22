@@ -27,6 +27,21 @@ const hospitalSchema = z.object({
   contactPhone: z.string().optional().nullable(),
   contactEmail: z.string().optional().nullable(),
   isActive: z.boolean().optional(),
+  // อยู่ในกลุ่ม NMA โคราช
+  isNma: z.boolean().optional(),
+});
+
+// ชื่อหมวด คำอธิบาย และสินค้าในหมวด ส่งมาทั้งชุดทุกครั้ง
+const categorySchema = z.object({
+  name: z.string().trim().min(1, 'กรุณากรอกชื่อหมวด').max(200),
+  rule: z.string().trim().max(1000).default(''),
+  items: z
+    .array(z.object({
+      name: z.string().trim().min(1, 'กรุณากรอกชื่อสินค้า').max(200),
+      models: z.string().trim().max(500).optional().nullable(),
+    }))
+    .max(500)
+    .default([]),
 });
 
 const userSchema = z.object({
@@ -120,6 +135,7 @@ export default function masterRoutes(db) {
           contactPhone: h.contact_phone,
           contactEmail: h.contact_email,
           isActive: h.is_active,
+          isNma: h.is_nma,
           activeContracts: h.active_contracts,
         })),
       );
@@ -132,9 +148,9 @@ export default function masterRoutes(db) {
     asyncHandler(async (req, res) => {
       const b = parse(hospitalSchema, req.body);
       const { rows } = await db.query(
-        `INSERT INTO hospitals (code, name, hospital_type, province, rep_id, address, contact_name, contact_phone, contact_email, tax_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-        [b.code, b.name, b.hospitalType, b.province, b.repId, b.address, b.contactName, b.contactPhone, b.contactEmail, b.taxId ?? null],
+        `INSERT INTO hospitals (code, name, hospital_type, province, rep_id, address, contact_name, contact_phone, contact_email, tax_id, is_nma)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+        [b.code, b.name, b.hospitalType, b.province, b.repId, b.address, b.contactName, b.contactPhone, b.contactEmail, b.taxId ?? null, b.isNma ?? false],
       );
       await audit(db, req, { action: 'CREATE', entityType: 'HOSPITAL', entityId: rows[0].id, payload: b });
       res.status(201).json({ id: rows[0].id });
@@ -150,6 +166,7 @@ export default function masterRoutes(db) {
         code: 'code', name: 'name', hospitalType: 'hospital_type', province: 'province',
         repId: 'rep_id', address: 'address', contactName: 'contact_name',
         contactPhone: 'contact_phone', contactEmail: 'contact_email', isActive: 'is_active', taxId: 'tax_id',
+        isNma: 'is_nma',
       };
       await updateRow(db, { table: 'hospitals', key: req.params.id, body: b, map, notFound: 'ไม่พบโรงพยาบาล' });
       await audit(db, req, { action: 'UPDATE', entityType: 'HOSPITAL', entityId: req.params.id, payload: b });
@@ -158,30 +175,133 @@ export default function masterRoutes(db) {
   );
 
   // ---------- หมวดหมู่สินค้า ----------
-  // หมวดทั้งหมดมาจากกฎของระบบ เพิ่ม แก้ หรือลบไม่ได้
+  // หมวดของระบบแก้ได้แค่ชื่อ คำอธิบาย และสินค้าในหมวด หมวดที่ผู้ใช้เพิ่มเองลบได้
   router.get(
     '/categories',
     asyncHandler(async (req, res) => {
       // ผู้แทนนับเฉพาะใบแจ้งหนี้ของโรงพยาบาลที่ตัวเองดูแล
       const { params, where } = new Filters(["i.status <> 'CANCELLED'"]).rep(req);
-      const [classes, active] = await Promise.all([
+      const [classes, active, items] = await Promise.all([
         classifyInvoices(db),
         db.query(
           `SELECT i.id FROM invoices i JOIN hospitals h ON h.id = i.hospital_id WHERE ${where.join(' AND ')}`,
           params,
         ),
+        productItems(),
       ]);
-      const counts = new Map(classes.groups.map((g) => [g.code, { rentCount: 0, saleCount: 0, invoiceCount: 0 }]));
+      // ใบที่ไม่ใช่เช่าหรือขายนับเป็นงานจ้าง แบบเดียวกับหน้ารายงาน
+      const dealKey = { RENT: 'rentCount', SALE: 'saleCount', OUTSOURCE: 'outsourceCount' };
+      const emptyCounts = () => new Map(classes.groups.map((g) => [g.code, { rentCount: 0, saleCount: 0, outsourceCount: 0, invoiceCount: 0 }]));
+      const counts = emptyCounts();
+      // ใบของกลุ่มโคราชแยกตามหมวดสินค้า
+      const nmaCounts = emptyCounts();
       for (const { id } of active.rows) {
         const { groupCode, deal, isNma } = groupOf(classes, id);
-        for (const code of isNma ? [groupCode, NMA_GROUP.code] : [groupCode]) {
-          const count = counts.get(code);
+        const targets = [counts.get(groupCode)];
+        if (isNma) targets.push(counts.get(NMA_GROUP.code), nmaCounts.get(groupCode));
+        for (const count of targets) {
           count.invoiceCount += 1;
-          if (deal === 'RENT') count.rentCount += 1;
-          if (deal === 'SALE') count.saleCount += 1;
+          count[dealKey[deal ?? 'OUTSOURCE']] += 1;
         }
       }
-      res.json(classes.groups.map((g) => ({ ...g, ...counts.get(g.code) })));
+      const nmaBreakdown = classes.groups
+        .map((g) => ({ code: g.code, name: g.name, ...nmaCounts.get(g.code) }))
+        .filter((g) => g.invoiceCount);
+      res.json(classes.groups.map((g) => ({
+        ...g,
+        ...counts.get(g.code),
+        ...(g.code === NMA_GROUP.code ? { breakdown: nmaBreakdown } : {}),
+        items: items.filter((i) => i.groupCode === g.code).map(({ name, models }) => ({ name, models })),
+      })));
+    }),
+  );
+
+  // สินค้าทุกหมวด ใช้เป็นตัวเลือกช่องรายการในสัญญา
+  async function productItems() {
+    const { rows } = await db.query(
+      `SELECT pi.group_code, pi.name, pi.models FROM product_items pi
+         JOIN product_groups pg ON pg.code = pi.group_code
+        ORDER BY pg.sort_order, pg.created_at, pi.sort_order, pi.id`,
+    );
+    return rows.map((r) => ({ groupCode: r.group_code, name: r.name, models: r.models ?? '' }));
+  }
+
+  router.get(
+    '/product-items',
+    asyncHandler(async (req, res) => {
+      res.json(await productItems());
+    }),
+  );
+
+  // บันทึกสินค้าในหมวดใหม่ทั้งชุด ตามลำดับที่ส่งมา
+  async function saveItems(client, code, items) {
+    await client.query('DELETE FROM product_items WHERE group_code = $1', [code]);
+    for (const [index, item] of items.entries()) {
+      await client.query(
+        'INSERT INTO product_items (group_code, name, models, sort_order) VALUES ($1,$2,$3,$4)',
+        [code, item.name, item.models || null, index + 1],
+      );
+    }
+  }
+
+  router.post(
+    '/categories',
+    authorize('ADMIN', 'MANAGER'),
+    asyncHandler(async (req, res) => {
+      const b = parse(categorySchema.extend({ code: z.string().trim().min(1, 'กรุณากรอกรหัสหมวด').max(30) }), req.body);
+      await db.tx(async (client) => {
+        // หมวดใหม่อยู่ก่อนโคราช งานจ้าง และอื่นๆ
+        await client.query(
+          `INSERT INTO product_groups (code, name, rule, sort_order)
+           VALUES ($1,$2,$3,(SELECT COALESCE(MAX(sort_order), 0) + 1 FROM product_groups WHERE sort_order < 90))`,
+          [b.code, b.name, b.rule],
+        );
+        await saveItems(client, b.code, b.items);
+      });
+      await audit(db, req, { action: 'CREATE', entityType: 'CATEGORY', entityId: b.code, payload: b });
+      res.status(201).json({ code: b.code });
+    }),
+  );
+
+  router.put(
+    '/categories/:code',
+    authorize('ADMIN', 'MANAGER'),
+    asyncHandler(async (req, res) => {
+      const b = parse(categorySchema, req.body);
+      await db.tx(async (client) => {
+        const { rowCount } = await client.query(
+          'UPDATE product_groups SET name = $2, rule = $3 WHERE code = $1',
+          [req.params.code, b.name, b.rule],
+        );
+        if (!rowCount) throw ApiError.notFound('ไม่พบหมวดหมู่');
+        await saveItems(client, req.params.code, b.items);
+      });
+      await audit(db, req, { action: 'UPDATE', entityType: 'CATEGORY', entityId: req.params.code, payload: b });
+      res.json({ ok: true });
+    }),
+  );
+
+  router.delete(
+    '/categories/:code',
+    authorize('ADMIN', 'MANAGER'),
+    asyncHandler(async (req, res) => {
+      const { rows } = await db.query('SELECT is_system FROM product_groups WHERE code = $1', [req.params.code]);
+      if (!rows.length) throw ApiError.notFound('ไม่พบหมวดหมู่');
+      if (rows[0].is_system) throw ApiError.badRequest('หมวดของระบบลบไม่ได้');
+      // หมวดที่ยังมีสัญญาหรือใบแจ้งหนี้ใช้อยู่ ลบแล้วสัญญาและใบนั้นจะไม่มีหมวด จึงไม่ให้ลบ
+      const { rows: used } = await db.query(
+        `SELECT (SELECT count(*) FROM contracts WHERE group_code = $1)::int AS contracts,
+                (SELECT count(*) FROM invoices WHERE group_code = $1)::int AS invoices`,
+        [req.params.code],
+      );
+      const { contracts, invoices } = used[0];
+      if (contracts || invoices) {
+        const parts = [contracts && `สัญญา ${contracts} ฉบับ`, invoices && `ใบแจ้งหนี้ ${invoices} ใบ`].filter(Boolean);
+        throw ApiError.conflict(`หมวดนี้ยังใช้อยู่ใน${parts.join(' และ ')} เปลี่ยนหมวดของรายการเหล่านั้นก่อนจึงจะลบได้`);
+      }
+      await db.query('DELETE FROM product_groups WHERE code = $1', [req.params.code]);
+      await audit(db, req, { action: 'DELETE', entityType: 'CATEGORY', entityId: req.params.code });
+      res.json({ ok: true });
     }),
   );
 
@@ -244,13 +364,30 @@ export default function masterRoutes(db) {
     authorize('ADMIN'),
     asyncHandler(async (req, res) => {
       const b = parse(userSchema.partial(), req.body);
-      const { rows: current } = await db.query('SELECT role, region_id FROM users WHERE id = $1', [req.params.id]);
+      const { rows: current } = await db.query('SELECT role, region_id, is_active FROM users WHERE id = $1', [req.params.id]);
       if (!current.length) throw ApiError.notFound('ไม่พบผู้ใช้');
       assertRepRegion(b.role ?? current[0].role, b.regionId !== undefined ? b.regionId : current[0].region_id);
+      const roleChanged = b.role !== undefined && b.role !== current[0].role;
+      const activeChanged = b.isActive !== undefined && b.isActive !== current[0].is_active;
+      // ห้ามเปลี่ยนบทบาทหรือปิดบัญชีของตัวเอง กันผู้ดูแลล็อกตัวเองออกจากระบบ
+      if (req.params.id.toLowerCase() === req.user.id && (roleChanged || activeChanged)) {
+        throw ApiError.badRequest('ไม่สามารถเปลี่ยนบทบาทหรือปิดบัญชีของตัวเองได้');
+      }
+      // ต้องเหลือผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคนเสมอ
+      const wasActiveAdmin = current[0].role === 'ADMIN' && current[0].is_active;
+      const staysActiveAdmin = (b.role ?? current[0].role) === 'ADMIN' && (b.isActive ?? current[0].is_active);
+      if (wasActiveAdmin && !staysActiveAdmin) {
+        const { rows: admins } = await db.query(
+          `SELECT count(*)::int AS n FROM users WHERE role = 'ADMIN' AND is_active AND id <> $1`,
+          [req.params.id],
+        );
+        if (!admins[0].n) throw ApiError.badRequest('ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน');
+      }
       const map = { email: 'email', fullName: 'full_name', role: 'role', regionId: 'region_id', phone: 'phone', isActive: 'is_active' };
       const { sets, params } = buildSet(b, map);
-      // เปลี่ยนบทบาทแล้วให้ทุกเครื่องที่เข้าระบบอยู่ต้องเข้าใหม่ เมนูและสิทธิ์จะได้ตรงกับบทบาทใหม่
-      if (b.role !== undefined && b.role !== current[0].role) {
+      // เปลี่ยนบทบาทหรือเปิดปิดบัญชีแล้วให้ทุกเครื่องที่เข้าระบบอยู่ต้องเข้าใหม่
+      // token เก่าที่ออกก่อนปิดบัญชีจะไม่กลับมาใช้ได้เมื่อเปิดบัญชีอีกครั้ง
+      if (roleChanged || activeChanged) {
         sets.push(`sessions_revoked_at = date_trunc('second', now())`);
       }
       if (b.password) {

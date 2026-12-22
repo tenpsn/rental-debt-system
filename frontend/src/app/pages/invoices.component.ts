@@ -13,13 +13,14 @@ import { Category, DealKey, Invoice } from '../core/models';
 import { PAYMENT_STATE_LABEL, invoiceStateLabel, baht, thaiDate, thaiDateShort } from '../core/format';
 import { debounce } from '../core/page-helpers';
 import { DealTabsComponent } from '../core/deal-tabs.component';
+import { CategoryPickerComponent } from '../core/category-picker.component';
 
 type InvoiceSortKey = 'issueDate' | 'dueDate' | 'totalAmount' | 'outstandingAmount' | 'daysOverdue';
 
 @Component({
   selector: 'app-invoices',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, AreaFilterComponent, TableStateComponent, SortHeaderComponent, DealTabsComponent],
+  imports: [CommonModule, FormsModule, RouterLink, PagerComponent, AreaFilterComponent, TableStateComponent, SortHeaderComponent, DealTabsComponent, CategoryPickerComponent],
   template: `
     <div class="page-head">
       <div>
@@ -46,10 +47,7 @@ type InvoiceSortKey = 'issueDate' | 'dueDate' | 'totalAmount' | 'outstandingAmou
           <app-area-filter [area]="area" (changed)="load()" />
           <div class="field">
             <label>หมวดหมู่</label>
-            <select [(ngModel)]="category" (ngModelChange)="load()">
-              <option value="">ทั้งหมด</option>
-              @for (c of categories(); track c.code) { <option [value]="c.code">{{ c.code }} · {{ c.name }}</option> }
-            </select>
+            <app-category-picker [categories]="categories()" (changed)="category = $event; load()" />
           </div>
           <div class="field">
             <label>สถานะการชำระ</label>

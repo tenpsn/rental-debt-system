@@ -4,7 +4,6 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
-import { AuthService } from '../core/auth.service';
 import {
   AgingRow, DealKey, DeliveryCoverageRow, GroupRow, UninvoicedPeriod, UnpaidInvoice, User,
 } from '../core/models';
@@ -225,7 +224,7 @@ type UnpaidSortKey = 'issueDay' | 'dueDay' | 'totalAmount' | 'outstandingAmount'
                   <td class="small">{{ p.hospitalName }}</td>
                   <td class="num">{{ p.periodNo }}</td>
                   <td class="small">{{ thaiDate(p.periodStart) }} – {{ thaiDate(p.periodEnd) }}</td>
-                  <td class="num">{{ baht(p.estimatedAmount) }}</td>
+                  <td class="num">@if (p.contractType === 'HIRE') { <span class="muted small">กรอกตอนออกใบ</span> } @else { {{ baht(p.estimatedAmount) }} }</td>
                   <td class="num" [style.color]="p.daysOverdue > 0 ? 'var(--red)' : ''">{{ p.daysOverdue > 0 ? p.daysOverdue : '—' }}</td>
                   <td class="small">{{ p.repName }}</td>
                   <td><a class="btn sm" [routerLink]="['/contracts', p.contractId]">เปิดสัญญา</a></td>
@@ -304,7 +303,6 @@ type UnpaidSortKey = 'issueDay' | 'dueDay' | 'totalAmount' | 'outstandingAmount'
 })
 export class ReportsComponent {
   private api = inject(ApiService);
-  readonly auth = inject(AuthService);
 
   readonly tab = signal<Tab>('rep');
   // ปุ่มเช่า ขาย งานจ้าง รวม เลือกครั้งเดียวใช้กับทุกแท็บที่มีปุ่มนี้
@@ -578,7 +576,8 @@ export class ReportsComponent {
       { label: 'งวด', format: EXCEL_COUNT, value: (p) => p.periodNo },
       { label: 'เริ่มงวด', format: EXCEL_DATE, value: (p) => excelDate(p.periodStart) },
       { label: 'สิ้นงวด', format: EXCEL_DATE, value: (p) => excelDate(p.periodEnd) },
-      { label: 'มูลค่าโดยประมาณ', format: EXCEL_MONEY, sum: true, value: (p) => p.estimatedAmount },
+      // สัญญาจ้างยังไม่รู้ยอดจนกว่าจะออกใบ ปล่อยช่องว่างไว้ ไม่นับในยอดรวม
+      { label: 'มูลค่าโดยประมาณ', format: EXCEL_MONEY, sum: true, value: (p) => (p.contractType === 'HIRE' ? null : p.estimatedAmount) },
       { label: 'เลยกำหนดวางบิล (วัน)', format: EXCEL_COUNT, value: (p) => (p.daysOverdue > 0 ? p.daysOverdue : null) },
       { label: 'ผู้แทน', value: (p) => p.repName },
     ], this.uninvoicedList());

@@ -356,7 +356,7 @@ export class ReceiptPrintComponent {
   }
   readonly docTitleEn = computed(() => this.doc()?.titleEn ?? '');
 
-  // อัตรา VAT คิดจากยอด VAT เทียบยอดก่อน VAT
+  // ใช้อัตรา VAT ที่เก็บไว้ในเอกสาร ถ้าไม่มีจึงคิดจากยอด VAT เทียบยอดก่อน VAT
   readonly vatRate = computed(() => {
     const d = this.doc();
     if (d?.vatRate != null) return Number(d.vatRate);
@@ -489,6 +489,7 @@ function fromInvoice(inv: InvoiceDetail): PrintDoc {
     amount: inv.amount,
     vatAmount: inv.vatAmount,
     totalAmount: inv.totalAmount,
+    vatRate: inv.vatRate ?? undefined,
     lines: [
       toLine({
         key: inv.id,
@@ -576,6 +577,9 @@ function fromReceipt(rc: ReceiptDetail): PrintDoc {
   const days = new Set(rc.items.map((it) => it.paymentTermDays ?? null));
   const [onlyDays] = [...days];
   const isTax = rc.receiptType === 'TAX_INVOICE';
+  // ใบเสร็จหนึ่งใบมีอัตรา VAT เดียว ถ้าใบเก่ามีหลายอัตราจะคิดจากยอดเงินแทน
+  const rates = new Set(rc.items.map((it) => it.vatRate ?? null));
+  const [onlyRate] = [...rates];
   return {
     titleTh: isTax ? 'ใบกำกับภาษี / ใบเสร็จรับเงิน' : 'ใบเสร็จรับเงิน',
     titleEn: isTax ? 'TAX INVOICE / RECEIPT' : 'RECEIPT',
@@ -593,6 +597,7 @@ function fromReceipt(rc: ReceiptDetail): PrintDoc {
     vatAmount: rc.vatAmount,
     totalAmount: rc.totalAmount,
     lines: rc.items.map((it) => toLine({ ...it, key: it.invoiceId })),
+    vatRate: rates.size === 1 && onlyRate != null ? Number(onlyRate) : undefined,
   };
 }
 

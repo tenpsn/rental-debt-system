@@ -9,6 +9,7 @@ import { AuthService } from '../core/auth.service';
 import { Category, DealKey, Overview, UninvoicedPeriod } from '../core/models';
 import { baht, bucketColor, compactBaht, monthRangeParams, percent, thaiDate } from '../core/format';
 import { ListLoader } from '../core/page-helpers';
+import { CategoryPickerComponent, isOnlyCategory } from '../core/category-picker.component';
 import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 import { AreaFilterComponent, RepProvinceFilter } from '../core/rep-province-filter';
 import { TableSort } from '../core/table-sort';
@@ -24,7 +25,7 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, KpiComponent, LoadStateComponent, AreaFilterComponent, SortHeaderComponent, DealSplitComponent, DealTabsComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MonthRangeComponent, KpiComponent, LoadStateComponent, AreaFilterComponent, SortHeaderComponent, DealSplitComponent, DealTabsComponent, CategoryPickerComponent],
   template: `
     <div class="page-head">
       <div>
@@ -38,21 +39,21 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
       <div class="grid grid-kpi kpi-5" [class.is-loading]="list.loading()" style="margin-bottom:14px">
         <div class="kpi violet" app-kpi label="ถึงรอบแล้วยังไม่แจ้งหนี้" [value]="ov.kpi.dueNotInvoicedPeriods | number" unit="งวด"
              [meta]="baht(ov.kpi.dueNotInvoicedAmount) + ' · ยังไม่แจ้งทั้งหมด ' + (ov.kpi.notInvoicedPeriods | number) + ' จาก ' + (ov.kpi.totalPeriods | number) + ' งวด'">
-          <app-deal-split [deals]="ov.kpiByDeal" countKey="dueNotInvoicedPeriods" amountKey="dueNotInvoicedAmount" unit="งวด" />
+          <app-deal-split [deals]="ov.kpiByDeal" [outsourceOnly]="outsourceOnly" countKey="dueNotInvoicedPeriods" amountKey="dueNotInvoicedAmount" unit="งวด" />
         </div>
         <div class="kpi" app-kpi label="ใบแจ้งหนี้ที่ออกแล้ว" [value]="ov.kpi.invoiceCount | number" unit="ใบ" [meta]="baht(ov.kpi.invoiceAmount)">
-          <app-deal-split [deals]="ov.kpiByDeal" countKey="invoiceCount" amountKey="invoiceAmount" />
+          <app-deal-split [deals]="ov.kpiByDeal" [outsourceOnly]="outsourceOnly" countKey="invoiceCount" amountKey="invoiceAmount" />
         </div>
         <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="compactBaht(ov.kpi.chequeAmount)"
              [meta]="'คิดเป็น ' + percent(ov.kpi.collectionRate) + ' ของเงินที่ต้องได้รับ' + (ov.kpi.whtAmount ? ' · หัก ณ ที่จ่าย ' + baht(ov.kpi.whtAmount) : '')">
-          <app-deal-split [deals]="ov.kpiByDeal" amountKey="receivedAmount" />
+          <app-deal-split [deals]="ov.kpiByDeal" [outsourceOnly]="outsourceOnly" amountKey="receivedAmount" />
         </div>
         <div class="kpi amber" app-kpi label="ค้างรับเงิน" [value]="ov.kpi.awaitingCount | number" unit="ใบ" [meta]="baht(ov.kpi.awaitingAmount)">
-          <app-deal-split [deals]="ov.kpiByDeal" countKey="awaitingCount" amountKey="awaitingAmount" />
+          <app-deal-split [deals]="ov.kpiByDeal" [outsourceOnly]="outsourceOnly" countKey="awaitingCount" amountKey="awaitingAmount" />
         </div>
         <a class="kpi pink kpi-link" routerLink="/cheques" title="ดูเช็คที่รอเงินเข้า" app-kpi label="เช็ครอเงินเข้า"
            [value]="ov.kpi.pendingChequeCount | number" unit="ใบ" [meta]="baht(ov.kpi.pendingChequeAmount) + ' · ยังไม่นับเป็นรับชำระ'">
-          <app-deal-split [deals]="ov.kpiByDeal" countKey="pendingChequeCount" amountKey="pendingChequeAmount" />
+          <app-deal-split [deals]="ov.kpiByDeal" [outsourceOnly]="outsourceOnly" countKey="pendingChequeCount" amountKey="pendingChequeAmount" />
         </a>
       </div>
     }
@@ -62,12 +63,7 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
       <app-area-filter [area]="area" (changed)="load()" />
       <div class="field">
         <label>หมวดหมู่</label>
-        <select [(ngModel)]="category" (ngModelChange)="load()">
-          <option value="">ทุกหมวด</option>
-          @for (c of categories(); track c.code) {
-            <option [value]="c.code">{{ c.code }} · {{ c.name }}</option>
-          }
-        </select>
+        <app-category-picker [categories]="categories()" (changed)="onCategoryChange($event)" />
       </div>
       <button class="btn" (click)="load()">↻ รีเฟรช</button>
     </div>
@@ -116,6 +112,8 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
                       </div>
                     </td>
                   </tr>
+                } @empty {
+                  <tr><td colspan="6" class="empty">ไม่มีข้อมูลตามเงื่อนไข</td></tr>
                 }
               </tbody>
             </table>
@@ -226,7 +224,7 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
                 <tr class="clickable" [routerLink]="['/contracts', p.contractId]">
                   <td><b>{{ p.hospitalName }}</b><div class="small muted">{{ p.contractNo }} · {{ p.repName }}</div></td>
                   <td>{{ thaiDate(p.periodStart) }}</td>
-                  <td class="num">{{ baht(p.estimatedAmount) }}</td>
+                  <td class="num">@if (p.contractType === 'HIRE') { <span class="muted small">กรอกตอนออกใบ</span> } @else { {{ baht(p.estimatedAmount) }} }</td>
                   <td>
                     @if (p.daysOverdue > 0) {
                       <span class="chip red">{{ p.daysOverdue }} วัน</span>
@@ -278,6 +276,14 @@ export class DashboardComponent {
   readonly list = new ListLoader();
 
   category = '';
+  // เลือกแค่หมวดงานจ้าง กล่องสรุปแสดงแค่บรรทัดงานจ้าง
+  outsourceOnly = false;
+
+  onCategoryChange(value: string) {
+    this.category = value;
+    this.outsourceOnly = isOnlyCategory(value, 'OUTSOURCE');
+    this.load();
+  }
   // เริ่มต้นเว้นว่างไว้ ดึงข้อมูลทั้งหมด ผู้ใช้เลือกช่วงเดือนเอง
   monthFrom = '';
   monthTo = '';

@@ -1,12 +1,12 @@
 import { Component, computed, inject, input, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
-import { Period } from '../core/models';
+import { Category, Period } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
 import { collectedPercent, invoiceStateLabel, BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, PAYMENT_STATE_LABEL, baht, compactBaht, percent, thaiDate, thaiDateShort, todayIso, round2, withVat, withoutVat } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
@@ -33,7 +33,6 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
         <div class="row wrap">
           @if (auth.canEdit() && !isCancelled()) {
             <a class="btn" [routerLink]="['/contracts', c.id, 'edit']">แก้ไขสัญญา</a>
-            <button class="btn" (click)="openRenew()">ต่อสัญญาใหม่</button>
           }
           @if (c.status !== 'CANCELLED') {
             <a class="btn" target="_blank" rel="noopener" [routerLink]="['/print/contract', c.id]">พิมพ์ใบสั่งซื้อ</a>
@@ -46,9 +45,14 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 
       <div class="grid grid-4" style="margin-bottom:14px">
         <div class="kpi violet" app-kpi label="งวดที่ยังไม่แจ้งหนี้" [value]="c.totalPeriods - c.invoicedPeriods"
-             [unit]="'/ ' + (c.totalPeriods | number) + ' งวด'" [meta]="c.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้ (ประมาณการจากค่าเฉลี่ย)'"></div>
-        <div class="kpi" app-kpi label="มูลค่าคงเหลือในสัญญา" [value]="compactBaht(c.remainingValue)"
-             [meta]="'VAT ' + baht(withVat(c.remainingValue, c.vatRate) - (c.remainingValue || 0)) + ' · รวม ' + baht(withVat(c.remainingValue, c.vatRate))"></div>
+             [unit]="'/ ' + (c.totalPeriods | number) + ' งวด'" [meta]="isHire() ? '' : c.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้ (ประมาณการจากค่าเฉลี่ย)'"></div>
+        @if (isHire()) {
+          <div class="kpi" app-kpi label="ออกใบแจ้งหนี้แล้ว" [value]="compactBaht(c.invoicedNetAmount)"
+               [meta]="'VAT ' + baht((c.invoicedAmount || 0) - (c.invoicedNetAmount || 0)) + ' · รวม ' + baht(c.invoicedAmount)"></div>
+        } @else {
+          <div class="kpi" app-kpi label="มูลค่าคงเหลือในสัญญา" [value]="compactBaht(c.remainingValue)"
+               [meta]="'VAT ' + baht(withVat(c.remainingValue, c.vatRate) - (c.remainingValue || 0)) + ' · รวม ' + baht(withVat(c.remainingValue, c.vatRate))"></div>
+        }
         <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="compactBaht(c.collectedAmount)" [meta]="'จากใบแจ้งหนี้ ' + baht(c.invoicedAmount) + (c.whtAmount ? ' · หัก ณ ที่จ่าย ' + baht(c.whtAmount) : '')"></div>
         <div class="kpi amber" app-kpi label="ค้างรับชำระ" [value]="compactBaht(c.outstandingAmount)" [meta]="'งวดถัดไปควรวางบิล ' + thaiDate(c.nextDueDate)"></div>
       </div>
@@ -61,12 +65,16 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
               <dt>ประเภท</dt><dd>{{ typeLabel(c.contractType) }}</dd>
               <dt>ช่วงสัญญา</dt><dd>{{ thaiDate(c.startDate) }} – {{ c.startDate && !c.endDate ? 'ไม่มีกำหนดสิ้นสุด' : thaiDate(c.endDate) }}</dd>
               <dt>รอบการจ่าย</dt><dd>{{ cycleLabel(c.billingCycle) }}</dd>
+              @if (c.contractType === 'HIRE') {
+                <dt>ค่าจ้าง/งวด</dt><dd>กรอกตอนออกใบแจ้งหนี้</dd>
+              } @else {
               <dt>{{ c.pricingMode === 'FIXED' ? 'ค่าเช่า/งวด' : 'ราคาต่อหน่วย' }} (ก่อน VAT)</dt>
               <dd>
                 @if (c.pricingMode === 'FIXED') { {{ baht(c.periodAmount, 2) }} }
                 @else { {{ baht(c.unitPrice, 2) }} / {{ c.unitName || 'หน่วย' }} }
                 <div class="small muted">รวม VAT {{ baht(withVat(c.pricingMode === 'FIXED' ? c.periodAmount : c.unitPrice, c.vatRate)) }}</div>
               </dd>
+              }
               <dt>เครดิตเทอม</dt><dd>{{ c.paymentTermDays }} วัน</dd>
               <dt>VAT</dt><dd>{{ c.vatRate }}%</dd>
               <dt>หัก ณ ที่จ่าย</dt><dd>{{ c.whtRate > 0 ? c.whtRate + '%' : 'ไม่หัก' }}</dd>
@@ -76,7 +84,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
         </div>
 
         <div class="card">
-          <div class="card-head"><h2>เครื่อง</h2></div>
+          <div class="card-head"><h2>รายการ</h2></div>
           <div class="card-body" style="padding:0">
             <table>
               <thead><tr><th>รายการ</th><th>รุ่น / Serial</th><th class="num">จำนวน</th></tr></thead>
@@ -88,7 +96,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                     <td class="num">{{ e.qty }}</td>
                   </tr>
                 } @empty {
-                  <tr><td colspan="3" class="empty">ยังไม่บันทึกเครื่อง</td></tr>
+                  <tr><td colspan="3" class="empty">ยังไม่บันทึกรายการ</td></tr>
                 }
               </tbody>
             </table>
@@ -109,8 +117,11 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
             <div class="progress green"><span [style.width.%]="collectedPercent(c.collectedAmount, c.invoicedAmount, c.whtAmount)"></span></div>
             <div class="divider"></div>
             <div class="small muted">
-              งวดที่เริ่มแล้วแต่ยังไม่แจ้งหนี้ {{ dueUninvoiced().length | number }} งวด ·
-              มูลค่ารวม {{ baht(dueUninvoicedValue()) }} ก่อน VAT · รวม VAT {{ baht(withVat(dueUninvoicedValue(), c.vatRate)) }}
+              งวดที่เริ่มแล้วแต่ยังไม่แจ้งหนี้ {{ dueUninvoiced().length | number }} งวด
+              <!-- สัญญาจ้างไม่มียอดต่องวด จึงไม่แสดงมูลค่า -->
+              @if (!isHire()) {
+                · มูลค่ารวม {{ baht(dueUninvoicedValue()) }} ก่อน VAT · รวม VAT {{ baht(withVat(dueUninvoicedValue(), c.vatRate)) }}
+              }
             </div>
           </div>
         </div>
@@ -152,7 +163,11 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                       {{ baht(p.expectedAmount) }}
                       <div class="small muted">รวม VAT {{ baht(withVat(p.expectedAmount, c.vatRate)) }}</div>
                     }
-                    @else { <span class="muted small">ตามการใช้จริง</span> }
+                    @else if (p.invoiceId && p.invoiceAmount != null) {
+                      {{ baht(p.invoiceAmount) }}
+                      <div class="small muted">รวม VAT {{ baht(p.totalAmount) }}</div>
+                    }
+                    @else { <span class="muted small">{{ isHire() ? 'กรอกตอนออกใบ' : 'ตามการใช้จริง' }}</span> }
                   </td>
                   <td>
                     @if (p.invoiceNo) {
@@ -204,7 +219,9 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
           <div class="modal-body">
             <div class="alert info" style="margin-bottom:14px">
               ช่วงงวด {{ thaiDate(p.periodStart) }} – {{ thaiDate(p.periodEnd) }}
-              @if (contract()?.pricingMode === 'FIXED') {
+              @if (isHire()) {
+                · ยอดแต่ละงวดกรอกเอง + VAT {{ contract()?.vatRate }}%
+              } @else if (contract()?.pricingMode === 'FIXED') {
                 · ค่าเช่า {{ baht(contract()?.periodAmount) }} + VAT {{ contract()?.vatRate }}%
               } @else {
                 · ราคาต่อหน่วย {{ baht(contract()?.unitPrice, 2) }} / {{ contract()?.unitName }}
@@ -219,7 +236,13 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                 <label>วันที่ออกใบแจ้งหนี้</label>
                 <app-date-input [(ngModel)]="issueForm.issueDate" />
               </div>
-              @if (contract()?.pricingMode === 'PAY_PER_USE') {
+              @if (isHire()) {
+                <div class="field">
+                  <label>ยอดเงิน ({{ contract()?.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }}) *</label>
+                  <input type="number" min="0" step="0.01" [ngModel]="hireAmount()" (ngModelChange)="hireAmount.set($event === null || $event === '' ? null : Math.max(0, +$event))" />
+                </div>
+              }
+              @if (!isHire() && contract()?.pricingMode === 'PAY_PER_USE') {
                 <div class="field">
                   <label>จำนวน {{ contract()?.unitName || 'หน่วย' }}</label>
                   <input type="number" min="0" [ngModel]="usageQty()" (ngModelChange)="usageQty.set(Math.max(0, +$event || 0))" />
@@ -229,6 +252,16 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                 <label>หัก ณ ที่จ่าย (%)</label>
                 <input type="number" min="0" max="100" step="0.5" [(ngModel)]="issueForm.whtRate" placeholder="0 = ไม่หัก" />
               </div>
+              @if (!contract()?.pickedGroup) {
+                <div class="field">
+                  <label>หมวดหมู่สินค้า *</label>
+                  <select [(ngModel)]="issueForm.pickedGroup">
+                    <option value="" disabled hidden>— เลือกหมวดหมู่ —</option>
+                    @for (g of pickableGroups(); track g.code) { <option [value]="g.code">{{ g.code }} · {{ g.name }}</option> }
+                  </select>
+                  <small class="muted">สัญญานี้ยังไม่มีหมวด ใส่หมวดในหน้าแก้ไขสัญญาได้ จะได้ไม่ต้องเลือกทุกใบ</small>
+                </div>
+              }
             </div>
             <div class="divider"></div>
             <div class="row between"><span class="muted">ยอดก่อน VAT</span><b>{{ baht(issueAmount()) }}</b></div>
@@ -277,26 +310,6 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
       </div>
     }
 
-    <!-- renew dialog -->
-    @if (renewOpen()) {
-      <div class="modal-backdrop" appModal (dismiss)="renewOpen.set(false)">
-        <div class="modal" (click)="$event.stopPropagation()">
-          <div class="modal-head"><h2>ต่อสัญญาใหม่</h2></div>
-          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
-            <div class="field"><label>เลขที่สัญญาใหม่ *</label><input [(ngModel)]="renewForm.contractNo" maxlength="100" placeholder="พิมพ์เลขที่สัญญาใหม่" /></div>
-            <div class="grid grid-2">
-              <div class="field"><label>วันเริ่ม</label><app-date-input [(ngModel)]="renewForm.startDate" /></div>
-              <div class="field"><label>วันสิ้นสุด</label><app-date-input [(ngModel)]="renewForm.endDate" /></div>
-            </div>
-            <div class="small muted">ระบบจะคัดลอกเงื่อนไข ราคา และรายการเครื่องจากสัญญาเดิม</div>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" (click)="renewOpen.set(false)">ยกเลิก</button>
-            <button class="btn primary" (click)="renew()" [disabled]="saving()">สร้างสัญญาต่อเนื่อง</button>
-          </div>
-        </div>
-      </div>
-    }
   `,
 
 })
@@ -307,34 +320,34 @@ export class ContractDetailComponent {
   readonly auth = inject(AuthService);
   private toast = inject(ToastService);
   private request = inject(RequestService);
-  private router = inject(Router);
 
   // โหลดใหม่ทุกครั้งที่รหัสในลิงก์เปลี่ยน ปิดหน้าต่างที่เปิดค้างของสัญญาเดิมด้วย
   readonly detail = detailLoader(this.id, (id) => this.api.contract(id), {
     reset: () => {
       this.issuePeriod.set(null);
-      this.renewOpen.set(false);
+      this.dueEditPeriod.set(null);
       this.periodPager.reset();
     },
-    loaded: (c) => (this.renewForm = { contractNo: '', ...renewalRange(c.endDate) }),
   });
   readonly contract = this.detail.data;
   readonly issuePeriod = signal<Period | null>(null);
   // งวดที่กำลังแก้วันควรวางบิล และวันที่ที่เลือกในหน้าต่างแก้
   readonly dueEditPeriod = signal<Period | null>(null);
   dueEditDate = '';
-  readonly renewOpen = signal(false);
   readonly saving = signal(false);
 
   readonly today = todayIso();
   readonly collectedPercent = collectedPercent;
-  issueForm = { invoiceNo: '', issueDate: todayIso(), whtRate: 0 };
+  issueForm = { invoiceNo: '', issueDate: todayIso(), whtRate: 0, pickedGroup: '' };
+  // หมวดให้เลือกตอนออกใบ ใช้เมื่อสัญญายังไม่มีหมวด
+  readonly pickableGroups = signal<Category[]>([]);
   // จำนวนที่ใช้ของสัญญาแบบจ่ายตามใช้ เป็น signal ยอดเงินถึงจะคำนวณใหม่ทุกครั้งที่พิมพ์
   readonly usageQty = signal(0);
+  // ยอดที่กรอกเองของสัญญาจ้าง ยอดแต่ละงวดไม่เท่ากัน
+  readonly hireAmount = signal<number | null>(null);
+  readonly isHire = computed(() => this.contract()?.contractType === 'HIRE');
   readonly Math = Math;
   readonly withVat = withVat;
-
-  renewForm = { contractNo: '', startDate: '', endDate: '' };
 
   readonly baht = baht;
   readonly compactBaht = compactBaht;
@@ -347,7 +360,7 @@ export class ContractDetailComponent {
   readonly stateLabel = invoiceStateLabel;
   readonly stateTone = (s: string) => PAYMENT_STATE_LABEL[s]?.tone ?? '';
 
-  // สัญญาที่ยกเลิกแล้ว ไม่ให้ต่อสัญญาหรือออกใบแจ้งหนี้เพิ่ม
+  // สัญญาที่ยกเลิกแล้ว ไม่ให้ออกใบแจ้งหนี้เพิ่ม
   readonly isCancelled = computed(() => this.contract()?.status === 'CANCELLED');
 
   readonly dueUninvoiced = computed(() =>
@@ -365,6 +378,10 @@ export class ContractDetailComponent {
     const c = this.contract();
     const p = this.issuePeriod();
     if (!c || !p) return 0;
+    if (this.isHire()) {
+      const typed = this.hireAmount() ?? 0;
+      return c.priceIncludesVat ? withoutVat(typed, c.vatRate) : typed;
+    }
     // ราคารวม VAT ให้ถอดยอดก่อน VAT จากยอดรวม แบบเดียวกับตอนบันทึก
     if (c.pricingMode === 'PAY_PER_USE' && c.priceIncludesVat) return withoutVat(this.usageTotal(), c.vatRate);
     if (c.pricingMode === 'PAY_PER_USE') return round2((c.unitPrice ?? 0) * (this.usageQty() || 0));
@@ -388,8 +405,13 @@ export class ContractDetailComponent {
       invoiceNo: '',
       issueDate: todayIso(),
       whtRate: Number(this.contract()?.whtRate ?? 0),
+      pickedGroup: '',
     };
+    if (!this.contract()?.pickedGroup && !this.pickableGroups().length) {
+      this.api.pickableCategories().subscribe((list) => this.pickableGroups.set(list));
+    }
     this.usageQty.set(0);
+    this.hireAmount.set(null);
     this.issuePeriod.set(p);
   }
 
@@ -401,14 +423,26 @@ export class ContractDetailComponent {
       this.toast.error('กรุณากรอกเลขที่ IV');
       return;
     }
+    if (!c.pickedGroup && !this.issueForm.pickedGroup) {
+      this.toast.error('กรุณาเลือกหมวดหมู่สินค้า');
+      return;
+    }
     const body: Record<string, unknown> = {
       invoiceNo: this.issueForm.invoiceNo.trim(),
       contractId: c.id,
       periodId: p.id,
       issueDate: this.issueForm.issueDate,
       whtRate: Number(this.issueForm.whtRate) || 0,
+      pickedGroup: c.pickedGroup ? null : this.issueForm.pickedGroup,
     };
-    if (c.pricingMode === 'PAY_PER_USE') {
+    if (this.isHire()) {
+      const typed = this.hireAmount();
+      if (!(typed !== null && typed > 0)) {
+        this.toast.error('กรุณากรอกยอดเงิน');
+        return;
+      }
+      body[c.priceIncludesVat ? 'totalAmount' : 'amount'] = typed;
+    } else if (c.pricingMode === 'PAY_PER_USE') {
       if (!(this.usageQty() > 0)) {
         this.toast.error('กรอกจำนวนที่ใช้ให้มากกว่า 0');
         return;
@@ -455,50 +489,5 @@ export class ContractDetailComponent {
       done: () => this.detail.reload(),
     });
   }
-
-  openRenew() {
-    const c = this.contract();
-    if (!c) return;
-    this.renewForm = {
-      contractNo: '',
-      ...renewalRange(c.endDate),
-    };
-    this.renewOpen.set(true);
-  }
-
-  renew() {
-    if (!this.renewForm.contractNo.trim()) {
-      this.toast.error('กรุณากรอกเลขที่สัญญาใหม่');
-      return;
-    }
-    if (!this.renewForm.startDate || !this.renewForm.endDate || this.renewForm.endDate < this.renewForm.startDate) {
-      this.toast.error('วันสิ้นสุดสัญญาต้องไม่อยู่ก่อนวันเริ่มสัญญา');
-      return;
-    }
-    if (this.saving()) return;
-    this.request.run(this.api.renewContract(this.id(), this.renewForm), {
-      busy: this.saving,
-      success: (res) => `สร้างสัญญาต่อเนื่อง ${res.contractNo} แล้ว`,
-      done: (res) => {
-        this.renewOpen.set(false);
-        this.router.navigate(['/contracts', res.id]);
-      },
-    });
-  }
 }
 
-// คำนวณวันที่แบบ UTC ทั้งหมด ไม่ให้เขตเวลาของเครื่องทำวันเพี้ยน
-function shiftDate(iso: string, years: number, days: number): string {
-  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
-  const date = new Date(Date.UTC(y + years, m - 1, d + days));
-  return date.toISOString().slice(0, 10);
-}
-
-// ช่วงสัญญาต่อเนื่อง เริ่มวันถัดจากวันสิ้นสุดสัญญาเดิม และยาว 1 ปี
-// เช่น สัญญาเดิมสิ้นสุด 31 ธ.ค. 2569 สัญญาใหม่ 1 ม.ค. ถึง 31 ธ.ค. 2570
-function renewalRange(oldEndDate: string | null): { startDate: string; endDate: string } {
-  // สัญญาที่ยังไม่มีวันสิ้นสุด ให้ผู้ใช้กรอกวันเอง
-  if (!oldEndDate) return { startDate: '', endDate: '' };
-  const startDate = shiftDate(oldEndDate, 0, 1);
-  return { startDate, endDate: shiftDate(startDate, 1, -1) };
-}

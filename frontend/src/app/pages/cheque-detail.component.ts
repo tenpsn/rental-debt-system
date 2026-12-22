@@ -41,6 +41,12 @@ import { AllocationTableComponent, CancelledNoteComponent, KpiComponent, LoadSta
                 <app-date-input [(ngModel)]="statusDate" [attr.aria-label]="label" />
               </div>
             }
+            @if (needsDepositForClear(c)) {
+              <div style="width:170px" title="วันที่นำฝาก">
+                <div class="small muted">วันที่นำฝาก</div>
+                <app-date-input [(ngModel)]="depositDate" aria-label="วันที่นำฝาก" />
+              </div>
+            }
             <button class="btn primary" (click)="updateStatus()" [disabled]="busy() || newStatus === c.status">อัปเดตสถานะ</button>
           }
           @if (auth.canInvoice() && c.status !== 'CANCELLED') {
@@ -65,8 +71,7 @@ import { AllocationTableComponent, CancelledNoteComponent, KpiComponent, LoadSta
         <div class="card">
           <div class="card-head">
             <h2>รายการตัดชำระ</h2>
-            <span class="chip" [class.green]="c.status === 'CLEARED'" [class.blue]="c.status === 'RECEIVED'"
-                  [class.violet]="c.status === 'DEPOSITED'" [class.red]="c.status === 'BOUNCED' || c.status === 'RETURNED' || c.status === 'CANCELLED'">
+            <span [class]="'chip ' + statusTone(c.status)">
               {{ statusLabel(c.status) }}
             </span>
           </div>
@@ -115,16 +120,26 @@ export class ChequeDetailComponent {
     loaded: (c) => {
       this.newStatus = c.status;
       this.statusDate = '';
+      this.depositDate = '';
     },
   });
   readonly ch = this.detail.data;
   newStatus = 'RECEIVED';
   // วันที่ของสถานะใหม่ ใช้ตอนเปลี่ยนเป็นนำฝากแล้วหรือเงินเข้าแล้ว ค่าเริ่มต้นคือวันนี้
   statusDate = '';
+  // วันที่นำฝาก ใช้เมื่อเปลี่ยนเป็นเงินเข้าแล้วแต่เช็คยังไม่มีวันที่นำฝาก
+  depositDate = '';
 
   // เลือกสถานะใหม่ ล้างช่องวันที่ ถ้าเคยมีวันที่ของสถานะนั้นอยู่แล้วให้ใช้วันเดิม
+  // ถ้าต้องกรอกวันที่นำฝากเพิ่ม ใส่วันที่รับเช็คไว้ก่อนให้แก้ได้
   onStatusPicked(c: ChequeDetail) {
     this.statusDate = this.newStatus === 'DEPOSITED' ? c.depositedDate ?? '' : '';
+    this.depositDate = this.needsDepositForClear(c) ? c.receivedDate : '';
+  }
+
+  // เปลี่ยนเป็นเงินเข้าแล้ว ต้องมีวันที่นำฝาก ถ้าเช็คยังไม่มีต้องกรอกเพิ่ม
+  needsDepositForClear(c: ChequeDetail): boolean {
+    return this.newStatus === 'CLEARED' && c.status !== 'CLEARED' && !c.depositedDate;
   }
 
   // ชื่อช่องวันที่ที่ต้องกรอก ตามสถานะที่เลือก ถ้าไม่ต้องกรอกคืนค่าว่าง
@@ -138,6 +153,7 @@ export class ChequeDetailComponent {
   readonly baht = baht;
   readonly thaiDate = thaiDate;
   readonly statusLabel = (s: string) => CHEQUE_STATUS_LABEL[s]?.text ?? s;
+  readonly statusTone = (s: string) => CHEQUE_STATUS_LABEL[s]?.tone ?? '';
   readonly deliveryLabel = (m: string) => CHEQUE_DELIVERY_LABEL[m] ?? m;
 
   // ผู้แทนเปลี่ยนสถานะได้เฉพาะเช็คของโรงพยาบาลที่ตัวเองดูแลอยู่ตอนนี้
@@ -148,12 +164,14 @@ export class ChequeDetailComponent {
   });
 
   // ตัวเลือกสถานะ คนทั่วไปเลือกได้แค่ขั้นถัดไป ผู้ดูแลระบบและผู้จัดการเลือกได้ทุกสถานะไว้แก้กรณีกดผิด
+  // ผู้แทนเปลี่ยนเป็นเงินเข้าแล้วไม่ได้ ต้องให้บัญชียืนยัน
   readonly statusChoices = computed(() => {
     const current = this.ch()?.status;
     if (!current) return [];
     // ยกเลิกเช็คต้องกดปุ่มยกเลิก ไม่ให้เลือกจากช่องสถานะ
     if (this.auth.canManage()) return Object.keys(CHEQUE_STATUS_LABEL).filter((s) => s !== 'CANCELLED');
-    return [current, ...(NEXT_CHEQUE_STATUS[current] ?? [])];
+    const next = (NEXT_CHEQUE_STATUS[current] ?? []).filter((s) => !(s === 'CLEARED' && this.auth.isRep()));
+    return [current, ...next];
   });
 
   // ยกเลิกเช็คที่บันทึกผิด ยังเก็บประวัติไว้ ยอดที่ตัดชำระคืนกลับไปที่ใบแจ้งหนี้
@@ -175,8 +193,14 @@ export class ChequeDetailComponent {
       this.toast.error(`กรุณาเลือก${label}ก่อนอัปเดตสถานะ`);
       return;
     }
+    const needsDeposit = !!c && this.needsDepositForClear(c);
+    if (needsDeposit && !this.depositDate) {
+      this.toast.error('กรุณาเลือกวันที่นำฝากก่อนอัปเดตสถานะ');
+      return;
+    }
     const body: Record<string, string> = { status: this.newStatus };
     if (this.newStatus === 'DEPOSITED' && this.statusDate) body['depositedDate'] = this.statusDate;
+    if (needsDeposit) body['depositedDate'] = this.depositDate;
     if (this.newStatus === 'CLEARED' && this.statusDate) body['clearedDate'] = this.statusDate;
     this.request.run(this.api.updateCheque(this.id(), body), {
       busy: this.busy,

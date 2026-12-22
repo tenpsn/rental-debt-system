@@ -208,7 +208,6 @@ CREATE TABLE IF NOT EXISTS contracts (
   payment_term_days   INTEGER NOT NULL DEFAULT 30,
   vat_rate            NUMERIC(5,2) NOT NULL DEFAULT 7,
   status              contract_status NOT NULL DEFAULT 'ACTIVE',
-  renewal_of_id       UUID REFERENCES contracts(id) ON DELETE SET NULL,  -- สัญญาต่อเนื่องปีต่อปี
   note                TEXT,
   created_by          UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -219,6 +218,8 @@ CREATE TABLE IF NOT EXISTS contracts (
 );
 CREATE INDEX IF NOT EXISTS idx_contracts_hospital ON contracts(hospital_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_status ON contracts(status);
+-- เลิกใช้ปุ่มต่อสัญญาแล้ว ลบช่องที่เคยเก็บว่าต่อมาจากสัญญาไหน
+ALTER TABLE contracts DROP COLUMN IF EXISTS renewal_of_id;
 
 -- เครื่องที่ให้เช่า (1 สัญญามีได้หลายเครื่อง)
 CREATE TABLE IF NOT EXISTS equipment (
@@ -396,38 +397,15 @@ COMMIT;
 -- ---------------------------------------------------------------------------
 -- ส่วนที่เพิ่มให้ใช้งานได้เหมือนโปรแกรม Access เดิม รันซ้ำได้
 -- ---------------------------------------------------------------------------
--- หมวดหมู่สินค้า เหมือนตารางหมวดหมู่สินค้าใน Access
-CREATE TABLE IF NOT EXISTS product_categories (
-  code        TEXT PRIMARY KEY,
-  name        TEXT NOT NULL,
-  sort_order  INTEGER NOT NULL DEFAULT 0,
-  is_active   BOOLEAN NOT NULL DEFAULT TRUE,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
--- ข้อความบอกว่าหมวดนี้มีอะไรบ้าง ใช้กับหมวดที่ผู้ใช้เพิ่มเอง
-ALTER TABLE product_categories ADD COLUMN IF NOT EXISTS description TEXT;
-INSERT INTO product_categories (code, name, sort_order) VALUES
-  ('CR', 'XRAY CR + PACS', 1),
-  ('DENTAL', 'XRAY ฟัน', 2),
-  ('NMA', 'โคราช', 3),
-  ('ETC', 'อื่นๆ', 9)
-ON CONFLICT (code) DO NOTHING;
-
-ALTER TABLE contracts ADD COLUMN IF NOT EXISTS category_code TEXT
-  REFERENCES product_categories(code) ON UPDATE CASCADE;
-
 -- ใบแจ้งหนี้ออกได้โดยไม่ต้องมีสัญญา เช่น ใบขายเครื่อง
 ALTER TABLE invoices ALTER COLUMN contract_id DROP NOT NULL;
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS description TEXT;
-ALTER TABLE invoices ADD COLUMN IF NOT EXISTS category_code TEXT
-  REFERENCES product_categories(code) ON UPDATE CASCADE;
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS period_label TEXT;
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS seller_id UUID REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS vat_rate NUMERIC(5,2);
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS wht_rate NUMERIC(5,2) NOT NULL DEFAULT 0;
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS wht_amount NUMERIC(14,2) NOT NULL DEFAULT 0;
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_term_days INTEGER;
-CREATE INDEX IF NOT EXISTS idx_invoices_category ON invoices(category_code);
 CREATE INDEX IF NOT EXISTS idx_invoices_issue_date ON invoices(issue_date);
 
 -- รับชำระแบบไม่ใช่เช็ค เช่น โอนเงิน หรือเงินสด
@@ -498,6 +476,17 @@ ALTER TABLE invoices ADD COLUMN IF NOT EXISTS category_text TEXT;
 ALTER TABLE hospitals ADD COLUMN IF NOT EXISTS import_batch TEXT;
 -- ชื่อชุดที่เติมจังหวัดและภาคจากรายชื่อกระทรวง ใช้ย้อนกลับได้ทั้งชุด
 ALTER TABLE hospitals ADD COLUMN IF NOT EXISTS geo_batch TEXT;
+-- โรงพยาบาลในกลุ่ม NMA โคราช ติ๊กเลือกได้ในหน้าโรงพยาบาล
+-- ติ๊กแห่งเดิมให้ครั้งเดียวตอนเพิ่มช่องนี้ รันซ้ำแล้วไม่ทับที่ผู้ใช้เลือกไว้
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'hospitals' AND column_name = 'is_nma') THEN
+    ALTER TABLE hospitals ADD COLUMN is_nma BOOLEAN NOT NULL DEFAULT FALSE;
+    UPDATE hospitals SET is_nma = TRUE
+     WHERE name ~ '^\s*(โรงพยาบาล|โรงพาบาล|รพ)'
+       AND name ~ 'ขามทะเลสอ|ขามสะแกแสง|(พยาบาล|รพ\.)\s*คง(?![ก-๙])|ครบุรี|จักราช|ชุมพวง|ด่านขุนทด|หลวงพ่อคูณ|บัวลาย|บัวใหญ่|บ้านเหลื่อม|ประทาย|ปักธงชัย|พระทองคำ|ปากช่องนานา|มกุฏคีรีวัน|ลำทะเมนชัย|วังน้ำเขียว|สีดา|สูงเนิน|หนองบุญมาก|ห้วยแถลง|เฉลิมพระเกียรติ\s*นครราชสีมา|เทพรัตน์นครราชสีมา|เทพารักษ์|เมืองยาง|เสิงสาง|แก้งสนามนาง|โชคชัย|โนนสูง|โนนแดง|โนนไทย|สีคิ้ว|ตำบลมะค่า';
+  END IF;
+END $$;
 -- ชื่อชุดที่เติมลูกค้าและค่าเช่าของสัญญาจากใบแจ้งหนี้ ใช้ย้อนกลับได้ทั้งชุด
 ALTER TABLE contracts ADD COLUMN IF NOT EXISTS fill_batch TEXT;
 ALTER TABLE contracts ADD COLUMN IF NOT EXISTS import_batch TEXT;
@@ -528,6 +517,11 @@ UPDATE invoices i SET due_date = r.due
 
 -- ยอดที่ถือว่าชำระแล้ว นับรวม เช็ค เงินโอน และยอดหัก ณ ที่จ่าย
 -- ใบที่ไม่มีสัญญาก็ต้องแสดง จึงต่อกับสัญญาแบบไม่บังคับ
+-- หมวดหมู่สินค้าที่เลือกในใบแจ้งหนี้ที่สร้างในเว็บ ใบจาก Access ไม่มีค่านี้
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS group_code TEXT;
+-- หมวดหมู่สินค้าของสัญญา ต้องมีก่อนสร้างวิว ส่วนการผูกกับตารางหมวดใส่ท้ายไฟล์
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS group_code TEXT;
+
 DROP VIEW IF EXISTS v_invoice_receivable;
 CREATE VIEW v_invoice_receivable AS
 SELECT
@@ -562,22 +556,21 @@ SELECT
   u.full_name AS rep_name,
   -- ยอดที่ยังรับเช็คมาตัดได้ นับเช็คที่รับแล้วทุกใบที่ยังไม่เด้ง กันตัดชำระซ้ำ
   (i.total_amount - COALESCE(chq.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
-  i.description, i.category_code, pc.name AS category_name, i.period_label,
+  i.description, i.period_label,
   -- ผู้ขาย ใช้ผู้ใช้ที่เลือกไว้ก่อน ถ้าไม่มีใช้ชื่อที่พิมพ์มาจาก Access แล้วจึงใช้ผู้แทนของลูกค้า
   i.seller_id, COALESCE(s.full_name, i.seller_name, u.full_name) AS seller_name,
   i.vat_rate, i.wht_rate, i.wht_amount,
   COALESCE(oth.paid, 0)::numeric(14,2) AS other_paid_amount,
   oth.last_paid_on,
-  c.title AS contract_title,
+  c.title AS contract_title, c.group_code AS contract_group,
   i.wht_flag, i.contract_name AS contract_name_text, i.status_text,
-  i.category_text, i.import_batch
+  i.category_text, i.import_batch, i.group_code
 FROM invoices i
 JOIN hospitals h ON h.id = i.hospital_id
 LEFT JOIN users u ON u.id = h.rep_id
 LEFT JOIN users s ON s.id = i.seller_id
 LEFT JOIN contracts c ON c.id = i.contract_id
 LEFT JOIN contract_periods p ON p.id = i.period_id
-LEFT JOIN product_categories pc ON pc.code = i.category_code
 LEFT JOIN LATERAL (
   SELECT
     SUM(a.amount) AS allocated,
@@ -666,6 +659,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_receipt_item_active_invoice
 
 -- สัญญาขาย เครื่องเป็นของโรงพยาบาลตั้งแต่ส่งมอบ รันซ้ำได้
 ALTER TYPE contract_type ADD VALUE IF NOT EXISTS 'SALE';
+-- สัญญาจ้าง เช่น CT รายเดือน ใบแจ้งหนี้ของสัญญานี้อยู่แท็บงานจ้าง ไม่แบ่งเช่าหรือขาย
+ALTER TYPE contract_type ADD VALUE IF NOT EXISTS 'HIRE';
 
 -- เลขประจำตัวผู้เสียภาษีของโรงพยาบาล ใช้พิมพ์บนใบเสร็จ
 ALTER TABLE hospitals ADD COLUMN IF NOT EXISTS tax_id TEXT;
@@ -706,3 +701,166 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS cancelled_allocations JSONB;
 ALTER TABLE cheques ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
 ALTER TABLE cheques ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
 ALTER TABLE cheques ADD COLUMN IF NOT EXISTS cancelled_by UUID REFERENCES users(id) ON DELETE SET NULL;
+
+-- หมวดสินค้าที่แก้ชื่อและคำอธิบายได้จากหน้าหมวดหมู่สินค้า
+-- หมวดของระบบใช้กฎแยกใบแจ้งหนี้ในโค้ด ลบไม่ได้ หมวดที่ผู้ใช้เพิ่มลบได้
+CREATE TABLE IF NOT EXISTS product_groups (
+  code        TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  rule        TEXT NOT NULL DEFAULT '',
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  is_system   BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO product_groups (code, name, rule, sort_order, is_system) VALUES
+  ('DR/PACS', 'CR, DR และ PACS', 'CR, DR, PACS และ CR ฟันที่อยู่ในใบเดียวกับ PACS หรือ DR', 1, TRUE),
+  ('DENTAL', 'งานฟัน', 'เครื่องเอกซเรย์ฟัน และ CR ฟันที่ไม่ได้อยู่ในใบเดียวกับ PACS หรือ DR', 2, TRUE),
+  ('จ่ายยา', 'ระบบและเครื่องจ่ายยา', 'เครื่องจัดยา เครื่องจ่ายยา ตู้ยา และซองยา', 3, TRUE),
+  ('SERVICE', 'ซ่อมและบำรุงรักษา', 'ค่าซ่อม ค่าบริการ ค่าบำรุงรักษา ค่าติดตั้ง ค่าเดินทาง และอะไหล่ทุกเครื่อง', 4, TRUE),
+  ('XRAY', 'เครื่องเอกซเรย์และเครื่องมือแพทย์', 'เครื่องเอกซเรย์ทั่วไป C-arm เครื่อง CT อัลตราซาวด์ แมมโมแกรม EKG และเครื่องมือแพทย์อื่น', 5, TRUE),
+  ('NMA', 'โคราช', 'โรงพยาบาลในโคราช รวมทุกหมวดของโรงพยาบาลเหล่านั้น', 90, TRUE),
+  ('OUTSOURCE', 'งานจ้าง', 'CT และ Mobile รายเดือน ค่าอ่านฟิล์ม ค่าตรวจ และคนไข้ชำระเงินเอง', 91, TRUE),
+  ('ETC', 'อื่นๆ', 'Imaging Plate ซองกันน้ำลาย เสื้อตะกั่ว UPS คอมพิวเตอร์ ค่าบูธ และรายการที่ไม่เข้าหมวดอื่น', 92, TRUE)
+ON CONFLICT (code) DO NOTHING;
+
+-- สินค้าในแต่ละหมวด ใช้เป็นตัวเลือกช่องรายการในสัญญา
+CREATE TABLE IF NOT EXISTS product_items (
+  id          SERIAL PRIMARY KEY,
+  group_code  TEXT NOT NULL REFERENCES product_groups(code) ON UPDATE CASCADE ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  models      TEXT,
+  sort_order  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_product_items_group ON product_items(group_code);
+-- ใส่รายการตั้งต้นจากไฟล์สรุปประเภทใบแจ้งหนี้ ครั้งเดียวตอนตารางยังว่าง
+INSERT INTO product_items (group_code, name, models, sort_order)
+SELECT v.group_code, v.name, NULLIF(v.models, ''), v.sort_order
+  FROM (VALUES
+    ('DR/PACS', 'PACS', '', 1),
+    ('DR/PACS', 'DR', 'Careray, Carestream Focus', 2),
+    ('DR/PACS', 'CR', 'Konica Sigma 2, Fuji Prima T2', 3),
+    ('DR/PACS', 'เครื่องเอกซเรย์พร้อม DR', 'DRX Compass, DRX Revolution, DRGEM', 4),
+    ('DENTAL', 'CR ฟัน', 'CS7200, CS7600', 1),
+    ('DENTAL', 'เครื่องเอกซเรย์ฟัน นอกช่องปาก', 'CS8100SC, CS8100SC 3D, CS8200SC, CS9600, CS9600SC, 9000C', 2),
+    ('DENTAL', 'เครื่องเอกซเรย์ฟัน ในช่องปาก', 'CS2200, RVG, Portable', 3),
+    ('จ่ายยา', 'ระบบจ่ายยา', '', 1),
+    ('จ่ายยา', 'เครื่องจ่ายยา OPD', '', 2),
+    ('จ่ายยา', 'เครื่องจ่ายยา IPD', '', 3),
+    ('จ่ายยา', 'เครื่องจัดยา / จ่ายยา', 'SE-Med, CD-Med, BD-Med, EL-Med', 4),
+    ('จ่ายยา', 'เครื่องนับเม็ดยา', '', 5),
+    ('จ่ายยา', 'ซองยา', '', 6),
+    ('จ่ายยา', 'หมึกพิมพ์', '', 7),
+    ('จ่ายยา', 'ตะกร้า', '', 8),
+    ('SERVICE', 'Service Contract รวมอะไหล่', '', 1),
+    ('SERVICE', 'Service Contract ไม่รวมอะไหล่', '', 2),
+    ('SERVICE', 'On Call', '', 3),
+    ('SERVICE', 'ค่าซ่อม', '', 4),
+    ('SERVICE', 'ค่าเปลี่ยนอะไหล่', '', 5),
+    ('SERVICE', 'ค่าตรวจเช็คเครื่อง', '', 6),
+    ('SERVICE', 'ค่า Stand by ตรวจกรมวิทย์', '', 7),
+    ('SERVICE', 'ค่าย้ายเครื่อง', '', 8),
+    ('SERVICE', 'ค่าติดตั้งเครื่อง', '', 9),
+    ('SERVICE', 'ค่าลงโปรแกรม', '', 10),
+    ('SERVICE', 'ค่าซ่อมคอมพิวเตอร์', '', 11),
+    ('SERVICE', 'บริการอื่นๆ', '', 12),
+    ('SERVICE', 'ลูกกลิ้ง (อะไหล่ DENTAL)', '', 13),
+    ('SERVICE', 'เซนเซอร์ (อะไหล่ DENTAL)', '', 14),
+    ('SERVICE', 'หัวหลอด (อะไหล่ DENTAL)', '', 15),
+    ('SERVICE', 'บอร์ด (อะไหล่ DENTAL)', '', 16),
+    ('SERVICE', 'อะไหล่ DRX', '', 17),
+    ('SERVICE', 'แบตเตอรี่ DRX', '', 18),
+    ('SERVICE', 'อะไหล่อื่นๆ', '', 19),
+    ('XRAY', 'C-arm', '', 1),
+    ('XRAY', 'เครื่องเอกซเรย์ทั่วไป', '300 mA, 500 mA, 1000 mA', 2),
+    ('XRAY', 'เครื่องเอกซเรย์ Portable', '', 3),
+    ('XRAY', 'เครื่อง CT', '', 4),
+    ('XRAY', 'Ultrasound', '', 5),
+    ('XRAY', 'Mammogram', '', 6),
+    ('XRAY', 'EKG', '', 7),
+    ('XRAY', 'เครื่องวัดความดัน', '', 8),
+    ('XRAY', 'ตู้อบเด็ก', '', 9),
+    ('XRAY', 'เครื่องมือแพทย์อื่นๆ', '', 10),
+    ('OUTSOURCE', 'CT รายเดือน', '', 1),
+    ('OUTSOURCE', 'Mobile รายเดือน', '', 2),
+    ('OUTSOURCE', 'ค่าอ่านฟิล์ม', '', 3),
+    ('OUTSOURCE', 'ค่าตรวจ Camera', '', 4),
+    ('OUTSOURCE', 'ค่าตรวจ Echo', '', 5),
+    ('OUTSOURCE', 'ชำระเงินเอง', '', 6),
+    ('ETC', 'Imaging Plate', 'size 0, size 2', 1),
+    ('ETC', 'ซองกันน้ำลาย', 'เบอร์ 0, เบอร์ 2', 2),
+    ('ETC', 'Micro Applicator', '', 7),
+    ('ETC', 'Bite Block', '', 8),
+    ('ETC', 'ฟิล์ม', '', 9),
+    ('ETC', 'เครื่อง CS3600', '', 10),
+    ('ETC', 'ชุดทันตกรรมเคลื่อนที่', '', 11),
+    ('ETC', 'เสื้อตะกั่ว', '', 15),
+    ('ETC', 'ฉากตะกั่ว', '', 16),
+    ('ETC', 'ปลอกคอกันรังสี', '', 17),
+    ('ETC', 'UPS', '', 18),
+    ('ETC', 'Stabilizer', '', 19),
+    ('ETC', 'คอมพิวเตอร์', '', 20),
+    ('ETC', 'Server', '', 21),
+    ('ETC', 'ค่าบูธ', '', 22),
+    ('ETC', 'รถยนต์', '', 23),
+    ('ETC', 'ค่าประสานงานขาย', '', 24),
+    ('ETC', 'เงินมัดจำ', '', 25),
+    ('ETC', 'เก้าอี้ถ่ายเอกซเรย์', '', 26),
+    ('ETC', 'เครื่องอ่านแผ่น', '', 27),
+    ('ETC', 'อื่นๆ', '', 28)
+  ) AS v(group_code, name, models, sort_order)
+ WHERE NOT EXISTS (SELECT 1 FROM product_items);
+
+-- ย้ายอะไหล่จากหมวด ETC ไป SERVICE ทำครั้งเดียว รันซ้ำแล้วไม่ทับที่ผู้ใช้แก้ไว้
+UPDATE product_items SET group_code = 'SERVICE', sort_order = sort_order + 10
+ WHERE group_code = 'ETC'
+   AND name IN ('ลูกกลิ้ง (อะไหล่ DENTAL)', 'เซนเซอร์ (อะไหล่ DENTAL)', 'หัวหลอด (อะไหล่ DENTAL)', 'บอร์ด (อะไหล่ DENTAL)', 'อะไหล่ DRX', 'แบตเตอรี่ DRX', 'อะไหล่อื่นๆ')
+   AND NOT EXISTS (SELECT 1 FROM product_items p WHERE p.group_code = 'SERVICE' AND p.name IN ('อะไหล่ DRX', 'อะไหล่อื่นๆ'));
+-- แยกค่าบำรุงรักษาเป็นแบบรวมอะไหล่และไม่รวมอะไหล่ และเพิ่ม On Call ทำครั้งเดียว
+WITH renamed AS (
+  UPDATE product_items SET name = 'Service Contract รวมอะไหล่'
+   WHERE group_code = 'SERVICE' AND name = 'ค่าบำรุงรักษา (MA / PM)'
+  RETURNING id, sort_order
+), shifted AS (
+  UPDATE product_items p SET sort_order = p.sort_order + 2
+    FROM renamed r
+   WHERE p.group_code = 'SERVICE' AND p.id <> r.id AND p.sort_order > r.sort_order
+)
+INSERT INTO product_items (group_code, name, sort_order)
+SELECT 'SERVICE', v.name, r.sort_order + v.step
+  FROM renamed r, (VALUES ('Service Contract ไม่รวมอะไหล่', 1), ('On Call', 2)) AS v(name, step);
+UPDATE product_groups SET rule = 'ค่าซ่อม ค่าบริการ ค่าบำรุงรักษา ค่าติดตั้ง ค่าเดินทาง และอะไหล่ทุกเครื่อง'
+ WHERE code = 'SERVICE' AND rule = 'ค่าซ่อม ค่าบริการ ค่าบำรุงรักษา ค่าติดตั้ง และค่าเดินทาง';
+UPDATE product_groups SET rule = 'Imaging Plate ซองกันน้ำลาย เสื้อตะกั่ว UPS คอมพิวเตอร์ ค่าบูธ และรายการที่ไม่เข้าหมวดอื่น'
+ WHERE code = 'ETC' AND rule = 'Imaging Plate ซองกันน้ำลาย อะไหล่ เสื้อตะกั่ว UPS คอมพิวเตอร์ ค่าบูธ และรายการที่ไม่เข้าหมวดอื่น';
+
+-- หมวดของสัญญาต้องเป็นหมวดที่มีอยู่ ใส่หลังสร้างตารางหมวดแล้ว
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'contracts_group_code_fkey') THEN
+    ALTER TABLE contracts ADD CONSTRAINT contracts_group_code_fkey FOREIGN KEY (group_code)
+      REFERENCES product_groups(code) ON UPDATE CASCADE ON DELETE SET NULL;
+  END IF;
+END $$;
+
+-- หมวดหมู่แบบเก่าจาก Access เปลี่ยนเป็นหมวดหมู่สินค้าของสัญญา แล้วลบของเก่าทิ้ง
+-- CR กับโคราชเป็น DR/PACS ส่วน DENTAL กับ ETC ใช้รหัสเดิม โคราชดูจากชื่อโรงพยาบาลแทน
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'contracts' AND column_name = 'category_code') THEN
+    UPDATE contracts
+       SET group_code = CASE category_code WHEN 'CR' THEN 'DR/PACS' WHEN 'NMA' THEN 'DR/PACS' ELSE category_code END
+     WHERE group_code IS NULL AND category_code IN ('CR', 'NMA', 'DENTAL', 'ETC');
+  END IF;
+END $$;
+ALTER TABLE contracts DROP COLUMN IF EXISTS category_code;
+ALTER TABLE invoices DROP COLUMN IF EXISTS category_code;
+DROP TABLE IF EXISTS product_categories;
+
+-- หมวดในใบแจ้งหนี้ต้องเป็นหมวดที่มีอยู่ ใส่หลังสร้างตารางหมวดแล้ว
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'invoices_group_code_fkey') THEN
+    ALTER TABLE invoices ADD CONSTRAINT invoices_group_code_fkey FOREIGN KEY (group_code)
+      REFERENCES product_groups(code) ON UPDATE CASCADE ON DELETE SET NULL;
+  END IF;
+END $$;

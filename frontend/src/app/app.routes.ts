@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { authGuard, adminGuard, auditGuard, editorGuard, invoiceGuard } from './core/auth.guard';
+import { authGuard, adminGuard, editorGuard, invoiceGuard } from './core/auth.guard';
 import { ShellComponent } from './layout/shell.component';
 
 export const routes: Routes = [
@@ -49,7 +49,7 @@ export const routes: Routes = [
       },
       {
         path: 'contracts',
-        data: { title: 'สัญญาเช่า / ใบสั่งซื้อ' },
+        data: { title: 'สัญญา' },
         loadComponent: () => import('./pages/contracts.component').then((m) => m.ContractsComponent),
       },
       {
@@ -144,7 +144,7 @@ export const routes: Routes = [
       {
         path: 'audit',
         data: { title: 'บันทึกการใช้งาน' },
-        canActivate: [auditGuard],
+        canActivate: [adminGuard],
         loadComponent: () => import('./pages/audit.component').then((m) => m.AuditComponent),
       },
     ],

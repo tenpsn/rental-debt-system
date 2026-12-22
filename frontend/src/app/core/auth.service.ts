@@ -26,18 +26,23 @@ export class AuthService {
   readonly user = this._user.asReadonly();
   readonly isLoggedIn = computed(() => !!this._user());
   // สิทธิ์ฝั่งหน้าเว็บ ต้องตรงกับที่ backend อนุญาต
-  readonly isAdmin = computed(() => this._user()?.role === 'ADMIN');
-  readonly isRep = computed(() => this._user()?.role === 'REP');
+  readonly isAdmin = this.hasRole('ADMIN');
+  readonly isRep = this.hasRole('REP');
   // ผู้จัดการทำได้เหมือนผู้ดูแลระบบ ยกเว้นหน้าผู้ใช้งานและบันทึกการใช้งาน
-  readonly canManage = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
-  readonly canViewAudit = computed(() => this._user()?.role === 'ADMIN');
-  readonly canEdit = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
-  readonly canInvoice = computed(() => ['ADMIN', 'MANAGER', 'ACCOUNTING'].includes(this._user()?.role ?? ''));
-  readonly canCancelInvoice = computed(() => ['ADMIN', 'MANAGER', 'ACCOUNTING'].includes(this._user()?.role ?? ''));
-  readonly canDeleteAttachment = computed(() => ['ADMIN', 'ACCOUNTING', 'MANAGER'].includes(this._user()?.role ?? ''));
-  readonly canDeleteDelivery = computed(() => ['ADMIN', 'MANAGER'].includes(this._user()?.role ?? ''));
+  readonly canManage = this.hasRole('ADMIN', 'MANAGER');
+  readonly canViewAudit = this.isAdmin;
+  readonly canEdit = this.canManage;
+  readonly canInvoice = this.hasRole('ADMIN', 'MANAGER', 'ACCOUNTING');
+  readonly canCancelInvoice = this.canInvoice;
+  readonly canDeleteAttachment = this.canInvoice;
+  readonly canDeleteDelivery = this.canManage;
 
   constructor(private http: HttpClient, private router: Router) {}
+
+  // ผู้ใช้ที่เข้าระบบอยู่มีบทบาทใดบทบาทหนึ่งในรายการหรือไม่
+  private hasRole(...roles: User['role'][]) {
+    return computed(() => roles.includes(this._user()?.role as User['role']));
+  }
 
   private restoreUser(): User | null {
     try {

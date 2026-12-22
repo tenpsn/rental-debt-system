@@ -8,10 +8,11 @@ import { HospitalFormComponent } from '../core/hospital-form.component';
 import { SearchSelectComponent, toHospitalOptions } from '../core/search-select.component';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { Hospital } from '../core/models';
+import { Category, Hospital, NMA_CODE, ProductItem } from '../core/models';
 import { baht, thaiDate, withVat, withoutVat } from '../core/format';
 import { ActiveSwitchComponent, KpiComponent } from '../core/ui.components';
 import { DateInputComponent } from '../core/date-input.component';
+import { SuggestGroup, SuggestInputComponent, productItemGroups } from '../core/suggest-input.component';
 
 type EquipmentRow = { name: string; model: string; serialNo: string; qty: number };
 // งวดตัวอย่างที่ระบบสร้างให้ก่อนบันทึกสัญญา
@@ -20,7 +21,7 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
 @Component({
   selector: 'app-contract-form',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, SearchSelectComponent, HospitalFormComponent, KpiComponent, ActiveSwitchComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, SearchSelectComponent, HospitalFormComponent, KpiComponent, ActiveSwitchComponent, SuggestInputComponent],
   template: `
     <div class="page-head">
       <div>
@@ -57,16 +58,17 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
           <div class="grid grid-3">
             <div class="field">
               <label>ประเภทเอกสาร</label>
-              <select [(ngModel)]="form.contractType">
+              <select [(ngModel)]="form.contractType" (ngModelChange)="onContractTypeChange()">
                 <option value="LEASE">สัญญาเช่า</option>
                 <option value="PURCHASE_ORDER">ใบสั่งซื้อ</option>
                 <option value="SHORT_TERM">สัญญาระยะสั้น</option>
                 <option value="SALE">สัญญาขาย</option>
+                <option value="HIRE">สัญญาจ้าง</option>
               </select>
             </div>
             <div class="field">
               <label>วันเริ่มสัญญา</label>
-              <app-date-input [(ngModel)]="form.startDate" (ngModelChange)="refreshPreview()" />
+              <app-date-input [(ngModel)]="form.startDate" (ngModelChange)="onScheduleChange()" />
             </div>
             <div class="field">
               <label>วันสิ้นสุดสัญญา</label>
@@ -80,19 +82,21 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
           <div class="grid grid-3">
             <div class="field">
               <label>รอบการจ่าย</label>
-              <select [(ngModel)]="form.billingCycle" (ngModelChange)="refreshPreview()">
+              <select [(ngModel)]="form.billingCycle" (ngModelChange)="onScheduleChange()">
                 <option value="MONTHLY">รายเดือน</option>
                 <option value="EVERY_10_DAYS">ทุก 10 วัน</option>
                 <option value="EVERY_15_DAYS">ทุก 15 วัน</option>
               </select>
             </div>
-            <div class="field">
-              <label>รูปแบบการคิดเงิน</label>
-              <select [(ngModel)]="form.pricingMode">
-                <option value="FIXED">เหมารายงวด (Fixed rate)</option>
-                <option value="PAY_PER_USE">จ่ายตามใช้ (Pay per use)</option>
-              </select>
-            </div>
+            @if (!isHire()) {
+              <div class="field">
+                <label>รูปแบบการคิดเงิน</label>
+                <select [(ngModel)]="form.pricingMode">
+                  <option value="FIXED">เหมารายงวด (Fixed rate)</option>
+                  <option value="PAY_PER_USE">จ่ายตามใช้ (Pay per use)</option>
+                </select>
+              </div>
+            }
             <div class="field">
               <label>เครดิตเทอม (วัน)</label>
               <input type="number" min="0" [(ngModel)]="form.paymentTermDays" (ngModelChange)="refreshPreview()" />
@@ -100,12 +104,12 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
           </div>
 
           <div class="grid grid-3">
-            @if (form.pricingMode === 'FIXED') {
+            @if (!isHire() && form.pricingMode === 'FIXED') {
               <div class="field">
-                <label>ค่าเช่าต่องวด ({{ form.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }})</label>
+                <label>ค่าเช่าต่องวด ({{ form.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }}) *</label>
                 <input type="number" min="0" step="0.01" [(ngModel)]="form.periodAmount" (ngModelChange)="refreshPreview()" />
               </div>
-            } @else {
+            } @else if (!isHire()) {
               <div class="field">
                 <label>ราคาต่อหน่วย ({{ form.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }}) *</label>
                 <input type="number" min="0" step="0.01" [(ngModel)]="form.unitPrice" />
@@ -131,26 +135,35 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
 
           <app-active-switch [(on)]="form.priceIncludesVat" [label]="'รวม VAT ' + (form.vatRate || 0) + '%'" />
 
-          <div class="field">
-            <label>ชื่อสัญญา / หัวข้อ (ถ้ามี)</label>
-            <input [(ngModel)]="form.title" placeholder="เช่าเครื่องเอกซเรย์ดิจิทัล 1 เครื่อง" />
+          <div class="grid" style="grid-template-columns:2fr 1fr">
+            <div class="field">
+              <label>ชื่อสัญญา / หัวข้อ (ถ้ามี)</label>
+              <input [(ngModel)]="form.title" placeholder="เช่าเครื่องเอกซเรย์ดิจิทัล 1 เครื่อง" />
+            </div>
+            <div class="field">
+              <label>หมวดหมู่สินค้า *</label>
+              <select [(ngModel)]="form.pickedGroup" [disabled]="isHire()">
+                <option value="" disabled hidden>— เลือกหมวดหมู่ —</option>
+                @for (c of pickableGroups(); track c.code) { <option [value]="c.code">{{ c.code }} · {{ c.name }}</option> }
+              </select>
+            </div>
           </div>
 
           <div>
             <div class="row between" style="margin-bottom:8px">
-              <label style="font-size:13px;font-weight:600;color:var(--ink)">เครื่อง</label>
+              <label style="font-size:13px;font-weight:600;color:var(--ink)">รายการ</label>
               <button class="btn sm" (click)="addEquipment()">+ เพิ่มรายการ</button>
             </div>
             @for (e of equipment(); track $index) {
               <div class="equip-row">
-                <input class="equip-name" [(ngModel)]="e.name" placeholder="ชื่อเครื่อง" aria-label="ชื่อเครื่อง" />
-                <input class="equip-model" [(ngModel)]="e.model" placeholder="รุ่น" aria-label="รุ่น" />
+                <app-suggest-input class="equip-name" [(value)]="e.name" [groups]="itemGroups()" placeholder="รายการ" />
+                <app-suggest-input class="equip-model" [(value)]="e.model" [groups]="modelGroups().get(e.name.trim()) ?? noModels" placeholder="รุ่น" />
                 <input class="equip-serial" [(ngModel)]="e.serialNo" placeholder="Serial No." aria-label="Serial No." />
                 <input class="equip-qty" type="number" min="1" [(ngModel)]="e.qty" placeholder="จำนวน" aria-label="จำนวน" />
-                <button class="btn sm equip-del" (click)="removeEquipment($index)" title="ลบ" aria-label="ลบรายการเครื่อง">✕</button>
+                <button class="btn sm equip-del" (click)="removeEquipment($index)" title="ลบ" aria-label="ลบรายการ">✕</button>
               </div>
             } @empty {
-              <div class="small muted">ยังไม่มีรายการเครื่อง (สามารถบันทึกภายหลังได้)</div>
+              <div class="small muted">ยังไม่มีรายการ (สามารถบันทึกภายหลังได้)</div>
             }
           </div>
 
@@ -171,7 +184,9 @@ type PreviewPeriod = { period_no: number; period_start: string; period_end: stri
           @if (preview(); as pv) {
             <div class="kpi violet" style="margin-bottom:12px" app-kpi label="จำนวนงวดทั้งหมด" [value]="pv.count" unit="งวด">
               <div class="meta">
-                @if (form.pricingMode === 'FIXED') {
+                @if (isHire()) {
+                  ยอดแต่ละงวดกรอกเองตอนออกใบแจ้งหนี้
+                } @else if (form.pricingMode === 'FIXED') {
                   <div class="money-line">มูลค่ารวม <b>{{ baht(netPrice() * pv.count) }}</b> ก่อน VAT</div>
                   <div class="money-line">รวม VAT {{ form.vatRate || 0 }}% <b>{{ baht(grossPrice() * pv.count) }}</b> · งวดละ <b>{{ baht(grossPrice()) }}</b></div>
                 } @else {
@@ -235,6 +250,22 @@ export class ContractFormComponent {
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
   readonly equipment = signal<EquipmentRow[]>([]);
+  // หมวดที่เลือกให้สัญญาได้ ไม่รวมโคราชเพราะระบบดูจากชื่อโรงพยาบาลเอง
+  readonly pickableGroups = signal<Category[]>([]);
+  // สินค้าจากหน้าหมวดหมู่สินค้า ใช้เป็นตัวเลือกช่องรายการและรุ่น
+  readonly productItems = signal<ProductItem[]>([]);
+  readonly noModels: SuggestGroup[] = [];
+  // รุ่นของแต่ละรายการ เก็บไว้เป็นข้อความคั่นด้วยจุลภาค
+  readonly modelGroups = computed(() => {
+    const byName = new Map<string, SuggestGroup[]>();
+    for (const item of this.productItems()) {
+      if (byName.has(item.name)) continue;
+      const models = (item.models ?? '').split(',').map((m) => m.trim()).filter(Boolean);
+      byName.set(item.name, [{ group: '', options: models.map((label) => ({ label })) }]);
+    }
+    return byName;
+  });
+  readonly itemGroups = computed(() => productItemGroups(this.productItems()));
   readonly preview = signal<{ count: number; periods: PreviewPeriod[] } | null>(null);
 
   // วันควรวางบิลที่แก้เองรายงวด เก็บตามเลขงวด งวดที่ไม่ได้แก้ใช้วันที่ระบบสร้างให้
@@ -242,6 +273,12 @@ export class ContractFormComponent {
   readonly editingPeriodNo = signal<number | null>(null);
   // หน้าแก้ไขสัญญา จำวันควรวางบิลเดิมของแต่ละงวดไว้ เติมลงตัวอย่างงวดครั้งแรก
   private savedDueDates: Record<number, string> | null = null;
+  // วันควรวางบิลที่บันทึกอยู่ในสัญญาตอนเปิดหน้า ใช้หาว่างวดไหนถูกคืนค่า
+  private storedDueDates: Record<number, string> = {};
+  // ราคาเดิมของสัญญา สัญญาเก่าที่ไม่มีค่าเช่าและไม่ได้แก้ราคายังบันทึกได้
+  private originalPricing: { contractType: string; pricingMode: string; periodAmount: number | null } | null = null;
+  // นับคำขอตัวอย่างงวด ใช้ทิ้งผลของคำขอเก่าที่ตอบกลับช้า
+  private previewRequestNo = 0;
   readonly saving = signal(false);
   // มีรหัสสัญญาในลิงก์ แปลว่าเป็นหน้าแก้ไข ไม่มีคือหน้าสร้างใหม่
   readonly id = input<string>();
@@ -265,9 +302,23 @@ export class ContractFormComponent {
     whtRate: 0,
     status: 'ACTIVE',
     note: '',
+    // หมวดหมู่สินค้าของสัญญา ต้องเลือกก่อนบันทึก
+    pickedGroup: '',
   };
 
   readonly baht = baht;
+
+  // สัญญาจ้างเป็นงานจ้างเสมอ ล็อกหมวดเป็น OUTSOURCE
+  // ไม่มียอดต่องวด ยอดแต่ละเดือนกรอกตอนออกใบแจ้งหนี้
+  onContractTypeChange() {
+    if (!this.isHire()) return;
+    this.form.pickedGroup = 'OUTSOURCE';
+    this.form.pricingMode = 'FIXED';
+  }
+
+  isHire() {
+    return this.form.contractType === 'HIRE';
+  }
 
   // ราคาที่กรอกในช่อง ตามรูปแบบการคิดเงินที่เลือก
   private enteredPrice() {
@@ -288,6 +339,8 @@ export class ContractFormComponent {
 
   constructor() {
     this.api.hospitals().subscribe((rows) => this.hospitals.set(rows.filter((h) => h.isActive)));
+    this.api.productItems().subscribe((rows) => this.productItems.set(rows));
+    this.api.pickableCategories().subscribe((rows) => this.pickableGroups.set(rows));
   }
 
   ngOnInit() {
@@ -317,9 +370,14 @@ export class ContractFormComponent {
           whtRate: c.whtRate,
           status: c.status,
           note: c.note ?? '',
+          // สัญญาเดิมที่ยังไม่เคยเลือก เติมหมวดที่ระบบจัดไว้ให้ก่อน
+          pickedGroup: c.pickedGroup ?? (c.autoGroup && c.autoGroup !== NMA_CODE ? c.autoGroup : ''),
         };
+        this.onContractTypeChange();
         this.equipment.set(c.equipment.map((e) => ({ name: e.name, model: e.model ?? '', serialNo: e.serialNo ?? '', qty: e.qty })));
         this.savedDueDates = Object.fromEntries(c.periods.map((p) => [p.periodNo, p.dueDate]));
+        this.storedDueDates = { ...this.savedDueDates };
+        this.originalPricing = { contractType: this.form.contractType, pricingMode: this.form.pricingMode, periodAmount: this.form.periodAmount };
         this.refreshPreview();
       },
       error: (e) => this.toast.error(errorMessage(e)),
@@ -354,7 +412,16 @@ export class ContractFormComponent {
 
   onHospitalChange() {}
 
+  // เปลี่ยนวันเริ่มหรือรอบการจ่าย งวดจะถูกตัดใหม่ วันที่แก้ไว้เดิมจึงไม่ตรงงวดแล้ว ล้างทิ้ง
+  onScheduleChange() {
+    this.savedDueDates = null;
+    this.billingOverrides.set({});
+    this.editingPeriodNo.set(null);
+    this.refreshPreview();
+  }
+
   refreshPreview() {
+    const requestNo = ++this.previewRequestNo;
     if (!this.form.startDate) {
       this.preview.set(null);
       return;
@@ -371,10 +438,13 @@ export class ContractFormComponent {
       })
       .subscribe({
         next: (pv) => {
+          if (requestNo !== this.previewRequestNo) return;
           this.preview.set(pv);
           this.syncOverrides(pv.periods);
         },
-        error: () => this.preview.set(null),
+        error: () => {
+          if (requestNo === this.previewRequestNo) this.preview.set(null);
+        },
       });
   }
 
@@ -423,13 +493,38 @@ export class ContractFormComponent {
     this.billingOverrides.set(next);
   }
 
+  // สัญญาเหมารายงวดต้องมีค่าเช่าต่องวด ยกเว้นสัญญาเก่าที่ไม่มีค่าเช่าอยู่แล้วและไม่ได้แก้ราคา
+  private missingPeriodAmount() {
+    if (this.isHire() || this.form.pricingMode !== 'FIXED' || Number(this.form.periodAmount) > 0) return false;
+    const o = this.originalPricing;
+    const unchanged = !!o && o.contractType === this.form.contractType && o.pricingMode === this.form.pricingMode
+      && Number(o.periodAmount || 0) === Number(this.form.periodAmount || 0);
+    return !unchanged;
+  }
+
+  // วันควรวางบิลที่ต้องส่งไปบันทึก รวมงวดที่ถูกคืนค่ากลับเป็นวันที่ระบบสร้างให้
+  private changedDueDates() {
+    const periods = this.preview()?.periods ?? [];
+    return periods
+      .filter((p) => this.isChanged(p) || (this.storedDueDates[p.period_no] && this.storedDueDates[p.period_no] !== this.billingDate(p)))
+      .map((p) => ({ periodNo: p.period_no, dueDate: this.billingDate(p) }));
+  }
+
   save() {
     if (!this.form.contractNo.trim()) {
       this.toast.error('กรุณากรอกเลขที่สัญญา / ใบสั่งซื้อ');
       return;
     }
+    if (!this.form.pickedGroup) {
+      this.toast.error('กรุณาเลือกหมวดหมู่สินค้า');
+      return;
+    }
     if (this.form.startDate && this.form.endDate && this.form.endDate < this.form.startDate) {
       this.toast.error('วันสิ้นสุดสัญญาต้องไม่อยู่ก่อนวันเริ่มสัญญา');
+      return;
+    }
+    if (this.missingPeriodAmount()) {
+      this.toast.error('กรุณากรอกค่าเช่าต่องวด');
       return;
     }
     const body: Record<string, unknown> = {
@@ -439,11 +534,11 @@ export class ContractFormComponent {
       startDate: this.form.startDate || null,
       endDate: this.form.endDate || null,
       whtRate: Number(this.form.whtRate) || 0,
-      periodAmount: this.form.pricingMode === 'FIXED' && this.form.periodAmount !== null ? this.netPrice() : null,
+      periodAmount: !this.isHire() && this.form.pricingMode === 'FIXED' && this.form.periodAmount !== null ? this.netPrice() : null,
       unitPrice: this.form.pricingMode === 'PAY_PER_USE' && this.form.unitPrice !== null ? this.netPrice() : null,
       unitName: this.form.pricingMode === 'PAY_PER_USE' ? this.form.unitName || 'หน่วย' : null,
       equipment: this.equipment().filter((e) => e.name.trim()).map((e) => ({ ...e, name: e.name.trim() })),
-      periodDueDates: Object.entries(this.billingOverrides()).map(([periodNo, dueDate]) => ({ periodNo: Number(periodNo), dueDate })),
+      periodDueDates: this.changedDueDates(),
     };
     this.saving.set(true);
     const id = this.id();

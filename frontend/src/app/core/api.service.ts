@@ -1,11 +1,12 @@
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpContext, HttpParams } from '@angular/common/http';
+import { SILENT_REQUEST } from './http-context';
 import { map, tap } from 'rxjs';
 import {
-  AuditLog, Category, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
+  AuditLog, Category, ProductItem, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
   AgingRow, GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Province, Region, RepArea, UninvoicedPeriod,
   UnpaidInvoice, User,
-  PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail,
+  PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail, NMA_CODE,
 } from './models';
 
 type Params = Record<string, string | number | boolean | null | undefined>;
@@ -61,8 +62,11 @@ export class ApiService {
   createInviteLink(id: string) {
     return this.http.post<{ token: string; expiresAt: string }>(`/api/master/users/${id}/invite-link`, {});
   }
+  // หน้าตั้งรหัสผ่านแสดงข้อความผิดพลาดเอง ไม่ต้องขึ้นแจ้งเตือนซ้ำ
   inviteInfo(token: string) {
-    return this.http.get<{ email: string; fullName: string; expiresAt: string }>(`/api/auth/invite/${encodeURIComponent(token)}`);
+    return this.http.get<{ email: string; fullName: string; expiresAt: string }>(`/api/auth/invite/${encodeURIComponent(token)}`, {
+      context: new HttpContext().set(SILENT_REQUEST, true),
+    });
   }
   setPasswordFromInvite(token: string, password: string) {
     return this.http.post<{ ok: boolean; email: string }>(`/api/auth/invite/${encodeURIComponent(token)}`, { password });
@@ -73,6 +77,22 @@ export class ApiService {
 
   categories() {
     return this.http.get<Category[]>('/api/master/categories');
+  }
+  // หมวดที่เลือกให้สัญญาหรือใบแจ้งหนี้ได้ ไม่รวมโคราช
+  pickableCategories() {
+    return this.categories().pipe(map((list) => list.filter((c) => c.code !== NMA_CODE)));
+  }
+  createCategory(body: unknown) {
+    return this.http.post<{ code: string }>('/api/master/categories', body);
+  }
+  updateCategory(code: string, body: unknown) {
+    return this.http.put<{ ok: boolean }>(`/api/master/categories/${encodeURIComponent(code)}`, body);
+  }
+  deleteCategory(code: string) {
+    return this.http.delete<{ ok: boolean }>(`/api/master/categories/${encodeURIComponent(code)}`);
+  }
+  productItems() {
+    return this.http.get<ProductItem[]>('/api/master/product-items');
   }
 
   // ---------- contracts ----------
@@ -97,9 +117,6 @@ export class ApiService {
       body,
       { params: force ? { force: 'true' } : {} },
     );
-  }
-  renewContract(id: string, body: unknown) {
-    return this.http.post<{ id: string; contractNo: string; periodCount: number }>(`/api/contracts/${id}/renew`, body);
   }
   updatePeriodDueDate(contractId: string, periodId: string, dueDate: string) {
     return this.http.patch<{ ok: boolean; dueDate: string }>(`/api/contracts/${contractId}/periods/${periodId}`, { dueDate });
@@ -244,7 +261,8 @@ export class ApiService {
   paymentTimeliness(params?: Params) {
     return this.http.get<PaymentTimeliness>('/api/reports/payment-timeliness', { params: toParams(params) });
   }
-  auditLogs(params?: Params) {
-    return this.http.get<AuditLog[]>('/api/reports/audit-logs', { params: toParams(params) });
+  // บันทึกการใช้งานทีละหน้า พร้อมจำนวนทั้งหมดตามตัวกรอง
+  auditLogPage(params: Params) {
+    return this.http.get<{ rows: AuditLog[]; total: number; page: number; pageSize: number }>('/api/reports/audit-logs', { params: toParams(params) });
   }
 }

@@ -36,7 +36,7 @@ const NAV_KEY = 'rds.nav';
         <nav class="nav" aria-label="เมนูหลัก">
           <div class="nav-label">งานประจำวัน</div>
           <a routerLink="/dashboard" title="ภาพรวม" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="dashboard"></svg><span>ภาพรวม</span></a>
-          <a routerLink="/contracts" title="สัญญาเช่า" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="contract"></svg><span>สัญญาเช่า</span></a>
+          <a routerLink="/contracts" title="สัญญา" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="contract"></svg><span>สัญญา</span></a>
           <a routerLink="/invoices" title="ใบแจ้งหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="invoice"></svg><span>ใบแจ้งหนี้</span></a>
           <a routerLink="/cheques" title="เช็ค / รับชำระ" [class.active]="onPaymentPage()" [attr.aria-current]="onPaymentPage() ? 'page' : null"><svg class="ic" appIcon="cheque"></svg><span>เช็ค / รับชำระ</span></a>
           <a routerLink="/receipts" title="ใบเสร็จ / ใบกำกับภาษี" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="receipt"></svg><span>ใบเสร็จ / ใบกำกับภาษี</span></a>
@@ -45,6 +45,8 @@ const NAV_KEY = 'rds.nav';
           <a routerLink="/reports" title="รายงานสรุปหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="pie"></svg><span>รายงานสรุปหนี้</span></a>
           <a routerLink="/invoice-report" title="รายงานใบแจ้งหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="report"></svg><span>รายงานใบแจ้งหนี้</span></a>
           <a routerLink="/payment-chart" title="กราฟการจ่ายเงิน" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="chart"></svg><span>กราฟการจ่ายเงิน</span></a>
+
+          <div class="nav-label">ตั้งค่าข้อมูล</div>
           <a routerLink="/hospitals" title="โรงพยาบาล" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="hospital"></svg><span>โรงพยาบาล</span></a>
           <a routerLink="/categories" title="หมวดหมู่สินค้า" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="tag"></svg><span>หมวดหมู่สินค้า</span></a>
 

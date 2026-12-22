@@ -1,55 +1,74 @@
-import { GROUPS, NMA_GROUP, OTHER_GROUP, classifyInvoice, isMainRental, isNma } from '../lib/invoice-group.js';
+import { GROUPS, NMA_GROUP, OTHER_GROUP, OUTSOURCE_GROUP, classifyInvoice, isNma } from '../lib/invoice-group.js';
 
 // ค่าจากปุ่มในหน้าเว็บ คู่กับประเภทของใบ ค่าอื่นคือรวมทุกใบ
 const DEAL_OF_TAB = { rent: 'RENT', sale: 'SALE', outsource: 'OUTSOURCE' };
 export const isDealTab = (tab) => Object.hasOwn(DEAL_OF_TAB, tab ?? '');
 
-// หมวดเดิมของสัญญา ใช้เมื่อสัญญายังไม่มีใบแจ้งหนี้ให้ดูรายละเอียดสินค้า
-const GROUP_OF_OLD_CATEGORY = { CR: 'DR/PACS', NMA: 'DR/PACS', DENTAL: 'DENTAL' };
-
 const UNKNOWN = { group: OTHER_GROUP, deal: 'SALE', nma: false };
+
+// สัญญาประเภทนี้เป็นการขาย สัญญาจ้างเป็นงานจ้าง ประเภทอื่นเป็นการเช่า
+export const SALE_CONTRACT_TYPES = ['SALE', 'PURCHASE_ORDER'];
+export const HIRE_CONTRACT_TYPE = 'HIRE';
 
 /** แยกหมวดและเช่าหรือขายของทุกใบ ไม่ขึ้นกับตัวกรอง หมวดของใบจะได้ไม่เปลี่ยนไปมา */
 export async function classifyInvoices(db) {
-  const [{ rows }, contracts] = await Promise.all([
+  const [{ rows }, contracts, saved] = await Promise.all([
     db.query(
-      `SELECT i.id, i.hospital_id, i.contract_id, h.name AS hospital_name, i.description, i.category_code
-         FROM invoices i JOIN hospitals h ON h.id = i.hospital_id`,
+      `SELECT i.id, i.hospital_id, i.contract_id, h.name AS hospital_name, h.is_nma, i.description,
+              i.import_batch, i.group_code, c.contract_type
+         FROM invoices i JOIN hospitals h ON h.id = i.hospital_id
+         LEFT JOIN contracts c ON c.id = i.contract_id`,
     ),
     db.query(
-      `SELECT c.id, c.title, c.category_code, h.name AS hospital_name
+      `SELECT c.id, c.title, c.group_code, h.name AS hospital_name, h.is_nma
          FROM contracts c JOIN hospitals h ON h.id = c.hospital_id`,
     ),
+    db.query('SELECT code, name, rule, is_system FROM product_groups ORDER BY sort_order, created_at'),
   ]);
-  const renterNames = [...new Set(rows.filter((r) => isMainRental(r.description)).map((r) => r.hospital_name))];
-  // โรงพยาบาลเดียวกันบางแห่งมีทั้งชื่อย่อและชื่อเต็ม จึงเทียบจากต้นชื่อ
-  const rentsMain = new Map();
+  // หมวดหมู่สินค้าที่เลือกในหน้าสัญญา
+  const pickedGroup = new Map(contracts.rows.filter((c) => c.group_code).map((c) => [c.id, c.group_code]));
   const byId = new Map();
   const byContract = new Map();
+  // ใบที่สร้างในเว็บใช้หมวดที่เลือกไว้ ใบจาก Access ใช้กฎอ่านข้อความแบบเดิม
+  const webInvoiceGroup = (r) => {
+    if (r.import_batch) return null;
+    // หมวดใช้หมวดของสัญญาก่อน แล้วจึงใช้หมวดที่เลือกในใบ
+    // ใบเก่าที่ยังไม่มีหมวดทั้งสองแบบ อ่านจากข้อความในใบแทน
+    const group = pickedGroup.get(r.contract_id) ?? r.group_code ?? classifyInvoice(r.description).group;
+    // ใบที่ผูกสัญญา เช่าขายหรืองานจ้างดูจากประเภทเอกสาร ใบที่ไม่ผูกดูจากข้อความ
+    if (group === OUTSOURCE_GROUP || r.contract_type === HIRE_CONTRACT_TYPE) return { group, deal: null };
+    if (r.contract_id) return { group, deal: SALE_CONTRACT_TYPES.includes(r.contract_type) ? 'SALE' : 'RENT' };
+    return { group, deal: classifyInvoice(r.description).deal ?? 'SALE' };
+  };
   for (const r of rows) {
-    if (!rentsMain.has(r.hospital_id)) {
-      rentsMain.set(r.hospital_id, renterNames.some((full) => full.startsWith(r.hospital_name.trim())));
-    }
-    const auto = classifyInvoice(r.description, rentsMain.get(r.hospital_id));
-    const nma = isNma({
-      categoryCode: r.category_code, hospitalName: r.hospital_name, description: r.description, group: auto.group,
-    });
+    const auto = webInvoiceGroup(r) ?? classifyInvoice(r.description);
+    const nma = isNma({ isNmaHospital: r.is_nma, hospitalName: r.hospital_name, description: r.description, group: auto.group });
     const found = { group: auto.group, deal: auto.deal, nma };
     byId.set(r.id, found);
     if (r.contract_id) byContract.set(r.contract_id, [...(byContract.get(r.contract_id) ?? []), found]);
   }
-  // สัญญาใช้หมวดของใบแจ้งหนี้ในสัญญา ถ้ายังไม่มีใบให้ดูจากชื่อสัญญา แล้วจึงดูหมวดเดิม
+  // สัญญาที่เลือกหมวดไว้ใช้หมวดนั้น ที่ยังไม่เลือกใช้หมวดของใบแจ้งหนี้ในสัญญา
+  // ถ้ายังไม่มีใบให้ดูชื่อสัญญา
   for (const c of contracts.rows) {
+    if (c.group_code) {
+      const nma = isNma({ isNmaHospital: c.is_nma, hospitalName: c.hospital_name, description: c.title, group: c.group_code });
+      byContract.set(c.id, [{ group: c.group_code, deal: null, nma }]);
+      continue;
+    }
     if (byContract.has(c.id)) continue;
     const fromTitle = classifyInvoice(`เช่า ${c.title ?? ''}`).group;
-    const nma = isNma({ categoryCode: c.category_code, hospitalName: c.hospital_name, description: c.title });
-    const group = fromTitle !== OTHER_GROUP ? fromTitle : GROUP_OF_OLD_CATEGORY[c.category_code] ?? OTHER_GROUP;
-    byContract.set(c.id, [{ group, deal: null, nma }]);
+    const nma = isNma({ isNmaHospital: c.is_nma, hospitalName: c.hospital_name, description: c.title });
+    byContract.set(c.id, [{ group: fromTitle, deal: null, nma }]);
   }
+  return { byId, byContract, groups: groupList(saved.rows) };
+}
+
+/** ชื่อและคำอธิบายหมวดที่แก้ไว้ในหน้าหมวดหมู่สินค้า ถ้ายังไม่มีในฐานข้อมูลใช้ค่าตั้งต้นในโค้ด */
+function groupList(saved) {
+  if (saved.length) return saved.map((g) => ({ code: g.code, name: g.name, rule: g.rule, isSystem: g.is_system }));
   // โคราช งานจ้าง และอื่นๆ อยู่ท้ายรายการตามลำดับนี้
   const tail = [NMA_GROUP, ...['OUTSOURCE', OTHER_GROUP].map((code) => GROUPS.find((g) => g.code === code))];
-  const groups = [...GROUPS.filter((g) => !tail.includes(g)), ...tail];
-  return { byId, byContract, groups };
+  return [...GROUPS.filter((g) => !tail.includes(g)), ...tail].map((g) => ({ ...g, isSystem: true }));
 }
 
 // ตัวเลือกหมวดเดียว คือชื่อหมวด หรือ NOT: ตามด้วยชื่อหมวด คือทุกหมวดยกเว้นหมวดนั้น
@@ -95,6 +114,13 @@ export function idFilters({ byId, byContract }, { tab, category } = {}) {
       ? [...byContract].filter(([, list]) => list.some(matches)).map(([id]) => id)
       : null,
   };
+}
+
+/** หมวดที่พบมากที่สุดของสัญญา ใช้เติมช่องหมวดหมู่ในหน้าแก้ไขสัญญาที่ยังไม่เคยเลือก */
+export function contractGroupOf({ byContract }, contractId) {
+  const counts = new Map();
+  for (const { group } of byContract.get(contractId) ?? []) counts.set(group, (counts.get(group) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
 /** หมวด เช่าหรือขาย และโคราช ของใบเดียว ส่งให้หน้าเว็บแสดง */

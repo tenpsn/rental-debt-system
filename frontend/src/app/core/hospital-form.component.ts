@@ -1,9 +1,9 @@
 import { Component, OnInit, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { finalize } from 'rxjs';
+import { Observable } from 'rxjs';
 import { ApiService } from './api.service';
 import { ToastService } from './toast.service';
-import { errorMessage } from './auth.interceptor';
+import { RequestService } from './request.service';
 import { Hospital } from './models';
 import { SearchOption, SearchSelectComponent } from './search-select.component';
 import { RepSelectComponent } from './ui.components';
@@ -41,6 +41,10 @@ import { ModalDirective } from './modal.directive';
           </div>
           <div class="field"><label>ที่อยู่</label><textarea rows="2" [(ngModel)]="form.address"></textarea></div>
           <div class="field"><label>เลขประจำตัวผู้เสียภาษี</label><input [(ngModel)]="form.taxId" (input)="keepDigits($event)" inputmode="numeric" placeholder="13 หลัก" /></div>
+          <label class="nma-check">
+            <input type="checkbox" [(ngModel)]="form.isNma" />
+            <span><b>อยู่ในกลุ่ม NMA (โคราช)</b><br><span class="small muted">ใบแจ้งหนี้ทุกใบของโรงพยาบาลนี้จะนับในกลุ่ม NMA ด้วย</span></span>
+          </label>
         </div>
         <div class="modal-foot">
           <button class="btn" (click)="closed.emit()">ยกเลิก</button>
@@ -49,6 +53,10 @@ import { ModalDirective } from './modal.directive';
       </div>
     </div>
   `,
+  styles: [`
+    .nma-check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+    .nma-check input { width: auto; margin-top: 4px; }
+  `],
 })
 export class HospitalFormComponent implements OnInit {
   // โรงพยาบาลที่จะแก้ไข ถ้าไม่ใส่คือเพิ่มใหม่
@@ -60,6 +68,7 @@ export class HospitalFormComponent implements OnInit {
 
   private api = inject(ApiService);
   private toast = inject(ToastService);
+  private request = inject(RequestService);
   // ภาคแสดงต่อท้ายชื่อจังหวัด ระบบใส่ภาคให้เองตอนบันทึก
   readonly provinceOptions = signal<SearchOption[]>([]);
   readonly busy = signal(false);
@@ -68,6 +77,7 @@ export class HospitalFormComponent implements OnInit {
     code: '', name: '', hospitalType: '', province: null as string | null,
     repId: null as string | null,
     contactName: '', contactPhone: '', contactEmail: '', address: '', taxId: '',
+    isNma: false,
   };
 
   ngOnInit(): void {
@@ -85,6 +95,7 @@ export class HospitalFormComponent implements OnInit {
         repId: h.repId,
         contactName: h.contactName ?? '', contactPhone: h.contactPhone ?? '', contactEmail: h.contactEmail ?? '',
         address: h.address ?? '', taxId: h.taxId ?? '',
+        isNma: h.isNma,
       };
     } else {
       this.form.name = this.initialName();
@@ -105,14 +116,11 @@ export class HospitalFormComponent implements OnInit {
     if (this.busy()) return;
     const h = this.hospital();
     const body = { ...this.form, name: this.form.name.trim() };
-    this.busy.set(true);
-    const req = h ? this.api.updateHospital(h.id, body) : this.api.createHospital(body);
-    req.pipe(finalize(() => this.busy.set(false))).subscribe({
-      next: (res) => {
-        this.toast.success(h ? 'บันทึกข้อมูลแล้ว' : 'เพิ่มโรงพยาบาลแล้ว');
-        this.saved.emit(h ? h.id : (res as { id: string }).id);
-      },
-      error: (e) => this.toast.error(errorMessage(e)),
+    const req: Observable<unknown> = h ? this.api.updateHospital(h.id, body) : this.api.createHospital(body);
+    this.request.run(req, {
+      busy: this.busy,
+      success: h ? 'บันทึกข้อมูลแล้ว' : 'เพิ่มโรงพยาบาลแล้ว',
+      done: (res) => this.saved.emit(h ? h.id : (res as { id: string }).id),
     });
   }
 }

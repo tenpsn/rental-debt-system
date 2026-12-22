@@ -9,7 +9,7 @@ import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
 import { AttachmentActions, AttachmentCardComponent } from '../core/attachment-card.component';
 import { errorMessage } from '../core/auth.interceptor';
-import { Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
+import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
 import { collectedPercent, invoiceStateLabel, CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, percent, thaiDate, thaiDateShort, todayIso, round2 } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
@@ -49,7 +49,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
             <button class="btn primary" (click)="openDelivery()">+ บันทึกการจัดส่ง</button>
           }
           @if (auth.canCancelInvoice() && i.status !== 'CANCELLED') {
-            <button class="btn danger" (click)="cancel()">ยกเลิกใบแจ้งหนี้</button>
+            <button class="btn danger" (click)="cancel()" [disabled]="busy()">ยกเลิกใบแจ้งหนี้</button>
           }
         </div>
       </div>
@@ -243,7 +243,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
             @if (!edit.contractId) {
               <div class="field">
                 <label>ชื่อลูกค้า</label>
-                <app-search-select [(ngModel)]="edit.hospitalId" (ngModelChange)="loadLinkContracts()" [disabled]="i.chequeReceivedAmount > 0"
+                <app-search-select [(ngModel)]="edit.hospitalId" (ngModelChange)="onEditHospitalChange()" [disabled]="i.chequeReceivedAmount > 0"
                                    [options]="hospitalOptions()" [allowEmpty]="false" />
               </div>
             }
@@ -268,6 +268,15 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                 {{ edit.contractId ? 'ผูกกับสัญญาแล้วจะใช้เครดิตเทอมของสัญญา และคำนวณวันครบกำหนดใหม่' : 'ถอดออกจากสัญญาแล้วจะใช้เครดิตเทอมของใบนี้ ถ้าไม่ได้กรอกไว้ใช้ 30 วัน' }}
               </div>
             }
+            @if (needsGroup(i)) {
+              <div class="field">
+                <label>หมวดหมู่สินค้า *</label>
+                <select [(ngModel)]="edit.pickedGroup">
+                  <option value="" disabled hidden>— เลือกหมวดหมู่ —</option>
+                  @for (g of pickableGroups(); track g.code) { <option [value]="g.code">{{ g.code }} · {{ g.name }}</option> }
+                </select>
+              </div>
+            }
             <div class="field"><label>รายละเอียดสินค้า</label><input [(ngModel)]="edit.description" /></div>
             <div class="grid grid-2">
               <div class="field"><label>งวดที่</label><input [(ngModel)]="edit.periodLabel" placeholder="9/26" /></div>
@@ -281,7 +290,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
             </div>
             <div class="grid grid-3">
               <div class="field">
-                <label>Total with VAT</label>
+                <label>ยอดรวม VAT</label>
                 <input type="number" min="0" step="0.01" [(ngModel)]="edit.totalAmount" [disabled]="i.chequeReceivedAmount > 0 || !!i.usageQty" />
               </div>
               <div class="field">
@@ -417,8 +426,19 @@ export class InvoiceDetailComponent {
   edit = {
     invoiceNo: '', issueDate: '' as string | null, hospitalId: '', description: '', periodLabel: '',
     sellerId: null as string | null, totalAmount: 0, vatRate: 7, whtRate: 0, note: '',
-    contractId: null as string | null, periodId: null as string | null,
+    contractId: null as string | null, periodId: null as string | null, pickedGroup: '',
   };
+  // หมวดที่เลือกให้ใบได้ ไม่รวมโคราชเพราะระบบดูจากชื่อโรงพยาบาลเอง
+  readonly pickableGroups = signal<Category[]>([]);
+
+  // ใบที่สร้างในเว็บ ไม่ผูกสัญญาหรือสัญญายังไม่มีหมวด ต้องเลือกหมวดในใบ
+  needsGroup(i: InvoiceDetail): boolean {
+    if (i.fromAccess) return false;
+    const contractId = this.edit.contractId;
+    if (!contractId) return true;
+    if (contractId === i.contractId) return !i.contractGroup;
+    return !this.linkContracts().find((c) => c.id === contractId)?.pickedGroup;
+  }
   // สัญญาของลูกค้าและงวดที่เลือกผูกได้ ในหน้าต่างแก้ไข
   readonly linkContracts = signal<Contract[]>([]);
   readonly linkPeriodList = signal<Period[]>([]);
@@ -513,7 +533,11 @@ export class InvoiceDetailComponent {
       note: i.note ?? '',
       contractId: i.contractId,
       periodId: i.periodId,
+      pickedGroup: i.pickedGroup ?? '',
     };
+    if (!this.pickableGroups().length) {
+      this.api.pickableCategories().subscribe((list) => this.pickableGroups.set(list));
+    }
     this.linkContracts.set([]);
     this.linkPeriodList.set([]);
     this.loadLinkContracts();
@@ -542,6 +566,14 @@ export class InvoiceDetailComponent {
     });
   }
 
+  // เปลี่ยนลูกค้าแล้ว สัญญาเดิมเป็นของลูกค้าเก่า ล้างออกให้เลือกสัญญาของลูกค้าใหม่
+  onEditHospitalChange() {
+    this.edit.contractId = null;
+    this.edit.periodId = null;
+    this.linkPeriodList.set([]);
+    this.loadLinkContracts();
+  }
+
   // เปลี่ยนสัญญาแล้ว ล้างงวดเดิม และโหลดงวดของสัญญาใหม่
   onLinkContractChange() {
     this.edit.periodId = null;
@@ -557,11 +589,19 @@ export class InvoiceDetailComponent {
       this.toast.error('กรุณากรอกเลขที่ IV');
       return;
     }
+    // บังคับเลือกหมวดเฉพาะตอนเปลี่ยนหมวดหรือเปลี่ยนสัญญา เหมือนฝั่งเซิร์ฟเวอร์
+    const linkChanged = (e.contractId || null) !== (i.contractId || null) || (e.periodId || null) !== (i.periodId || null);
+    const groupChanged = (e.pickedGroup || null) !== (i.pickedGroup ?? null);
+    if ((linkChanged || groupChanged) && this.needsGroup(i) && !e.pickedGroup) {
+      this.toast.error('กรุณาเลือกหมวดหมู่สินค้า');
+      return;
+    }
     const body: Record<string, unknown> = {};
     if (e.invoiceNo.trim() !== i.invoiceNo) body['invoiceNo'] = e.invoiceNo.trim();
+    if (groupChanged) body['pickedGroup'] = e.pickedGroup || null;
     const text = (v: string) => v.trim() || null;
     if ((e.issueDate || null) !== (i.issueDate || null)) body['issueDate'] = e.issueDate || null;
-    if (!e.contractId && e.hospitalId !== i.hospitalId) body['hospitalId'] = e.hospitalId;
+    if (e.hospitalId !== i.hospitalId) body['hospitalId'] = e.hospitalId;
     if ((e.contractId || null) !== (i.contractId || null)) body['contractId'] = e.contractId || null;
     if ((e.periodId || null) !== (i.periodId || null)) body['periodId'] = e.periodId || null;
     if (text(e.description) !== (i.description ?? null)) body['description'] = text(e.description);
@@ -569,7 +609,9 @@ export class InvoiceDetailComponent {
     if (e.sellerId !== i.sellerId) body['sellerId'] = e.sellerId;
     if (text(e.note) !== (i.note ?? null)) body['note'] = text(e.note);
     if (Number(e.totalAmount) !== Number(i.totalAmount)) body['totalAmount'] = Number(e.totalAmount);
-    if (Number(e.vatRate) !== Number(i.vatRate ?? 7)) body['vatRate'] = Number(e.vatRate);
+    // ช่อง VAT ว่าง ถือว่าไม่ได้แก้ ไม่ส่งเป็นศูนย์
+    const vatFilled = e.vatRate !== null && e.vatRate !== undefined && String(e.vatRate) !== '';
+    if (vatFilled && Number(e.vatRate) !== Number(i.vatRate ?? 7)) body['vatRate'] = Number(e.vatRate);
     if (Number(e.whtRate) !== Number(i.whtRate || 0)) body['whtRate'] = Number(e.whtRate);
     // เปลี่ยนอัตรา VAT อย่างเดียว ให้คงยอดรวมเดิมไว้ แล้วถอด VAT ใหม่
     if (body['vatRate'] !== undefined && body['totalAmount'] === undefined) body['totalAmount'] = Number(e.totalAmount);
@@ -592,8 +634,11 @@ export class InvoiceDetailComponent {
   }
 
   cancel() {
+    if (this.busy()) return;
     if (!confirm('ยืนยันการยกเลิกใบแจ้งหนี้ใบนี้')) return;
     this.request.run(this.api.cancelInvoice(this.id()), {
+      busy: this.busy,
+
       success: 'ยกเลิกใบแจ้งหนี้แล้ว',
       done: () => this.detail.reload(),
     });

@@ -4,7 +4,7 @@ import { authorize } from '../middleware/auth.js';
 import { createReportsService } from '../services/reports.js';
 import { classifyInvoices, idFilters, isDealTab } from '../services/invoice-deal.js';
 import { docKey, lookupDocRefs } from '../lib/doc-ref.js';
-import { Filters } from '../lib/query.js';
+import { Filters, paginate } from '../lib/query.js';
 
 function filtersFrom(req) {
   const f = {
@@ -86,12 +86,15 @@ export default function reportRoutes(db) {
         .eq('entity_type', req.query.entity_type)
         .eq('action', req.query.action)
         .search(req.query.search, ['actor_email', 'entity_id']);
-      const { rows } = await db.query(
-        `SELECT id, actor_email, action, entity_type, entity_id, payload, ip_address, created_at
-           FROM audit_logs WHERE ${where.join(' AND ')}
-          ORDER BY created_at DESC`,
+      // ส่งทีละหน้าพร้อมจำนวนทั้งหมด บันทึกมีมาก ไม่ส่งทั้งตารางทีเดียว
+      const filterSql = `FROM audit_logs WHERE ${where.join(' AND ')}`;
+      const { rows, ...pageInfo } = await paginate(db, {
+        selectSql: `SELECT id, actor_email, action, entity_type, entity_id, payload, ip_address, created_at
+           ${filterSql} ORDER BY created_at DESC, id DESC`,
+        countSql: `SELECT count(*)::int AS n ${filterSql}`,
         params,
-      );
+        query: req.query,
+      });
       // บันทึกไฟล์แนบรุ่นเก่าไม่ได้เก็บเลขที่เอกสาร ให้หาจากเอกสารที่ยังอยู่
       const missing = rows
         .filter((r) => r.entity_type === 'ATTACHMENT' && r.payload?.entityId && !r.payload.docNo)
@@ -102,8 +105,9 @@ export default function reportRoutes(db) {
         const ref = refs.get(docKey(r.payload.entityType, r.payload.entityId));
         if (ref) r.payload = { ...r.payload, docNo: ref };
       }
-      res.json(
-        rows.map((r) => ({
+      res.json({
+        ...pageInfo,
+        rows: rows.map((r) => ({
           id: Number(r.id),
           actorEmail: r.actor_email,
           action: r.action,
@@ -113,7 +117,7 @@ export default function reportRoutes(db) {
           ipAddress: r.ip_address,
           createdAt: r.created_at,
         })),
-      );
+      });
     }),
   );
 

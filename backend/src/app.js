@@ -27,7 +27,7 @@ const DUPLICATE_MESSAGES = {
   uq_allocation: 'ตัดชำระใบแจ้งหนี้ใบเดียวกันซ้ำในเช็คเดียวกันไม่ได้',
   uq_invoice_active_period: 'งวดนี้ออกใบแจ้งหนี้ไปแล้ว',
   uq_contract_period: 'งวดนี้มีอยู่ในสัญญาแล้ว',
-  product_categories_pkey: 'รหัสหมวดหมู่นี้มีอยู่แล้ว',
+  product_groups_pkey: 'รหัสหมวดหมู่นี้มีอยู่แล้ว',
   receipts_receipt_no_key: 'เลขที่ใบเสร็จนี้มีอยู่แล้ว',
   uq_receipt_item_active_invoice: 'ใบแจ้งหนี้นี้ออกใบเสร็จไปแล้ว',
 };
@@ -101,6 +101,13 @@ export function createApp(db) {
     if (err?.code === 'LIMIT_FILE_SIZE') {
       return res.status(413).json({
         error: { code: 'FILE_TOO_LARGE', message: `ไฟล์ใหญ่เกิน ${config.maxUploadMb} MB` },
+        requestId: req.id,
+      });
+    }
+    // ไฟล์ที่ส่งมาผิดแบบอื่น เช่น หลายไฟล์เกินไปหรือชื่อช่องไม่ถูก
+    if (err?.name === 'MulterError') {
+      return res.status(400).json({
+        error: { code: 'BAD_UPLOAD', message: 'ไฟล์ที่ส่งมาไม่ถูกต้อง กรุณาเลือกไฟล์ใหม่ครั้งละหนึ่งไฟล์' },
         requestId: req.id,
       });
     }

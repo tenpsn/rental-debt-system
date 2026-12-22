@@ -5,7 +5,8 @@ import { AuthService } from './auth.service';
 export const authGuard: CanActivateFn = (_route, state) => {
   const auth = inject(AuthService);
   const router = inject(Router);
-  if (!auth.isLoggedIn()) return router.createUrlTree(['/login']);
+  // จำหน้าที่จะเปิดไว้ เข้าสู่ระบบแล้วจะพากลับมาหน้านี้
+  if (!auth.isLoggedIn()) return router.createUrlTree(['/login'], { queryParams: { returnUrl: state.url } });
   // token หมดอายุแล้ว ไม่ต้องเปิดหน้าแล้วค่อยเด้งออก
   if (auth.isTokenExpired()) {
     auth.logout(false);
@@ -14,29 +15,16 @@ export const authGuard: CanActivateFn = (_route, state) => {
   return true;
 };
 
-export const adminGuard: CanActivateFn = () => {
-  const auth = inject(AuthService);
-  const router = inject(Router);
-  return auth.isAdmin() ? true : router.createUrlTree(['/dashboard']);
-};
+// สร้างตัวกันหน้าตามสิทธิ์ ถ้าไม่มีสิทธิ์จะพาไปหน้าที่กำหนด
+function roleGuard(allowed: (auth: AuthService) => boolean, fallbackUrl: string): CanActivateFn {
+  return () => (allowed(inject(AuthService)) ? true : inject(Router).createUrlTree([fallbackUrl]));
+}
+
+// หน้าผู้ใช้งานและบันทึกการใช้งาน เปิดได้เฉพาะผู้ดูแลระบบ
+export const adminGuard = roleGuard((auth) => auth.isAdmin(), '/dashboard');
 
 // หน้าสร้างสัญญา เปิดได้เฉพาะคนที่มีสิทธิ์แก้สัญญา
-export const editorGuard: CanActivateFn = () => {
-  const auth = inject(AuthService);
-  const router = inject(Router);
-  return auth.canEdit() ? true : router.createUrlTree(['/contracts']);
-};
+export const editorGuard = roleGuard((auth) => auth.canEdit(), '/contracts');
 
 // หน้าบันทึกใบแจ้งหนี้ เปิดได้เฉพาะคนที่มีสิทธิ์ออกใบแจ้งหนี้
-export const invoiceGuard: CanActivateFn = () => {
-  const auth = inject(AuthService);
-  const router = inject(Router);
-  return auth.canInvoice() ? true : router.createUrlTree(['/invoices']);
-};
-
-// หน้าบันทึกการใช้งาน เปิดได้ทั้งผู้ดูแลระบบและผู้จัดการ
-export const auditGuard: CanActivateFn = () => {
-  const auth = inject(AuthService);
-  const router = inject(Router);
-  return auth.canViewAudit() ? true : router.createUrlTree(['/dashboard']);
-};
+export const invoiceGuard = roleGuard((auth) => auth.canInvoice(), '/invoices');

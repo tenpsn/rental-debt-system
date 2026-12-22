@@ -7,7 +7,7 @@ import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { DealKey, TimelinessHospital, TimelinessInvoice } from '../core/models';
-import { MONTH_BUCKETS, MONTH_BUCKET_ORDER, MonthBucket, bucketOfMonths } from '../core/format';
+import { MONTH_BUCKETS, MONTH_BUCKET_ORDER, MonthBucket, bucketOfMonths, todayIso } from '../core/format';
 import { ListLoader } from '../core/page-helpers';
 import { DealTabsComponent } from '../core/deal-tabs.component';
 import { AreaFilterComponent, RepProvinceFilter, hospitalsOf } from '../core/rep-province-filter';
@@ -173,11 +173,11 @@ interface Tooltip { x: number; y: number; title: string; lines: string[] }
             <span class="small muted">สัญญา</span>
             <select style="width:auto;min-width:180px" [ngModel]="contractNo()" (ngModelChange)="contractNo.set($event)">
               <option [ngValue]="null">
-                <span class="opt-text">ทุกสัญญา<span class="opt-sub"> {{ contractOptions().length | number }} สัญญา</span></span>
+                <span class="opt-text">ทุกสัญญา<span class="opt-sub"> {{ contractCount() | number }} สัญญา</span></span>
               </option>
               @for (c of contractOptions(); track c.contractNo) {
                 <option [ngValue]="c.contractNo">
-                  <span class="opt-text">{{ c.contractNo }}<span class="opt-sub"> {{ c.count | number }} งวด</span></span>
+                  <span class="opt-text">{{ c.contractNo || 'ไม่ผูกสัญญา' }}<span class="opt-sub"> {{ c.count | number }} งวด</span></span>
                 </option>
               }
             </select>
@@ -278,7 +278,7 @@ export class PaymentChartComponent {
   // สรุปความเร็วการจ่ายของทุกโรงพยาบาล นับเป็นวันจากวันออกใบถึงวันที่ชำระครบ
   // ใบที่ค้างเลยกำหนดนับถึงวันนี้ ใบที่ยังไม่ถึงกำหนดไม่นับ
   readonly rankAll = computed(() => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIso();
     const stats = new Map<string, { days: number[]; overdue: number; oldest: number }>();
     for (const inv of this.invoices()) {
       const st = stats.get(inv.hospitalId) ?? { days: [], overdue: 0, oldest: 0 };
@@ -375,14 +375,16 @@ export class PaymentChartComponent {
   readonly contractNo = signal<string | null>(null);
   readonly hospitalInvoices = computed(() => this.invoices().filter((i) => i.hospitalId === this.selectedId()));
   // รายชื่อสัญญาของโรงพยาบาลที่เลือก พร้อมจำนวนงวด ใช้ในช่องเลือกสัญญา
+  // ใบที่ไม่ผูกสัญญารวมเป็นตัวเลือกเดียว ใช้ค่าว่างแทนเลขสัญญา
   readonly contractOptions = computed(() => {
     const counts = new Map<string, number>();
-    for (const i of this.hospitalInvoices()) counts.set(i.contractNo, (counts.get(i.contractNo) ?? 0) + 1);
+    for (const i of this.hospitalInvoices()) counts.set(i.contractNo ?? '', (counts.get(i.contractNo ?? '') ?? 0) + 1);
     return [...counts].map(([contractNo, count]) => ({ contractNo, count }));
   });
+  readonly contractCount = computed(() => this.contractOptions().filter((c) => c.contractNo).length);
   readonly selectedInvoices = computed(() => {
     const no = this.contractNo();
-    return no ? this.hospitalInvoices().filter((i) => i.contractNo === no) : this.hospitalInvoices();
+    return no === null ? this.hospitalInvoices() : this.hospitalInvoices().filter((i) => (i.contractNo ?? '') === no);
   });
 
   // ความยาวแท่งเทียบกับโรงพยาบาลที่มีงวดมากที่สุด ในหน้าที่แสดงอยู่

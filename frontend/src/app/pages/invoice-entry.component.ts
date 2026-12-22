@@ -6,10 +6,11 @@ import { finalize } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { ToastService } from '../core/toast.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { Contract, Hospital, Period, User } from '../core/models';
-import { baht, todayIso, round2, withVat } from '../core/format';
+import { Category, Contract, Hospital, Period, User } from '../core/models';
+import { baht, todayIso, round2, round4, withVat } from '../core/format';
 import { DateInputComponent } from '../core/date-input.component';
 import { ActiveSwitchComponent } from '../core/ui.components';
+import { SuggestGroup, SuggestInputComponent, productItemGroups } from '../core/suggest-input.component';
 
 // หนึ่งแถวในตารางกรอก เหมือนหนึ่งแถวในฟอร์ม INV ของ Access
 interface EntryRow {
@@ -30,14 +31,14 @@ interface EntryRow {
   paymentTermDays: number;
   sellerId: string | null;
   note: string;
+  // หมวดหมู่สินค้า ใช้เมื่อไม่ผูกสัญญาหรือสัญญายังไม่มีหมวด
+  pickedGroup: string;
 }
-
-const round4 = (v: number) => Math.round(v * 10000) / 10000;
 
 @Component({
   selector: 'app-invoice-entry',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ActiveSwitchComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ActiveSwitchComponent, SuggestInputComponent],
   template: `
     <div class="page-head">
       <div>
@@ -53,9 +54,6 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
       </div>
     </div>
 
-    <datalist id="customer-list">
-      @for (h of hospitals(); track h.id) { <option [value]="h.name"></option> }
-    </datalist>
 
     @for (r of rows; track $index; let i = $index) {
       <div class="card entry-card" [class.entry-error]="errorRow() === i">
@@ -78,14 +76,13 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
             </div>
             <div class="field span-2">
               <label>ชื่อลูกค้า</label>
-              <input [(ngModel)]="r.customerName" list="customer-list" placeholder="พิมพ์เพื่อค้นหา"
-                     (ngModelChange)="onCustomerChange(r)"
-                     [class.invalid]="r.customerName && !hospitalIdOf(r)" />
+              <app-suggest-input [(value)]="r.customerName" (valueChange)="onCustomerChange(r)" [groups]="customerGroups()"
+                                 placeholder="พิมพ์เพื่อค้นหา" [class.invalid]="r.customerName && !hospitalIdOf(r)" />
             </div>
 
             <div class="field span-2">
               <label>รายละเอียดสินค้า</label>
-              <input [(ngModel)]="r.description" placeholder="เช่น เช่า PACS ประจำเดือน ก.ย.69" />
+              <app-suggest-input [(value)]="r.description" [groups]="itemGroups()" placeholder="เลือกหรือพิมพ์รายการ" />
             </div>
             <div class="field span-2">
               <label>ผู้ขาย</label>
@@ -104,6 +101,15 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
                 }
               </select>
             </div>
+            @if (needsGroup(r)) {
+              <div class="field span-2">
+                <label>หมวดหมู่สินค้า *</label>
+                <select [(ngModel)]="r.pickedGroup" [class.invalid]="errorRow() === i && !r.pickedGroup">
+                  <option value="" disabled hidden>— เลือกหมวดหมู่ —</option>
+                  @for (g of pickableGroups(); track g.code) { <option [value]="g.code">{{ g.code }} · {{ g.name }}</option> }
+                </select>
+              </div>
+            }
             <div class="field">
               <label>งวดที่</label>
               @if (r.contractId) {
@@ -170,7 +176,7 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
     .entry-card .card-head h2 { font-size: 15px; }
     .entry-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 14px; }
     .entry-grid .span-2 { grid-column: span 2; }
-    .entry-grid input.invalid { border-color: var(--red); background: var(--red-soft); }
+    .entry-grid input.invalid, .entry-grid select.invalid { border-color: var(--red); background: var(--red-soft); }
     .hint { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
     .summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
     .summary-figures { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px; font-size: 13px; color: var(--muted); }
@@ -188,10 +194,17 @@ const round4 = (v: number) => Math.round(v * 10000) / 10000;
 })
 export class InvoiceEntryComponent {
   private api = inject(ApiService);
+  // สินค้าจากหน้าหมวดหมู่สินค้า เป็นตัวเลือกช่องรายละเอียดสินค้า
+  // เลือกแล้วไม่ได้ตั้งหมวดให้ใบ หมวดเลือกเองหรือใช้ของสัญญา
+  readonly itemGroups = signal<SuggestGroup[]>([]);
   private toast = inject(ToastService);
   private router = inject(Router);
 
   readonly hospitals = signal<Hospital[]>([]);
+  // ชื่อลูกค้าที่ใช้งานอยู่ เป็นตัวเลือกช่องชื่อลูกค้า
+  readonly customerGroups = signal<SuggestGroup[]>([]);
+  // หมวดที่เลือกให้ใบได้ ไม่รวมโคราชเพราะระบบดูจากชื่อโรงพยาบาลเอง
+  readonly pickableGroups = signal<Category[]>([]);
   readonly contracts = signal<Contract[]>([]);
   readonly users = signal<User[]>([]);
   readonly busy = signal(false);
@@ -202,6 +215,8 @@ export class InvoiceEntryComponent {
   rows: EntryRow[] = [this.blankRow()];
 
   private hospitalByName = new Map<string, Hospital>();
+  // ลูกค้าล่าสุดของแต่ละแถว ใช้ดูว่าเปลี่ยนลูกค้าจริงหรือไม่
+  private readonly rowHospital = new WeakMap<EntryRow, string | null>();
   // งวดของแต่ละสัญญา โหลดครั้งเดียวตอนเลือกสัญญา
   private readonly periodsByContract = signal<Record<string, Period[]>>({});
 
@@ -219,10 +234,13 @@ export class InvoiceEntryComponent {
   constructor() {
     this.api.hospitals().subscribe((list) => {
       this.hospitals.set(list.filter((h) => h.isActive !== false));
+      this.customerGroups.set([{ group: '', options: this.hospitals().map((h) => ({ label: h.name })) }]);
       this.hospitalByName = new Map(list.map((h) => [h.name.trim(), h]));
     });
     this.api.contracts({ status: 'ACTIVE' }).subscribe((list) => this.contracts.set(list));
     this.api.users().subscribe((list) => this.users.set(list));
+    this.api.productItems().subscribe((list) => this.itemGroups.set(productItemGroups(list)));
+    this.api.pickableCategories().subscribe((list) => this.pickableGroups.set(list));
   }
 
   private blankRow(from?: EntryRow): EntryRow {
@@ -241,7 +259,14 @@ export class InvoiceEntryComponent {
       paymentTermDays: from && !from.contractId ? from.paymentTermDays : 30,
       sellerId: null,
       note: '',
+      pickedGroup: '',
     };
+  }
+
+  // ไม่ผูกสัญญา หรือสัญญายังไม่มีหมวด ต้องเลือกหมวดในใบ
+  needsGroup(r: EntryRow): boolean {
+    if (!r.contractId) return true;
+    return !this.contracts().find((c) => c.id === r.contractId)?.pickedGroup;
   }
 
   hospitalIdOf(r: EntryRow): string | null {
@@ -253,34 +278,47 @@ export class InvoiceEntryComponent {
     return id ? this.contracts().filter((c) => c.hospitalId === id) : [];
   }
 
-  // เลือกลูกค้าแล้ว ใส่ผู้ขายเป็นผู้แทนที่ดูแลลูกค้ารายนั้นให้ก่อน
+  // เปลี่ยนลูกค้าแล้ว ล้างสัญญาที่เป็นของลูกค้าเดิม และใช้ผู้แทนของลูกค้าใหม่เป็นผู้ขาย
   onCustomerChange(r: EntryRow) {
     const h = this.hospitalByName.get(r.customerName.trim());
+    const hospitalId = h?.id ?? null;
+    if (this.rowHospital.get(r) === hospitalId) return;
+    this.rowHospital.set(r, hospitalId);
     if (r.contractId && !this.contractsOf(r).some((c) => c.id === r.contractId)) {
       r.contractId = null;
-      r.vatRate = 7;
-      r.whtRate = 0;
+      this.resetContractValues(r, null);
     }
-    if (h && !r.sellerId && h.repId) r.sellerId = h.repId;
+    if (h) r.sellerId = h.repId ?? null;
   }
 
-  // เลือกสัญญาแล้ว ใช้หมวดหมู่ของสัญญาถ้ายังไม่ได้เลือก และเลือกงวดแรกที่ยังไม่ออกใบแจ้งหนี้ให้
-  onContractChange(r: EntryRow) {
+  // ล้างค่าที่มาจากสัญญาเดิม ทั้งยอดเงิน งวด VAT หัก ณ ที่จ่าย และเครดิตเทอม
+  private resetContractValues(r: EntryRow, c: Contract | null) {
     r.periodId = null;
-    const c = this.contracts().find((x) => x.id === r.contractId);
+    r.periodLabel = '';
+    r.enteredAmount = null;
+    r.includesVat = false;
     r.vatRate = c ? Number(c.vatRate) : 7;
     r.whtRate = c ? Number(c.whtRate) : 0;
+    r.paymentTermDays = c ? Number(c.paymentTermDays) : 30;
+  }
+
+  // เลือกสัญญาแล้ว ล้างยอดของสัญญาเดิม และเลือกงวดแรกที่ยังไม่ออกใบแจ้งหนี้ให้
+  onContractChange(r: EntryRow) {
+    const c = this.contracts().find((x) => x.id === r.contractId) ?? null;
+    this.resetContractValues(r, c);
     if (!c) return;
-    r.paymentTermDays = Number(c.paymentTermDays);
     const pick = () => {
+      // ระหว่างรอโหลดงวด ผู้ใช้อาจเปลี่ยนสัญญาไปแล้ว ไม่ต้องเติมค่าของสัญญาเก่า
+      if (r.contractId !== c.id) return;
       const first = this.periodsOf(r)[0];
-      if (first && r.contractId === c.id) {
+      if (first) {
         r.periodId = first.id;
         this.onPeriodChange(r);
       } else if (r.enteredAmount === null && c.periodAmount) {
         this.fillContractAmount(r, c, c.periodAmount);
       }
     };
+
     if (this.periodsByContract()[c.id]) {
       pick();
       return;
@@ -366,7 +404,9 @@ export class InvoiceEntryComponent {
         ? 'ไม่พบชื่อลูกค้านี้ในระบบ ให้เลือกจากรายการ หรือเพิ่มที่หน้าโรงพยาบาลก่อน'
         : !r.enteredAmount || r.enteredAmount <= 0
           ? 'กรุณากรอกยอดเงิน'
-          : '';
+          : this.needsGroup(r) && !r.pickedGroup
+            ? 'กรุณาเลือกหมวดหมู่สินค้า'
+            : '';
       if (problem) {
         this.errorRow.set(this.rows.indexOf(r));
         this.toast.error(`ใบที่ ${this.rows.indexOf(r) + 1}: ${problem}`);
@@ -389,6 +429,7 @@ export class InvoiceEntryComponent {
       vatRate: Number(r.vatRate) || 0,
       whtRate: Number(r.whtRate) || 0,
       sellerId: r.sellerId,
+      pickedGroup: this.needsGroup(r) ? r.pickedGroup : null,
       paymentTermDays: r.contractId ? null : Number(r.paymentTermDays) || 0,
       note: r.note.trim() || null,
     }));

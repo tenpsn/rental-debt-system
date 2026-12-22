@@ -1,10 +1,11 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { Pager, PagerComponent } from '../core/pager.component';
 import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
+import { AuthService } from '../core/auth.service';
 import { Region, User } from '../core/models';
 import { ROLE_LABEL, ROLE_TONE, thaiDateTime } from '../core/format';
 import { ListLoader } from '../core/page-helpers';
@@ -79,7 +80,7 @@ import { ModalDirective } from '../core/modal.directive';
             <div class="grid grid-2">
               <div class="field">
                 <label>บทบาท</label>
-                <select [(ngModel)]="form.role">
+                <select [(ngModel)]="form.role" [disabled]="isSelf()" [title]="isSelf() ? 'เปลี่ยนบทบาทของตัวเองไม่ได้' : ''">
                   <option value="REP">ผู้แทนพื้นที่</option>
                   <option value="ACCOUNTING">ฝ่ายบัญชี</option>
                   <option value="MANAGER">ผู้จัดการ</option>
@@ -107,8 +108,13 @@ import { ModalDirective } from '../core/modal.directive';
                 </div>
               }
             </div>
-            <app-active-switch [(on)]="form.isActive" label="เปิดใช้งานบัญชี"
-                               onText="ผู้ใช้นี้เข้าสู่ระบบได้" offText="ปิดอยู่ ผู้ใช้นี้เข้าสู่ระบบไม่ได้" />
+            <!-- ปิดบัญชีของตัวเองไม่ได้ จะได้ไม่ล็อกตัวเองออกจากระบบ -->
+            @if (isSelf()) {
+              <div class="small muted">นี่คือบัญชีของคุณ เปลี่ยนบทบาทหรือปิดบัญชีของตัวเองไม่ได้</div>
+            } @else {
+              <app-active-switch [(on)]="form.isActive" label="เปิดใช้งานบัญชี"
+                                 onText="ผู้ใช้นี้เข้าสู่ระบบได้" offText="ปิดอยู่ ผู้ใช้นี้เข้าสู่ระบบไม่ได้" />
+            }
           </div>
           <div class="modal-foot">
             <button class="btn" (click)="formOpen.set(false)">ยกเลิก</button>
@@ -153,6 +159,7 @@ export class UsersComponent {
   private api = inject(ApiService);
   private toast = inject(ToastService);
   private request = inject(RequestService);
+  private auth = inject(AuthService);
 
   readonly users = signal<User[]>([]);
   // แบ่งรายการในตารางเป็นหน้า หน้าละ 10 รายการ
@@ -161,6 +168,8 @@ export class UsersComponent {
   readonly regions = signal<Region[]>([]);
   readonly formOpen = signal(false);
   readonly editingId = signal<string | null>(null);
+  // กำลังแก้บัญชีของตัวเองอยู่หรือไม่
+  readonly isSelf = computed(() => !!this.editingId() && this.editingId() === this.auth.user()?.id);
   // ลิงก์ตั้งรหัสผ่านที่เพิ่งสร้าง แสดงให้ผู้ดูแลคัดลอกไปส่ง
   readonly inviteLink = signal<{ url: string; email: string; fullName: string; expiresAt: string } | null>(null);
 

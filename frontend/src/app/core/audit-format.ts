@@ -50,7 +50,7 @@ const FIELD_LABEL: Record<string, string> = {
   equipmentList: 'รายการเครื่อง', regenerated: 'สร้างงวดใหม่',
   name: 'ชื่อ', code: 'รหัส', rule: 'มีอะไรบ้าง', province: 'จังหวัด', hospitalType: 'ประเภท',
   contactName: 'ผู้ประสานงาน', contactPhone: 'โทรศัพท์ผู้ประสานงาน', contactEmail: 'อีเมลผู้ประสานงาน', address: 'ที่อยู่',
-  fullName: 'ชื่อ', email: 'อีเมล', role: 'ตำแหน่ง', phone: 'โทรศัพท์', isActive: 'สถานะ',
+  fullName: 'ชื่อ', email: 'อีเมล', role: 'ตำแหน่ง', phone: 'โทรศัพท์', isActive: 'สถานะ', isNma: 'กลุ่ม NMA',
   sortOrder: 'ลำดับการแสดง', categoryCode: 'หมวดหมู่สินค้า', taxId: 'เลขประจำตัวผู้เสียภาษี', description: 'รายละเอียด',
   paidAmount: 'จำนวนเงิน', paymentMethod: 'วิธีชำระ', paidOn: 'วันที่รับชำระ', reference: 'เลขอ้างอิง', expiresAt: 'ใช้ลิงก์ได้ถึง', cancelReason: 'เหตุผลที่ยกเลิก',
   periodLabel: 'งวด', periodStart: 'วันเริ่มงวด', periodEnd: 'วันสิ้นสุดงวด', vatAmount: 'VAT', whtFlag: 'มีหัก ณ ที่จ่าย',
@@ -60,7 +60,7 @@ const FIELD_LABEL: Record<string, string> = {
 const HIDDEN = new Set([
   'id', 'invoiceId', 'invoice_id', 'entityId', 'entity_id', 'hospitalId', 'hospital_id', 'contractId', 'contract_id',
   'periodId', 'period_id', 'periodIds', 'recorded_by', 'created_at', 'updated_at', 'uploaded_by', 'receivedBy',
-  'password', 'stored_name', 'docNo', 'regionId', 'repId', 'sellerId', 'renewalOfId', 'invoiceIds', 'equipment', 'invoices', 'allocations', 'deleted', 'before', 'after',
+  'password', 'stored_name', 'docNo', 'regionId', 'repId', 'sellerId', 'invoiceIds', 'equipment', 'invoices', 'allocations', 'deleted', 'before', 'after',
 ]);
 
 const MONEY = new Set(['amount', 'paidAmount', 'vat', 'total', 'totalAmount', 'vatAmount', 'allocatedTotal', 'outstandingBefore', 'periodAmount', 'unitPrice']);
@@ -89,7 +89,7 @@ function formatValue(key: string, value: unknown): string {
   if (key === 'expiresAt') return thaiDateTime(String(value));
   if (key === 'role') return ROLE_LABEL[String(value)] ?? String(value);
   if (key === 'isActive') return value ? 'ใช้งาน' : 'ปิดใช้งาน';
-  if (key === 'regenerated' || key === 'priceIncludesVat' || key === 'whtFlag') return value ? 'ใช่' : 'ไม่';
+  if (key === 'regenerated' || key === 'priceIncludesVat' || key === 'whtFlag' || key === 'isNma') return value ? 'ใช่' : 'ไม่';
   if (typeof value === 'string' && ISO_DATE.test(value.slice(0, 10)) && value.length <= 10) return thaiDate(value);
   if (typeof value === 'object') return '';
   return String(value);
