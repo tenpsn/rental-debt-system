@@ -277,9 +277,32 @@ CREATE TABLE IF NOT EXISTS invoices (
 CREATE INDEX IF NOT EXISTS idx_invoices_contract ON invoices(contract_id);
 CREATE INDEX IF NOT EXISTS idx_invoices_hospital ON invoices(hospital_id);
 CREATE INDEX IF NOT EXISTS idx_invoices_issue ON invoices(issue_date);
--- 1 งวด ออกใบแจ้งหนี้ได้ 1 ใบ (ยกเลิกแล้วออกใหม่ได้)
-CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_active_period
-  ON invoices(period_id) WHERE status <> 'CANCELLED' AND period_id IS NOT NULL;
+-- ใบที่ออกแทนใบเดิมตอนยกเลิกหรือลดหนี้ ชี้กลับไปที่ใบเดิม
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS replaces_invoice_id UUID REFERENCES invoices(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_invoices_replaces ON invoices(replaces_invoice_id);
+-- ยอดที่ลดหนี้แล้ว รวม VAT และก่อน VAT ยอดของใบเดิมไม่ถูกแก้
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS credit_total NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS credit_net NUMERIC(16,4) NOT NULL DEFAULT 0;
+-- 1 งวด ออกใบแจ้งหนี้ได้ 1 ใบ ยกเลิกแล้วออกใหม่ได้
+-- ยกเว้นใบที่ออกแทนใบเดิม แบ่งเป็นหลายใบในงวดเดียวกันได้
+DROP INDEX IF EXISTS uq_invoice_active_period;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_single_period
+  ON invoices(period_id) WHERE status <> 'CANCELLED' AND period_id IS NOT NULL AND replaces_invoice_id IS NULL;
+
+-- ใบลดหนี้ ออกจากใบแจ้งหนี้ 1 ใบ ลดเต็มยอดหรือบางส่วนก็ได้
+CREATE TABLE IF NOT EXISTS credit_notes (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  credit_note_no  TEXT NOT NULL UNIQUE,
+  invoice_id      UUID NOT NULL REFERENCES invoices(id) ON DELETE RESTRICT,
+  issue_date      DATE NOT NULL,
+  reason          TEXT NOT NULL,
+  amount          NUMERIC(16,4) NOT NULL,
+  vat_amount      NUMERIC(16,4) NOT NULL DEFAULT 0,
+  total_amount    NUMERIC(14,2) NOT NULL CHECK (total_amount > 0),
+  created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_credit_notes_invoice ON credit_notes(invoice_id);
 
 -- รายการสินค้าของใบแจ้งหนี้ ใบเก่าและใบจาก Access ไม่มีรายการ ใช้ข้อความรายละเอียดแทน
 CREATE TABLE IF NOT EXISTS invoice_items (
@@ -555,7 +578,7 @@ SELECT
   (COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount)::numeric(14,2)   AS cleared_amount,
   (COALESCE(chq.allocated, 0) + COALESCE(oth.paid, 0))::numeric(14,2)               AS cheque_received_amount,
   -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้ว เงินโอน และยอดหัก ณ ที่จ่าย
-  (i.total_amount - COALESCE(chq.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
+  (i.total_amount - i.credit_total - COALESCE(chq.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
   -- วันที่โรงพยาบาลได้รับครั้งแรก และขั้นตอนการส่งล่าสุด
   deliv.hospital_received_on,
   deliv.delivery_stage,
@@ -563,8 +586,8 @@ SELECT
   COALESCE(att.attachment_count, 0) AS attachment_count,
   CASE
     WHEN i.status = 'CANCELLED' THEN 'CANCELLED'
-    WHEN COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'PAID'
-    WHEN COALESCE(chq.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'AWAITING_CLEARANCE'
+    WHEN COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount - i.credit_total THEN 'PAID'
+    WHEN COALESCE(chq.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount - i.credit_total THEN 'AWAITING_CLEARANCE'
     -- ชำระบางส่วน นับเฉพาะเงินที่เข้าแล้ว ถ้ามีแค่เช็คที่ยังไม่เข้า ถือว่ารอเงินเข้า
     WHEN COALESCE(chq.cleared, 0) + COALESCE(oth.paid, 0) > 0 THEN 'PARTIAL'
     WHEN COALESCE(chq.allocated, 0) > 0 THEN 'AWAITING_CLEARANCE'
@@ -574,7 +597,7 @@ SELECT
   COALESCE(GREATEST(CURRENT_DATE - i.due_date, 0), 0) AS days_overdue,
   u.full_name AS rep_name,
   -- ยอดที่ยังรับเช็คมาตัดได้ นับเช็คที่รับแล้วทุกใบที่ยังไม่เด้ง กันตัดชำระซ้ำ
-  (i.total_amount - COALESCE(chq.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
+  (i.total_amount - i.credit_total - COALESCE(chq.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
   i.description, i.period_label,
   -- ผู้ขาย ใช้ผู้ใช้ที่เลือกไว้ก่อน ถ้าไม่มีใช้ชื่อที่พิมพ์มาจาก Access แล้วจึงใช้ผู้แทนของลูกค้า
   i.seller_id, COALESCE(s.full_name, i.seller_name, u.full_name) AS seller_name,
@@ -583,7 +606,11 @@ SELECT
   oth.last_paid_on,
   c.title AS contract_title, c.group_code AS contract_group,
   i.wht_flag, i.contract_name AS contract_name_text, i.status_text,
-  i.category_text, i.import_batch, i.group_code
+  i.category_text, i.import_batch, i.group_code,
+  -- ยอดที่ลดหนี้แล้ว และยอดของใบหลังหักใบลดหนี้
+  i.credit_total,
+  (i.amount - i.credit_net) AS billed_net,
+  (i.total_amount - i.credit_total) AS billed_total
 FROM invoices i
 JOIN hospitals h ON h.id = i.hospital_id
 LEFT JOIN users u ON u.id = h.rep_id

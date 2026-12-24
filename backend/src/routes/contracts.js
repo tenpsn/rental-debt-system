@@ -9,7 +9,7 @@ import { assertPickableGroup } from '../lib/checks.js';
 import { round2 } from '../lib/numbers.js';
 import { insertItems, itemsLog, itemsSchema, itemsTotal, listItems, netOf, replaceItems } from '../lib/items.js';
 import {
-  regeneratePeriods, buildPeriods, openEndDate, syncPeriods, PERIOD_HAS_INVOICE,
+  regeneratePeriods, buildPeriods, openEndDate, syncPeriods, PERIOD_AVERAGE, PERIOD_HAS_INVOICE,
 } from '../services/periods.js';
 import { HIRE_CONTRACT_TYPE, classifyInvoices, contractGroupOf } from '../services/invoice-deal.js';
 import { OUTSOURCE_GROUP } from '../lib/invoice-group.js';
@@ -233,7 +233,7 @@ export default function contractRoutes(db) {
               WHERE cp.contract_id = c.id
            ) per ON TRUE
            LEFT JOIN LATERAL (
-             SELECT SUM(v.total_amount) AS invoiced_amount,
+             SELECT SUM(v.billed_total) AS invoiced_amount,
                     SUM(v.cleared_amount - v.wht_amount) AS collected_amount,
                     SUM(v.wht_amount) AS wht_total,
                     SUM(v.outstanding_amount) AS outstanding_amount
@@ -286,19 +286,19 @@ export default function contractRoutes(db) {
 
       const [periods, equipment, estimate] = await Promise.all([
         db.query(
-          `SELECT cp.*, v.id AS invoice_id, v.invoice_no, v.amount AS invoice_amount, v.total_amount, v.outstanding_amount,
+          `SELECT cp.*, v.id AS invoice_id, v.invoice_no, v.billed_net AS invoice_amount, v.billed_total AS total_amount, v.outstanding_amount,
                   v.payment_state, v.hospital_received_on, v.delivery_stage, v.days_overdue, v.cheque_received_amount, v.cleared_amount - v.wht_amount AS cash_amount, v.wht_amount,
                   v.due_date AS invoice_due_date,
                   (cp.due_date < CURRENT_DATE AND v.id IS NULL) AS is_overdue_uninvoiced
              FROM contract_periods cp
              LEFT JOIN v_invoice_receivable v ON v.period_id = cp.id AND v.status <> 'CANCELLED'
             WHERE cp.contract_id = $1
-            ORDER BY cp.period_no`,
+            ORDER BY cp.period_no, v.created_at, v.invoice_no`,
           [req.params.id],
         ),
         listItems(db, 'contract', req.params.id),
         db.query(
-          `SELECT AVG(amount) AS avg_amount FROM invoices WHERE contract_id = $1 AND status <> 'CANCELLED'`,
+          `SELECT ${PERIOD_AVERAGE} AS avg_amount FROM invoices i WHERE i.contract_id = $1 AND i.status <> 'CANCELLED'`,
           [req.params.id],
         ),
       ]);
@@ -313,6 +313,10 @@ export default function contractRoutes(db) {
         Math.round(rows.reduce((total, row) => total + Number(row[key] || 0), 0) * 100) / 100;
       const invoicedRows = periods.rows.filter((p) => p.invoice_id);
       const uninvoicedRows = periods.rows.filter((p) => !p.invoice_id);
+      // งวดที่แบ่งออกหลายใบมีหลายแถว รวมให้เหลืองวดละแถว
+      const rowsOfPeriod = new Map();
+      for (const p of periods.rows) rowsOfPeriod.set(p.id, [...(rowsOfPeriod.get(p.id) ?? []), p]);
+      const periodGroups = [...rowsOfPeriod.values()];
       const uninvoicedDueDates = uninvoicedRows.map((p) => p.due_date).filter(Boolean).sort();
 
       // สัญญาที่ยังไม่เคยเลือกหมวด ส่งหมวดที่ระบบจัดไว้ไปเติมในหน้าแก้ไข
@@ -325,8 +329,8 @@ export default function contractRoutes(db) {
         hospitalAddress: contract.hospital_address,
         hospitalTaxId: contract.hospital_tax_id,
         hospitalContactName: contract.hospital_contact_name,
-        totalPeriods: periods.rowCount,
-        invoicedPeriods: invoicedRows.length,
+        totalPeriods: periodGroups.length,
+        invoicedPeriods: periodGroups.length - uninvoicedRows.length,
         invoicedAmount: sumBy(invoicedRows, 'total_amount'),
         invoicedNetAmount: sumBy(invoicedRows, 'invoice_amount'),
         collectedAmount: sumBy(invoicedRows, 'cash_amount'),
@@ -334,7 +338,7 @@ export default function contractRoutes(db) {
         outstandingAmount: sumBy(invoicedRows, 'outstanding_amount'),
         remainingValue: estimatedRemaining(uninvoicedRows),
         nextDueDate: uninvoicedDueDates[0] || null,
-        periods: periods.rows.map((p) => ({
+        periods: periodGroups.map(([p, ...others]) => ({
           id: p.id,
           periodNo: p.period_no,
           periodStart: p.period_start,
@@ -352,6 +356,14 @@ export default function contractRoutes(db) {
           deliveryStage: p.delivery_stage,
           daysOverdue: Number(p.days_overdue || 0),
           isOverdueUninvoiced: p.is_overdue_uninvoiced,
+          // ใบอื่นในงวดเดียวกัน มีเมื่อยกเลิกแล้วออกใบใหม่มากกว่า 1 ใบ
+          otherInvoices: others.map((o) => ({
+            invoiceId: o.invoice_id,
+            invoiceNo: o.invoice_no,
+            totalAmount: o.total_amount,
+            paymentState: o.payment_state,
+            deliveryStage: o.delivery_stage,
+          })),
         })),
         equipment,
       });

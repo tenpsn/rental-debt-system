@@ -15,6 +15,7 @@ import { ItemRow, ItemRowsComponent, blankItem, filledItems, hasUnnamedItem, ite
 import { collectedPercent, invoiceStateLabel, CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, itemLine, percent, thaiDate, thaiDateShort, todayIso, round2, withVat } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
 import { detailLoader } from '../core/page-helpers';
+import { InvoiceCancelComponent } from './invoice-cancel.component';
 import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core/ui.components';
 
 @Component({
@@ -22,7 +23,7 @@ import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core
   standalone: true,
   imports: [
     CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, SearchSelectComponent, AttachmentCardComponent,
-    KpiComponent, LoadStateComponent, ItemRowsComponent, ActiveSwitchComponent,
+    KpiComponent, LoadStateComponent, ItemRowsComponent, ActiveSwitchComponent, InvoiceCancelComponent,
   ],
   template: `
     @if (inv(); as i) {
@@ -50,7 +51,7 @@ import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core
             <button class="btn primary" (click)="openDelivery()">+ บันทึกการจัดส่ง</button>
           }
           @if (auth.canCancelInvoice() && i.status !== 'CANCELLED') {
-            <button class="btn danger" (click)="cancel()" [disabled]="busy()">ยกเลิกใบแจ้งหนี้</button>
+            <button class="btn danger" (click)="openCancel(i)">ยกเลิกใบแจ้งหนี้</button>
           }
         </div>
       </div>
@@ -60,7 +61,7 @@ import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core
              [meta]="'ก่อน VAT ' + baht4(i.amount) + ' · VAT ' + baht4(i.vatAmount)"></div>
         <div class="kpi green" app-kpi label="รับชำระแล้ว (เงินเข้าแล้ว)" [value]="baht(i.clearedAmount - i.whtAmount)">
           <div class="meta">
-            {{ percent(collectedPercent(i.clearedAmount - i.whtAmount, i.totalAmount, i.whtAmount)) }} ของใบนี้
+            {{ percent(collectedPercent(i.clearedAmount - i.whtAmount, i.totalAmount - i.creditTotal, i.whtAmount)) }} ของใบนี้
             @if (i.whtAmount) { · หัก ณ ที่จ่าย {{ baht(i.whtAmount) }} }
             @if (pendingCheque(i) > 0) { · เช็ครอเงินเข้า {{ baht(pendingCheque(i)) }} }
           </div>
@@ -70,6 +71,41 @@ import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core
              [value]="i.dueDate ? thaiDate(i.dueDate) : 'รอส่งถึง'"
              [meta]="!i.dueDate ? 'นับเครดิตเทอมเมื่อถึงโรงพยาบาล' : i.daysOverdue > 0 ? 'เกินกำหนด ' + i.daysOverdue + ' วัน' : 'ยังไม่เกินกำหนด'"></div>
       </div>
+
+      @if (i.creditNotes.length || i.replacesInvoice || i.replacedBy.length) {
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-head">
+            <h2>ใบลดหนี้และใบที่เกี่ยวข้อง</h2>
+            @if (i.creditTotal) { <span class="small muted">ลดหนี้รวม {{ baht(i.creditTotal, 2) }}</span> }
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>เอกสาร</th><th>เลขที่</th><th>รายละเอียด</th><th class="num">ยอดรวม VAT</th><th></th></tr></thead>
+              <tbody>
+                <ng-template #relatedRow let-r let-label="label">
+                  <tr>
+                    <td>{{ label }}</td>
+                    <td><a class="mono" [routerLink]="['/invoices', r.id]">{{ r.invoiceNo }}</a></td>
+                    <td class="small muted">{{ r.status === 'CANCELLED' ? 'ยกเลิกแล้ว' : 'ยังใช้งาน' }}</td>
+                    <td class="num">{{ baht(r.totalAmount, 2) }}</td><td></td>
+                  </tr>
+                </ng-template>
+                @if (i.replacesInvoice; as r) { <ng-container *ngTemplateOutlet="relatedRow; context: { $implicit: r, label: 'ออกแทนใบเดิม' }" /> }
+                @for (c of i.creditNotes; track c.id) {
+                  <tr>
+                    <td>ใบลดหนี้</td>
+                    <td class="mono">{{ c.creditNoteNo }}</td>
+                    <td class="small">{{ thaiDate(c.issueDate) }} · {{ c.reason }}</td>
+                    <td class="num">{{ baht(c.totalAmount, 2) }}</td>
+                    <td class="num"><a class="btn sm" target="_blank" rel="noopener" [routerLink]="['/print/credit-note', i.id, c.id]">พิมพ์ใบลดหนี้</a></td>
+                  </tr>
+                }
+                @for (r of i.replacedBy; track r.id) { <ng-container *ngTemplateOutlet="relatedRow; context: { $implicit: r, label: 'ใบใหม่' }" /> }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      }
 
       <div class="grid" style="grid-template-columns:1.35fr 1fr;align-items:start;margin-bottom:14px">
         <div class="card">
@@ -335,6 +371,10 @@ import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core
       </div>
     }
 
+    @if (cancelOpen() && inv(); as i) {
+      <app-invoice-cancel [invoice]="i" (closed)="cancelOpen.set(false)" (saved)="cancelOpen.set(false); detail.reload()" />
+    }
+
     @if (deliveryOpen()) {
       <div class="modal-backdrop" appModal (dismiss)="deliveryOpen.set(false)">
         <div class="modal" (click)="$event.stopPropagation()">
@@ -416,12 +456,14 @@ export class InvoiceDetailComponent {
   readonly detail = detailLoader(this.id, (id) => this.api.invoice(id), {
     reset: () => {
       this.deliveryOpen.set(false);
+      this.cancelOpen.set(false);
       this.delivery = this.blankDelivery();
     },
   });
   readonly inv = this.detail.data;
   readonly deliveryOpen = signal(false);
   readonly editOpen = signal(false);
+  readonly cancelOpen = signal(false);
   readonly users = signal<User[]>([]);
   readonly hospitals = signal<Hospital[]>([]);
   readonly hospitalOptions = computed(() => toHospitalOptions(this.hospitals()));
@@ -492,7 +534,7 @@ export class InvoiceDetailComponent {
   // งวดที่ยังไม่มีใบแจ้งหนี้ รวมงวดที่ใบนี้ผูกอยู่แล้ว
   readonly linkPeriods = computed(() => {
     const id = this.inv()?.id;
-    return this.linkPeriodList().filter((p) => !p.invoiceId || p.invoiceId === id);
+    return this.linkPeriodList().filter((p) => !p.invoiceId || p.invoiceId === id || p.otherInvoices.some((o) => o.invoiceId === id));
   });
 
   readonly baht = baht;
@@ -701,14 +743,11 @@ export class InvoiceDetailComponent {
     });
   }
 
-  cancel() {
-    if (this.busy()) return;
-    if (!confirm('ยืนยันการยกเลิกใบแจ้งหนี้ใบนี้')) return;
-    this.request.run(this.api.cancelInvoice(this.id()), {
-      busy: this.busy,
-
-      success: 'ยกเลิกใบแจ้งหนี้แล้ว',
-      done: () => this.detail.reload(),
-    });
+  openCancel(i: InvoiceDetail) {
+    if (i.chequeReceivedAmount > 0) {
+      this.toast.error('ใบแจ้งหนี้นี้มีการรับชำระแล้ว ต้องยกเลิกรายการรับชำระก่อน');
+      return;
+    }
+    this.cancelOpen.set(true);
   }
 }

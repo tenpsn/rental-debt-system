@@ -22,6 +22,16 @@ export function readPage(query, fallbackSize = 10, maxSize = 200) {
   return { page, pageSize, offset: (page - 1) * pageSize };
 }
 
+// ลำดับของหน้ารายการ columns คือชื่อในคำขอคู่กับคอลัมน์จริง ต้องมี issueDate
+// ไม่ได้เลือกหรือชื่อไม่รู้จัก เรียงใบล่าสุดก่อน แถวที่ไม่มีค่าอยู่ท้ายเสมอ
+export function listOrder(columns, noColumn, { sort, dir }) {
+  const latest = columns.issueDate;
+  const column = Object.hasOwn(columns, sort ?? '') ? columns[sort] : latest;
+  const direction = dir === 'asc' ? 'ASC' : 'DESC';
+  if (column === latest) return `${latest} ${direction} NULLS LAST, ${noColumn} ${direction}`;
+  return `${column} ${direction} NULLS LAST, ${latest} DESC NULLS LAST, ${noColumn} DESC`;
+}
+
 // ดึงข้อมูลทีละหน้าพร้อมจำนวนทั้งหมด selectSql ต้องเรียงลำดับไว้แล้ว
 // countSql ต้องคืนคอลัมน์ชื่อ n
 export async function paginate(db, { selectSql, countSql, params, query, mapRow = (row) => row }) {

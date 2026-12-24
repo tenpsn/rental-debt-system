@@ -25,3 +25,15 @@ export const mapAllocation = (a) => ({
   paymentState: a.payment_state,
   amount: a.amount,
 });
+
+// ใบลดหนี้หนึ่งใบ ใช้ทั้งหน้าใบแจ้งหนี้และหน้ารวมใบลดหนี้
+export const mapCreditNote = (c) => ({
+  id: c.id,
+  creditNoteNo: c.credit_note_no,
+  issueDate: c.issue_date,
+  reason: c.reason,
+  amount: c.amount,
+  vatAmount: c.vat_amount,
+  totalAmount: c.total_amount,
+  createdByName: c.created_by_name,
+});

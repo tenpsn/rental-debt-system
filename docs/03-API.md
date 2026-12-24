@@ -95,10 +95,15 @@ token จะใช้ไม่ได้ทันทีเมื่อผู้�
 | GET | `/invoices/:id` | ทุกคน (REP เฉพาะพื้นที่) | รายละเอียด + ประวัติส่ง + เช็ค + ไฟล์แนบ |
 | POST | `/invoices` | ADMIN, MANAGER, ACCOUNTING | ออกใบแจ้งหนี้ (ดู body ด้านล่าง) |
 | PATCH | `/invoices/:id` | ADMIN, MANAGER, ACCOUNTING | แก้ `{invoiceNo?, note?, usageQty?, ...}` |
-| POST | `/invoices/:id/cancel` | ADMIN, MANAGER, ACCOUNTING | ยกเลิกใบแจ้งหนี้ |
+| POST | `/invoices/:id/cancel` | ADMIN, MANAGER, ACCOUNTING | ยกเลิกใบแจ้งหนี้ พร้อมออกใบลดหนี้และใบใหม่แทน |
 | POST | `/invoices/:id/deliveries` | ทุกคน (REP เฉพาะพื้นที่) | บันทึกการจัดส่ง |
 | DELETE | `/invoices/:invoiceId/deliveries/:deliveryId` | ADMIN, MANAGER | ลบประวัติการจัดส่งที่ไม่ถูกต้อง |
 
+- `POST /invoices/:id/cancel` ส่ง `{creditNote?: {creditNoteNo, issueDate, reason, totalAmount}, newInvoices?: [{invoiceNo, issueDate, totalAmount}]}` ใบใหม่ไม่เกิน 4 ใบ ไม่ส่งอะไรเลยคือยกเลิกอย่างเดียว
+  - ถ้า `creditNote.totalAmount` น้อยกว่ายอดที่เหลือของใบ ใบเดิมไม่ถูกยกเลิก ตอบ `cancelled: false` และค้างส่วนที่เหลือ
+  - ตอบ `{ok, cancelled, newInvoices: [{id, invoiceNo, totalAmount}]}` ผิดข้อไหนจะไม่บันทึกเลยทั้งหมด
+- `GET /credit-notes?search&hospital_id&province&rep_id&date_from&date_to&sort&dir&page&page_size` ทุกคน (REP เห็นเฉพาะพื้นที่) ตอบ `{rows, total, page, pageSize, sums: {amount, vatAmount, totalAmount}}` โดย `sums` รวมทุกใบตามตัวกรอง
+- `GET /invoices/:id` มี `creditTotal`, `creditNotes`, `replacesInvoice` และ `replacedBy`
 - `invoiceNo` ผู้ใช้พิมพ์เอง บังคับส่งตอนสร้าง ห้ามซ้ำกับใบอื่นรวมใบที่ยกเลิก ถ้าซ้ำตอบ 409 แก้ผ่าน PATCH ได้
 
 ค่า `sort` (ใช้เมื่อส่ง `page_size`): `issueDate` (ค่าเริ่มต้น), `dueDate`, `totalAmount`, `outstandingAmount`, `daysOverdue` ส่วน `dir`: `asc` หรือ `desc` (ค่าเริ่มต้น)

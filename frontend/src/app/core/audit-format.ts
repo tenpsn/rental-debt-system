@@ -53,6 +53,7 @@ const FIELD_LABEL: Record<string, string> = {
   fullName: 'ชื่อ', email: 'อีเมล', role: 'ตำแหน่ง', phone: 'โทรศัพท์', isActive: 'สถานะ', isNma: 'กลุ่ม NMA',
   sortOrder: 'ลำดับการแสดง', categoryCode: 'หมวดหมู่สินค้า', taxId: 'เลขประจำตัวผู้เสียภาษี', description: 'รายละเอียด',
   paidAmount: 'จำนวนเงิน', paymentMethod: 'วิธีชำระ', paidOn: 'วันที่รับชำระ', reference: 'เลขอ้างอิง', expiresAt: 'ใช้ลิงก์ได้ถึง', cancelReason: 'เหตุผลที่ยกเลิก',
+  creditNoteNo: 'เลขที่ใบลดหนี้', creditTotal: 'ยอดลดหนี้', creditReason: 'เหตุผลที่ลดหนี้', remainingAmount: 'ยอดคงเหลือของใบเดิม', replacesInvoiceNo: 'ออกแทนใบ',
   periodLabel: 'งวด', periodStart: 'วันเริ่มงวด', periodEnd: 'วันสิ้นสุดงวด', vatAmount: 'VAT', whtFlag: 'มีหัก ณ ที่จ่าย',
 };
 
@@ -63,7 +64,7 @@ const HIDDEN = new Set([
   'password', 'stored_name', 'docNo', 'regionId', 'repId', 'sellerId', 'invoiceIds', 'equipment', 'invoices', 'allocations', 'deleted', 'before', 'after',
 ]);
 
-const MONEY = new Set(['amount', 'paidAmount', 'vat', 'total', 'totalAmount', 'vatAmount', 'allocatedTotal', 'outstandingBefore', 'periodAmount', 'unitPrice']);
+const MONEY = new Set(['amount', 'paidAmount', 'vat', 'total', 'totalAmount', 'vatAmount', 'allocatedTotal', 'outstandingBefore', 'periodAmount', 'unitPrice', 'creditTotal', 'remainingAmount']);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatValue(key: string, value: unknown): string {

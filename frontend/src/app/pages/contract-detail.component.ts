@@ -181,6 +181,10 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                     @if (p.invoiceNo) {
                       <a class="mono" [routerLink]="['/invoices', p.invoiceId]">{{ p.invoiceNo }}</a>
                       <div class="small muted">{{ baht(p.totalAmount) }}</div>
+                      @for (o of p.otherInvoices; track o.invoiceId) {
+                        <a class="mono" [routerLink]="['/invoices', o.invoiceId]">{{ o.invoiceNo }}</a>
+                        <div class="small muted">{{ baht(o.totalAmount) }} · {{ stateLabel(o.paymentState, o.deliveryStage) }}</div>
+                      }
                     } @else if (p.isOverdueUninvoiced) {
                       <span class="chip amber">เลยกำหนดวางบิล</span>
                     } @else {

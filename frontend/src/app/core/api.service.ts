@@ -6,7 +6,7 @@ import {
   AuditLog, Category, ProductItem, Cheque, ChequeDetail, LedgerRow, PaymentDetail, PaymentListRow, Contract, ContractDetail, DeliveryCoverageRow,
   AgingRow, GroupRow, Hospital, Invoice, InvoiceDetail, Overview, Province, Region, RepArea, UninvoicedPeriod,
   UnpaidInvoice, User,
-  PaymentTimeliness, EligibleInvoice, Receipt, ReceiptDetail, NMA_CODE,
+  PaymentTimeliness, CreditNoteRow, EligibleInvoice, Receipt, ReceiptDetail, NMA_CODE,
 } from './models';
 
 type Params = Record<string, string | number | boolean | null | undefined>;
@@ -158,8 +158,9 @@ export class ApiService {
   cancelPayment(id: string, reason: string) {
     return this.http.post<{ ok: boolean }>(`/api/payments/${id}/cancel`, { reason });
   }
-  cancelInvoice(id: string) {
-    return this.http.post(`/api/invoices/${id}/cancel`, {});
+  // ยกเลิกใบแจ้งหนี้ พร้อมใบลดหนี้และใบใหม่ที่ออกแทน
+  cancelInvoice(id: string, body: unknown) {
+    return this.http.post<{ ok: boolean; cancelled: boolean; newInvoices: { id: string; invoiceNo: string }[] }>(`/api/invoices/${id}/cancel`, body);
   }
   addDelivery(invoiceId: string, body: unknown) {
     return this.http.post<{ id: string }>(`/api/invoices/${invoiceId}/deliveries`, body);
@@ -183,6 +184,13 @@ export class ApiService {
   }
 
   // ---------- receipts ----------
+  // ใบลดหนี้ทีละหน้า พร้อมยอดรวมของทุกใบตามตัวกรอง
+  creditNotePage(params: Params) {
+    return this.http.get<{
+      rows: CreditNoteRow[]; total: number; page: number; pageSize: number;
+      sums: { amount: number; vatAmount: number; totalAmount: number };
+    }>('/api/credit-notes', { params: toParams(params) });
+  }
   receiptPage(params: Params) {
     return this.http.get<{ rows: Receipt[]; total: number; page: number; pageSize: number }>('/api/receipts', { params: toParams(params) });
   }

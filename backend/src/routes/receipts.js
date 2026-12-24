@@ -5,7 +5,7 @@ import { cancelSchema, dateStr, parse } from '../lib/validate.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
-import { Filters, ilikeAny, paginate } from '../lib/query.js';
+import { Filters, ilikeAny, listOrder, paginate } from '../lib/query.js';
 import { throwMissingOr } from '../lib/checks.js';
 import { itemsJson, mapItem } from '../lib/items.js';
 import { round2, round4 } from '../lib/numbers.js';
@@ -57,13 +57,6 @@ const RECEIPT_SELECT = `
 // คอลัมน์ที่กดเรียงได้ ถ้าไม่ได้เลือกหรือไม่รู้จัก ให้เรียงใบล่าสุดก่อน
 const SORT_COLUMNS = { issueDate: 'r.issue_date', totalAmount: 'r.total_amount' };
 
-function receiptOrder(sort, dir) {
-  const column = Object.hasOwn(SORT_COLUMNS, sort ?? '') ? SORT_COLUMNS[sort] : 'r.issue_date';
-  const direction = dir === 'asc' ? 'ASC' : 'DESC';
-  if (column === 'r.issue_date') return `${column} ${direction}, r.receipt_no ${direction}`;
-  return `${column} ${direction}, r.issue_date DESC, r.receipt_no DESC`;
-}
-
 export default function receiptRoutes(db) {
   const router = Router();
 
@@ -87,7 +80,7 @@ export default function receiptRoutes(db) {
         ]);
       const whereSql = where.join(' AND ');
       res.json(await paginate(db, {
-        selectSql: `${RECEIPT_SELECT} WHERE ${whereSql} ORDER BY ${receiptOrder(q.sort, q.dir)}`,
+        selectSql: `${RECEIPT_SELECT} WHERE ${whereSql} ORDER BY ${listOrder(SORT_COLUMNS, 'r.receipt_no', q)}`,
         countSql: `SELECT count(*)::int AS n FROM receipts r JOIN hospitals h ON h.id = r.hospital_id WHERE ${whereSql}`,
         params,
         query: req.query,
@@ -104,7 +97,7 @@ export default function receiptRoutes(db) {
       if (!req.query.hospital_id) return res.json([]);
       const { rows } = await db.query(
         `SELECT v.id, v.invoice_no, v.issue_date, v.description, v.period_label, v.period_no,
-                v.amount, v.vat_amount, v.total_amount
+                v.billed_net AS amount, v.billed_total - v.billed_net AS vat_amount, v.billed_total AS total_amount
            FROM v_invoice_receivable v
           WHERE v.hospital_id = $1 AND v.payment_state = 'PAID'
             AND NOT EXISTS (SELECT 1 FROM receipt_items ri WHERE ri.invoice_id = v.id AND ri.is_active)
@@ -138,7 +131,7 @@ export default function receiptRoutes(db) {
         if (!own.rowCount) throw ApiError.notFound('ไม่พบใบเสร็จ');
       }
       const items = await db.query(
-        `SELECT ri.*, i.invoice_no, i.issue_date, i.description, i.period_label, i.usage_qty, i.vat_rate,
+        `SELECT ri.*, i.invoice_no, i.issue_date, i.description, i.period_label, i.usage_qty, i.vat_rate, i.credit_total,
                 c.pricing_mode, c.unit_name, c.title AS contract_title, c.payment_term_days,
                 i.price_includes_vat, ${itemsJson('invoice', 'i.id')} AS lines, ${itemsJson('contract', 'i.contract_id')} AS contract_lines
            FROM receipt_items ri JOIN invoices i ON i.id = ri.invoice_id
@@ -167,6 +160,7 @@ export default function receiptRoutes(db) {
           vatAmount: it.vat_amount,
           totalAmount: it.total_amount,
           vatRate: it.vat_rate,
+          creditTotal: it.credit_total,
           usageQty: it.usage_qty,
           pricingMode: it.pricing_mode,
           unitName: it.unit_name,
@@ -192,7 +186,9 @@ export default function receiptRoutes(db) {
         // ล็อกใบแจ้งหนี้ที่เลือกไว้ กันสองคนออกใบเสร็จให้ใบเดียวกันพร้อมกัน
         await lockInvoices(client, invoiceIds);
         const { rows: invoices } = await client.query(
-          `SELECT v.id, v.invoice_no, v.hospital_id, v.payment_state, v.amount, v.vat_amount, v.total_amount, v.vat_rate,
+          `SELECT v.id, v.invoice_no, v.hospital_id, v.payment_state, v.vat_rate,
+                  -- ใบที่ลดหนี้แล้ว ออกใบเสร็จตามยอดหลังหักใบลดหนี้
+                  v.billed_net AS amount, v.billed_total - v.billed_net AS vat_amount, v.billed_total AS total_amount,
                   (SELECT r.receipt_no FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
                     WHERE ri.invoice_id = v.id AND ri.is_active LIMIT 1) AS active_receipt_no
              FROM v_invoice_receivable v WHERE v.id = ANY($1::uuid[]) ORDER BY v.invoice_no`,

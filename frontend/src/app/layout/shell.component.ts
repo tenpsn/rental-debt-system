@@ -40,6 +40,7 @@ const NAV_KEY = 'rds.nav';
           <a routerLink="/invoices" title="ใบแจ้งหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="invoice"></svg><span>ใบแจ้งหนี้</span></a>
           <a routerLink="/cheques" title="เช็ค / รับชำระ" [class.active]="onPaymentPage()" [attr.aria-current]="onPaymentPage() ? 'page' : null"><svg class="ic" appIcon="cheque"></svg><span>เช็ค / รับชำระ</span></a>
           <a routerLink="/receipts" title="ใบเสร็จ / ใบกำกับภาษี" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="receipt"></svg><span>ใบเสร็จ / ใบกำกับภาษี</span></a>
+          <a routerLink="/credit-notes" title="ใบลดหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="credit"></svg><span>ใบลดหนี้</span></a>
 
           <div class="nav-label">วิเคราะห์</div>
           <a routerLink="/reports" title="รายงานสรุปหนี้" routerLinkActive="active" ariaCurrentWhenActive="page"><svg class="ic" appIcon="pie"></svg><span>รายงานสรุปหนี้</span></a>

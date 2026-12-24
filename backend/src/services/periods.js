@@ -16,6 +16,9 @@ const MAX_CONTRACT_DAYS = 3660;
 // เงื่อนไข SQL ว่างวด cp ออกใบแจ้งหนี้ที่ยังไม่ยกเลิกแล้ว
 export const PERIOD_HAS_INVOICE = "EXISTS (SELECT 1 FROM invoices i WHERE i.period_id = cp.id AND i.status <> 'CANCELLED')";
 
+// ยอดเฉลี่ยต่องวดของใบแจ้งหนี้ i งวดที่แบ่งออกหลายใบนับเป็นงวดเดียว
+export const PERIOD_AVERAGE = 'SUM(i.amount - i.credit_net) / NULLIF(COUNT(DISTINCT COALESCE(i.period_id, i.id)), 0)';
+
 export function toDate(value) {
   if (value instanceof Date) return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
   const [y, m, d] = String(value).slice(0, 10).split('-').map(Number);

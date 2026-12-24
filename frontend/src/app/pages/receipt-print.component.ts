@@ -141,10 +141,12 @@ const COMPANY = {
                   <div class="box words val">{{ bahtText(rc.totalAmount) }}</div>
                 </div>
                 <div class="notes">
-                  <div>โปรดชำระด้วยเช็คขีดคร่อมในนาม {{ company.nameTh }}</div>
-                  <div>PLEASE MAKE CROSSED CHEQUE PAYABLE TO G D FOUR CO., LTD.</div>
-                  <div class="indent">ได้รับสินค้าตามรายการข้างบนนี้ ในสภาพเรียบร้อยถูกต้องแล้ว</div>
-                  <div>RECEIVED THE ABOVE MENTIONED GOODS IN GOOD ORDER AND CONDITION</div>
+                  @if (!isCreditNote()) {
+                    <div>โปรดชำระด้วยเช็คขีดคร่อมในนาม {{ company.nameTh }}</div>
+                    <div>PLEASE MAKE CROSSED CHEQUE PAYABLE TO G D FOUR CO., LTD.</div>
+                    <div class="indent">ได้รับสินค้าตามรายการข้างบนนี้ ในสภาพเรียบร้อยถูกต้องแล้ว</div>
+                    <div>RECEIVED THE ABOVE MENTIONED GOODS IN GOOD ORDER AND CONDITION</div>
+                  }
                 </div>
               </td>
               <th class="sum-label first">รวมราคาทั้งสิ้น<br />NET VALUE OF GOODS</th>
@@ -171,12 +173,12 @@ const COMPANY = {
           <div class="sign">
             <i></i>
             <div class="paren">(&nbsp;<span class="blank"></span>&nbsp;)</div>
-            <div>ผู้รับเงิน<br />CASHIER</div>
+            @if (isCreditNote()) { <div>ผู้จัดทำ<br />PREPARED BY</div> } @else { <div>ผู้รับเงิน<br />CASHIER</div> }
           </div>
           <div class="sign">
             <i></i>
             <div class="paren">(&nbsp;<span class="blank"></span>&nbsp;)</div>
-            <div>ผู้จ่ายเงิน<br />PAID'S SIGNATURE</div>
+            @if (isCreditNote()) { <div>ผู้รับเอกสาร<br />RECEIVED BY</div> } @else { <div>ผู้จ่ายเงิน<br />PAID'S SIGNATURE</div> }
           </div>
           <div class="sign">
             <div class="on-behalf">ในนาม {{ company.nameTh }}<br /><small>G D FOUR CO.,LTD.</small></div>
@@ -186,7 +188,7 @@ const COMPANY = {
         </div>
 
         <ol class="footer">
-          <li>ได้รับสินค้าตามรายการข้างบนนี้ไว้ถูกต้องเรียบร้อยแล้ว</li>
+          @if (!isCreditNote()) { <li>ได้รับสินค้าตามรายการข้างบนนี้ไว้ถูกต้องเรียบร้อยแล้ว</li> }
           <li>กรุณาตรวจสอบเอกสารหากมีข้อผิดพลาด โปรดแจ้งกลับที่แผนกบัญชีภายใน 7 วัน มิฉะนั้น บริษัทฯ จะไม่รับผิดชอบ</li>
         </ol>
       </div>
@@ -332,7 +334,9 @@ export class ReceiptPrintComponent {
   private title = inject(Title);
 
   // แบบเอกสาร ใบแจ้งหนี้ หรือ ใบเสร็จ มาจากเส้นทางของหน้า
-  readonly kind = input<'invoice' | 'receipt' | 'contract'>('receipt');
+  readonly kind = input<'invoice' | 'receipt' | 'contract' | 'credit-note'>('receipt');
+  // รหัสใบลดหนี้ ใช้เมื่อพิมพ์ใบลดหนี้ โดย id คือใบแจ้งหนี้เดิม
+  readonly creditNoteId = input<string>();
 
   readonly doc = signal<PrintDoc | null>(null);
   readonly loadError = signal('');
@@ -342,6 +346,7 @@ export class ReceiptPrintComponent {
   readonly money = money;
   readonly bahtText = thaiBahtText;
 
+  readonly isCreditNote = computed(() => this.kind() === 'credit-note');
   readonly docTitleTh = computed(() => this.doc()?.titleTh ?? '');
 
   // จอแคบกว่ากระดาษ A4 ให้ย่อแผ่นลงพอดีจอ ตอนพิมพ์ใช้ขนาดจริงเสมอ
@@ -383,6 +388,7 @@ export class ReceiptPrintComponent {
     effect(() => {
       const id = this.id();
       const kind = this.kind();
+      const creditNoteId = this.creditNoteId();
       untracked(() => {
         this.doc.set(null);
         const done = (d: PrintDoc) => {
@@ -393,6 +399,15 @@ export class ReceiptPrintComponent {
         const fail = (e: unknown) => this.loadError.set('โหลดข้อมูลไม่สำเร็จ: ' + errorMessage(e));
         if (kind === 'invoice') {
           this.api.invoice(id).subscribe({ next: (inv) => done(fromInvoice(inv)), error: fail });
+        } else if (kind === 'credit-note') {
+          this.api.invoice(id).subscribe({
+            next: (inv) => {
+              const d = fromCreditNote(inv, creditNoteId);
+              if (d) done(d);
+              else this.loadError.set('ไม่พบใบลดหนี้');
+            },
+            error: fail,
+          });
         } else if (kind === 'contract') {
           this.api.contract(id).subscribe({ next: (c) => done(fromContract(c)), error: fail });
         } else {
@@ -553,6 +568,38 @@ function fromInvoice(inv: InvoiceDetail): PrintDoc {
   };
 }
 
+// ใบลดหนี้ อ้างอิงใบแจ้งหนี้เดิม บอกมูลค่าเดิม มูลค่าที่ถูกต้อง และผลต่างก่อน VAT
+function fromCreditNote(inv: InvoiceDetail, creditNoteId: string | undefined): PrintDoc | null {
+  const index = inv.creditNotes.findIndex((c) => c.id === creditNoteId);
+  const note = inv.creditNotes[index];
+  if (!note) return null;
+  // ใบที่ลดหนี้หลายครั้ง มูลค่าเดิมคือยอดหลังหักใบลดหนี้ก่อนหน้า
+  const before = inv.creditNotes.slice(0, index).reduce((sum, c) => sum - Number(c.amount), Number(inv.amount));
+  const [y, m, d] = (inv.issueDate ?? '').split('-').map(Number);
+  const dated = y ? ` ลงวันที่ ${d}/${m}/${y}` : '';
+  const text = [
+    `ลดหนี้ตามใบแจ้งหนี้เลขที่ ${inv.invoiceNo}${dated}`,
+    inv.description || inv.contractTitle || '',
+    `มูลค่าเดิมก่อน VAT ${money(before)} บาท`,
+    `มูลค่าที่ถูกต้องก่อน VAT ${money(before - Number(note.amount))} บาท`,
+    `ผลต่างก่อน VAT ${money(note.amount)} บาท`,
+  ].filter(Boolean).join('\n');
+  return {
+    ...fromInvoice(inv),
+    titleTh: 'ใบลดหนี้',
+    titleEn: 'CREDIT NOTE',
+    number: note.creditNoteNo,
+    date: note.issueDate,
+    status: 'ISSUED',
+    creditText: '',
+    note: `เหตุผลที่ลดหนี้ ${note.reason}`,
+    amount: note.amount,
+    vatAmount: note.vatAmount,
+    totalAmount: note.totalAmount,
+    lines: [{ key: note.id, text, qty: '1', unit: 'รายการ', unitPrice: note.totalAmount, amount: note.totalAmount }],
+  };
+}
+
 // ใบสั่งซื้อจากสัญญา ยอดเป็นมูลค่าทั้งสัญญา คือค่าเช่าทุกงวดรวมกัน
 // แบบจ่ายตามใช้ไม่รู้ยอดล่วงหน้า จึงแสดงแค่ราคาต่อหน่วย หมายเหตุใช้ตามที่เขียนในสัญญา
 function fromContract(c: ContractDetail): PrintDoc {
@@ -650,7 +697,8 @@ function fromReceipt(rc: ReceiptDetail): PrintDoc {
     lines: rc.items.flatMap((it) => pricedLines({
       key: it.invoiceId,
       title: it.contractTitle,
-      items: it.items,
+      // ใบที่ลดหนี้แล้ว ราคาในรายการไม่ตรงกับยอดที่เหลือ จึงพิมพ์รวมแถวเดียว
+      items: it.creditTotal ? [] : it.items,
       includesVat: it.priceIncludesVat,
       vatRate: Number(it.vatRate ?? 7),
       totalAmount: it.totalAmount,

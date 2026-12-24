@@ -1,6 +1,15 @@
-import { Routes } from '@angular/router';
+import { Route, Routes } from '@angular/router';
 import { authGuard, adminGuard, editorGuard, invoiceGuard } from './core/auth.guard';
 import { ShellComponent } from './layout/shell.component';
+
+// kind บอกหน้าพิมพ์ว่าเป็นเอกสารแบบไหน
+const printRoute = (kind: string, title: string, params = ':id'): Route => ({
+  path: `print/${kind}/${params}`,
+  canActivate: [authGuard],
+  title,
+  data: { kind },
+  loadComponent: () => import('./pages/receipt-print.component').then((m) => m.ReceiptPrintComponent),
+});
 
 export const routes: Routes = [
   {
@@ -15,27 +24,10 @@ export const routes: Routes = [
   },
   // หน้าพิมพ์ใบแจ้งหนี้และใบเสร็จ ใช้ฟอร์มเดียวกัน แสดงเต็มจอไม่มีเมนู
   // เพื่อพิมพ์หรือบันทึกเป็น PDF
-  {
-    path: 'print/invoice/:id',
-    canActivate: [authGuard],
-    title: 'ใบแจ้งหนี้',
-    data: { kind: 'invoice' },
-    loadComponent: () => import('./pages/receipt-print.component').then((m) => m.ReceiptPrintComponent),
-  },
-  {
-    path: 'print/contract/:id',
-    canActivate: [authGuard],
-    title: 'ใบสั่งซื้อ',
-    data: { kind: 'contract' },
-    loadComponent: () => import('./pages/receipt-print.component').then((m) => m.ReceiptPrintComponent),
-  },
-  {
-    path: 'print/receipt/:id',
-    canActivate: [authGuard],
-    title: 'ใบเสร็จรับเงิน',
-    data: { kind: 'receipt' },
-    loadComponent: () => import('./pages/receipt-print.component').then((m) => m.ReceiptPrintComponent),
-  },
+  printRoute('invoice', 'ใบแจ้งหนี้'),
+  printRoute('credit-note', 'ใบลดหนี้', ':id/:creditNoteId'),
+  printRoute('contract', 'ใบสั่งซื้อ'),
+  printRoute('receipt', 'ใบเสร็จรับเงิน'),
   {
     path: '',
     component: ShellComponent,
@@ -99,6 +91,11 @@ export const routes: Routes = [
         path: 'payments/:id',
         data: { title: 'รายละเอียดการรับชำระ' },
         loadComponent: () => import('./pages/payment-detail.component').then((m) => m.PaymentDetailComponent),
+      },
+      {
+        path: 'credit-notes',
+        data: { title: 'ใบลดหนี้' },
+        loadComponent: () => import('./pages/credit-notes.component').then((m) => m.CreditNotesComponent),
       },
       {
         path: 'receipts',

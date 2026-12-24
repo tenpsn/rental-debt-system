@@ -13,9 +13,10 @@
 
 import { todayIso } from '../lib/dates.js';
 import { ilikeAny } from '../lib/query.js';
-import { round2 } from '../lib/numbers.js';
+import { round2, round4 } from '../lib/numbers.js';
 import { NMA_GROUP, OUTSOURCE_GROUP } from '../lib/invoice-group.js';
 import { HIRE_CONTRACT_TYPE, SALE_CONTRACT_TYPES, classifyInvoices, groupOf, idFilters } from './invoice-deal.js';
+import { PERIOD_AVERAGE } from './periods.js';
 
 const num = (v) => (v === null || v === undefined ? 0 : Number(v));
 
@@ -101,7 +102,7 @@ const periodsCte = (asOfRef) => `
               LIMIT 1
            ) inv ON TRUE
       LEFT JOIN LATERAL (
-             SELECT AVG(i.amount) AS avg_amount FROM invoices i
+             SELECT ${PERIOD_AVERAGE} AS avg_amount FROM invoices i
               WHERE i.contract_id = cp.contract_id AND i.status <> 'CANCELLED'
            ) est ON TRUE
      WHERE c.status <> 'CANCELLED'
@@ -113,21 +114,23 @@ const periodsCte = (asOfRef) => `
 function invoicesAsOfCte(asOfRef) {
   return `inv AS (
     SELECT i.id, i.invoice_no, i.hospital_id, i.contract_id,
-           i.issue_date, rcv.due_date, i.total_amount,
+           i.issue_date, rcv.due_date,
+           -- ยอดหลังหักใบลดหนี้
+           (i.total_amount - i.credit_total) AS total_amount,
            i.wht_amount,
            -- เช็คที่รับแล้วแต่เงินยังไม่เข้า
            (COALESCE(paid.allocated, 0) - COALESCE(paid.cleared, 0))::numeric(14,2) AS pending_cheque_amount,
            (COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount)::numeric(14,2) AS cleared_amount,
            -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้ว เงินโอน และยอดหัก ณ ที่จ่าย
-           (i.total_amount - COALESCE(paid.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
-           (i.total_amount - COALESCE(paid.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
+           (i.total_amount - i.credit_total - COALESCE(paid.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
+           (i.total_amount - i.credit_total - COALESCE(paid.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
            -- นับว่าส่งแล้วเมื่อโรงพยาบาลได้รับเท่านั้น
            rcv.hospital_received_on,
            COALESCE(att.n, 0) AS attachment_count,
            COALESCE(GREATEST(${asOfRef}::date - rcv.due_date, 0), 0) AS days_overdue,
            CASE
-             WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'PAID'
-             WHEN COALESCE(paid.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount THEN 'AWAITING_CLEARANCE'
+             WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount - i.credit_total THEN 'PAID'
+             WHEN COALESCE(paid.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount - i.credit_total THEN 'AWAITING_CLEARANCE'
              WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) > 0 THEN 'PARTIAL'
              WHEN COALESCE(paid.allocated, 0) > 0 THEN 'AWAITING_CLEARANCE'
              WHEN rcv.hospital_received_on IS NOT NULL THEN 'SENT'
@@ -674,13 +677,13 @@ export function createReportsService(db) {
                SUM(r.amount) OVER (PARTITION BY r.invoice_id ORDER BY r.received_date, r.ref) AS running_total
           FROM receipts r
       )
-      SELECT i.id, i.invoice_no, i.total_amount, i.hospital_id, i.issue_date,
+      SELECT i.id, i.invoice_no, i.total_amount - i.credit_total AS total_amount, i.hospital_id, i.issue_date,
              -- วันครบกำหนด ถ้ายังไม่มีให้นับเครดิตจากวันออกใบ
              COALESCE(i.due_date, i.issue_date + COALESCE(c.payment_term_days, i.payment_term_days, 30))::text AS due_date,
              c.contract_no, cp.period_no,
              h.name AS hospital_name, h.rep_id, h.province, ${REP_NAME} AS rep_name,
              (SELECT MIN(pd.received_date) FROM paid pd
-               WHERE pd.invoice_id = i.id AND pd.running_total + i.wht_amount >= i.total_amount) AS paid_date
+               WHERE pd.invoice_id = i.id AND pd.running_total + i.wht_amount >= i.total_amount - i.credit_total) AS paid_date
         FROM invoices i
         LEFT JOIN contracts c ON c.id = i.contract_id
         JOIN hospitals h ON h.id = i.hospital_id
@@ -779,9 +782,10 @@ export function createReportsService(db) {
       periodLabel: r.period_label ?? (r.period_no ? String(r.period_no) : null),
       sellerName: r.seller_name,
       // ยอดก่อน VAT และ VAT ส่งทศนิยม 4 ตำแหน่งตามที่เก็บ ไม่ปัด
-      amount: num(r.amount),
-      vatAmount: num(r.vat_amount),
-      totalAmount: round2(r.total_amount),
+      // ใบที่ลดหนี้แล้วใช้ยอดหลังหักใบลดหนี้
+      amount: num(r.billed_net),
+      vatAmount: round4(num(r.billed_total) - num(r.billed_net)),
+      totalAmount: round2(r.billed_total),
       whtAmount: round2(r.wht_amount),
       receivedAmount: round2(num(r.cleared_amount) - num(r.wht_amount)),
       outstandingAmount: round2(r.outstanding_amount),

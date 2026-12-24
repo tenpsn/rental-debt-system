@@ -108,6 +108,14 @@ export interface Period {
   deliveryStage: string | null;
   daysOverdue: number;
   isOverdueUninvoiced: boolean;
+  // ใบอื่นในงวดเดียวกัน มีเมื่อยกเลิกแล้วออกใบใหม่มากกว่า 1 ใบ
+  otherInvoices: {
+    invoiceId: string;
+    invoiceNo: string;
+    totalAmount: number;
+    paymentState: string;
+    deliveryStage: string | null;
+  }[];
 }
 
 export interface ContractDetail extends Contract {
@@ -146,6 +154,8 @@ export interface Invoice {
   status: string;
   paymentState: 'NOT_SENT' | 'SENT' | 'PARTIAL' | 'AWAITING_CLEARANCE' | 'PAID' | 'CANCELLED';
   outstandingAmount: number;
+  // ยอดที่ลดหนี้แล้ว รวม VAT
+  creditTotal: number;
   unallocatedAmount: number;
   chequeReceivedAmount: number;
   clearedAmount: number;
@@ -316,6 +326,37 @@ export interface InvoiceDetail extends Invoice {
   attachments: Attachment[];
   payments: InvoicePayment[];
   receipts: InvoiceReceiptRef[];
+  creditNotes: CreditNote[];
+  // ใบเดิมที่ใบนี้ออกแทน และใบใหม่ที่ออกแทนใบนี้
+  replacesInvoice: RelatedInvoice | null;
+  replacedBy: RelatedInvoice[];
+}
+
+export interface CreditNote {
+  id: string;
+  creditNoteNo: string;
+  issueDate: string;
+  reason: string;
+  amount: number;
+  vatAmount: number;
+  totalAmount: number;
+  createdByName: string | null;
+}
+
+// ใบลดหนี้ในหน้ารวม พร้อมใบเดิมและใบใหม่ที่ออกแทน
+export interface CreditNoteRow extends CreditNote {
+  invoiceId: string;
+  invoiceNo: string;
+  invoiceStatus: string;
+  hospitalName: string;
+  newInvoices: { id: string; invoiceNo: string }[];
+}
+
+export interface RelatedInvoice {
+  id: string;
+  invoiceNo: string;
+  totalAmount: number;
+  status: string;
 }
 
 // ใบเสร็จที่ออกให้ใบแจ้งหนี้ แสดงในหน้ารายละเอียดใบแจ้งหนี้
@@ -365,6 +406,7 @@ export interface ReceiptDetail extends Receipt {
     periodLabel: string | null;
     amount: number;
     vatRate?: number | null;
+    creditTotal: number;
     vatAmount: number;
     totalAmount: number;
     // ใช้พิมพ์ใบเสร็จ

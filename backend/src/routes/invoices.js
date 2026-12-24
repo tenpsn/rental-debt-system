@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { listAttachments } from '../lib/detail-rows.js';
+import { listAttachments, mapCreditNote } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { dateStr, nonNegativeMoney, parse } from '../lib/validate.js';
+import { dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
-import { Filters, paginate } from '../lib/query.js';
+import { Filters, listOrder, paginate } from '../lib/query.js';
 import { round2, round4 } from '../lib/numbers.js';
 import { classifyInvoices, groupOf, idFilters } from '../services/invoice-deal.js';
 import { assertNoActiveReceipt, assertPickableGroup } from '../lib/checks.js';
@@ -97,6 +97,22 @@ const updateSchema = z.object({
   periodId: z.string().uuid().optional().nullable(),
 });
 
+// ยกเลิกใบ ออกใบลดหนี้และใบใหม่แทนได้ในครั้งเดียว ไม่ส่งอะไรมาคือยกเลิกอย่างเดียว
+const cancelInvoiceSchema = z.object({
+  creditNote: z.object({
+    creditNoteNo: z.string({ error: 'กรุณากรอกเลขที่ใบลดหนี้' }).trim()
+      .min(1, 'กรุณากรอกเลขที่ใบลดหนี้').max(60, 'เลขที่ใบลดหนี้ยาวเกินไป'),
+    issueDate: dateStr,
+    reason: z.string({ error: 'กรุณากรอกเหตุผลที่ลดหนี้' }).trim().min(1, 'กรุณากรอกเหตุผลที่ลดหนี้').max(1000),
+    totalAmount: positiveMoney,
+  }).optional().nullable(),
+  newInvoices: z.array(z.object({
+    invoiceNo: invoiceNoSchema,
+    issueDate: dateStr,
+    totalAmount: positiveMoney,
+  })).max(4, 'ออกใบใหม่ได้ไม่เกิน 4 ใบ').default([]),
+});
+
 const deliverySchema = z.object({
   deliveredOn: dateStr,
   method: z.enum(['COURIER_TO_REP', 'COURIER_TO_HOSPITAL', 'HAND_TO_REP', 'HAND_TO_HOSPITAL', 'EMAIL', 'POST']),
@@ -135,6 +151,8 @@ const mapInvoice = (v) => ({
   status: v.status,
   paymentState: v.payment_state,
   outstandingAmount: v.outstanding_amount,
+  // ยอดที่ลดหนี้แล้ว รวม VAT
+  creditTotal: v.credit_total,
   unallocatedAmount: v.unallocated_amount,
   chequeReceivedAmount: v.cheque_received_amount,
   // ยอดที่ได้รับจริงแล้ว นับเช็คที่เงินเข้าแล้ว เงินโอน เงินสด และหัก ณ ที่จ่าย
@@ -159,6 +177,8 @@ const mapInvoice = (v) => ({
   statusText: v.status_text,
   paymentTermDays: v.payment_term_days,
 });
+
+const mapRelated = (r) => ({ id: r.id, invoiceNo: r.invoice_no, totalAmount: r.total_amount, status: r.status });
 
 // คำนวณยอดก่อน VAT VAT และยอดรวม ถ้ากรอกยอดรวมมา จะถอด VAT ออกให้ยอดรวมตรงตามที่กรอก
 function computeMoney({ amount, totalAmount, vatRate, whtRate }) {
@@ -235,7 +255,8 @@ function applyItemPrices(b, inv, oldItems, set) {
 }
 
 // สร้างใบแจ้งหนี้ 1 ใบ ใช้ทั้งการออกทีละใบและการบันทึกหลายใบพร้อมกัน
-async function createInvoice(client, b, userId) {
+// replacesId คือใบเดิมที่ใบนี้ออกแทน ใช้งวดเดียวกับใบเดิมได้
+async function createInvoice(client, b, userId, replacesId = null) {
   let contract = null;
   if (b.contractId) {
     const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1', [b.contractId]);
@@ -262,7 +283,7 @@ async function createInvoice(client, b, userId) {
     ]);
     period = pr.rows[0];
     if (!period) throw ApiError.badRequest('ไม่พบงวดในสัญญานี้');
-    await assertPeriodFree(client, b.periodId);
+    if (!replacesId) await assertPeriodFree(client, b.periodId);
   }
 
   const vatRate = b.vatRate ?? (contract ? Number(contract.vat_rate) : 7);
@@ -303,17 +324,78 @@ async function createInvoice(client, b, userId) {
     `INSERT INTO invoices (invoice_no, hospital_id, contract_id, period_id, issue_date, due_date,
                            amount, vat_amount, total_amount, usage_qty, status, note, created_by,
                            description, period_label, seller_id, vat_rate, wht_rate, wht_amount,
-                           payment_term_days, wht_flag, contract_name, seller_name, status_text, group_code, price_includes_vat)
-     VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,'ISSUED',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *`,
+                           payment_term_days, wht_flag, contract_name, seller_name, status_text, group_code, price_includes_vat,
+                           replaces_invoice_id)
+     VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,'ISSUED',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING *`,
     [b.invoiceNo, hospitalId, contract?.id ?? null, b.periodId || null, b.issueDate ?? null,
      money.amount, money.vat, money.total, b.usageQty ?? null, b.note ?? null, userId,
      items?.length ? itemsText(items) : b.description ?? null, b.periodLabel ?? null, b.sellerId ?? null, vatRate,
      whtRate, money.wht, contract ? null : (b.paymentTermDays ?? null),
      whtFlag, b.contractName ?? null, b.sellerName ?? null, b.statusText ?? null,
-     contract?.group_code ? null : b.pickedGroup, itemTotal !== null && includesVat],
+     contract?.group_code ? null : b.pickedGroup, itemTotal !== null && includesVat, replacesId],
   );
   await insertItems(client, 'invoice', ins.rows[0].id, items);
   return ins.rows[0];
+}
+
+// ออกใบลดหนี้ของใบ inv ลดได้ไม่เกินยอดที่ยังเหลือ คืนยอดของใบหลังลดหนี้
+async function createCreditNote(client, inv, b, userId) {
+  const remaining = round2(Number(inv.total_amount) - Number(inv.credit_total));
+  const remainingNet = round4(Number(inv.amount) - Number(inv.credit_net));
+  if (b.totalAmount > remaining) {
+    throw ApiError.badRequest(`ยอดลดหนี้เกินยอดของใบแจ้งหนี้ (ลดได้ไม่เกิน ${remaining.toLocaleString('th-TH')} บาท)`);
+  }
+  const left = round2(remaining - b.totalAmount);
+  // แบ่งยอดก่อน VAT ตามสัดส่วนของใบเดิม ลดเต็มยอดจะตรงกับใบเดิมพอดี
+  const net = left === 0 ? remainingNet : round4((remainingNet * b.totalAmount) / remaining);
+  await client.query(
+    `INSERT INTO credit_notes (credit_note_no, invoice_id, issue_date, reason, amount, vat_amount, total_amount, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [b.creditNoteNo, inv.id, b.issueDate, b.reason, net, round4(b.totalAmount - net), b.totalAmount, userId],
+  ).catch((err) => {
+    if (err?.code === '23505') throw ApiError.conflict(`เลขที่ใบลดหนี้ ${b.creditNoteNo} มีอยู่แล้ว`);
+    throw err;
+  });
+  // หัก ณ ที่จ่ายลดตามสัดส่วนของยอดที่เหลือ ใบที่ถูกยกเลิกคงยอดเดิมไว้
+  await client.query(
+    'UPDATE invoices SET credit_total = credit_total + $2, credit_net = credit_net + $3, wht_amount = $4 WHERE id = $1',
+    [inv.id, b.totalAmount, net, left === 0 ? inv.wht_amount : round2((Number(inv.wht_amount) * left) / remaining)],
+  );
+  return { creditNoteNo: b.creditNoteNo, left };
+}
+
+// ออกใบใหม่แทนใบเดิม ข้อมูลลูกค้า สัญญา งวด และรายการใช้ของใบเดิม
+async function createReplacements(client, inv, list, { groupCode, userId }) {
+  const items = await listItems(client, 'invoice', inv.id);
+  const created = [];
+  for (const [index, n] of list.entries()) {
+    // ราคาแยกรายการใช้ต่อได้เฉพาะเมื่อออกใบเดียวยอดเท่าเดิม ถ้ายอดเปลี่ยนให้เหลือแค่ชื่อรายการ
+    const sameTotal = list.length === 1 && n.totalAmount === Number(inv.total_amount);
+    try {
+      created.push(await createInvoice(client, {
+        ...n,
+        contractId: inv.contract_id,
+        hospitalId: inv.hospital_id,
+        periodId: inv.period_id,
+        vatRate: inv.vat_rate === null ? null : Number(inv.vat_rate),
+        whtRate: Number(inv.wht_rate || 0),
+        whtFlag: inv.wht_flag,
+        usageQty: sameTotal ? inv.usage_qty : null,
+        description: inv.description,
+        periodLabel: inv.period_label,
+        sellerId: inv.seller_id,
+        paymentTermDays: inv.payment_term_days,
+        contractName: inv.contract_name,
+        sellerName: inv.seller_name,
+        pickedGroup: inv.group_code ?? groupCode,
+        items: sameTotal ? items : items.map((e) => ({ ...e, unitPrice: null })),
+        priceIncludesVat: inv.price_includes_vat,
+      }, userId, inv.id));
+    } catch (err) {
+      throw rowError(err, index, n.invoiceNo, 'ใบใหม่ใบที่');
+    }
+  }
+  return created;
 }
 
 // ผูกใบแจ้งหนี้เข้ากับสัญญาและงวด หรือย้าย หรือถอดออก คืนค่าว่ามีการเปลี่ยนหรือไม่
@@ -347,8 +429,8 @@ async function applyContractLink(client, inv, b, set) {
 }
 
 // แปลงข้อผิดพลาดของแถวใดแถวหนึ่ง ให้บอกว่าเป็นแถวที่เท่าไร
-function rowError(err, index, invoiceNo) {
-  const prefix = `แถวที่ ${index + 1}: `;
+function rowError(err, index, invoiceNo, label = 'แถวที่') {
+  const prefix = `${label} ${index + 1}: `;
   if (err instanceof ApiError) return new ApiError(err.status, err.code, prefix + err.message, err.details);
   if (err?.code === '23505') return ApiError.conflict(`${prefix}เลขที่ใบแจ้งหนี้ ${invoiceNo || ''} มีอยู่แล้ว`);
   if (err?.code === '23503') return ApiError.badRequest(`${prefix}ข้อมูลที่อ้างถึงไม่มีอยู่ในระบบ`);
@@ -364,14 +446,6 @@ const SORT_COLUMNS = {
   outstandingAmount: "CASE WHEN v.status <> 'CANCELLED' THEN v.outstanding_amount END",
   daysOverdue: 'v.days_overdue',
 };
-
-// ไม่ได้เลือกหรือเลือกชื่อที่ไม่รู้จัก ให้เรียงใบล่าสุดก่อน แถวที่ไม่มีค่าอยู่ท้ายเสมอ
-function invoiceOrder(sort, dir) {
-  const column = Object.hasOwn(SORT_COLUMNS, sort ?? '') ? SORT_COLUMNS[sort] : 'v.issue_date';
-  const direction = dir === 'asc' ? 'ASC' : 'DESC';
-  const latestFirst = column === 'v.issue_date' ? '' : 'v.issue_date DESC NULLS LAST, ';
-  return `${column} ${direction} NULLS LAST, ${latestFirst}v.invoice_no ${latestFirst ? 'DESC' : direction}, v.id`;
-}
 
 // วิวใบแจ้งหนี้มีข้อมูลโรงพยาบาลอยู่แล้ว ขาดแค่จังหวัด จึงหาเฉพาะจังหวัด
 // ห้ามต่อตารางโรงพยาบาลซ้ำ จะช้ามากเมื่อกรองแล้วเหลือใบจำนวนมาก
@@ -403,6 +477,7 @@ export default function invoiceRoutes(db) {
         .search(q.search, ['v.invoice_no', 'v.hospital_name', 'v.description', 'v.contract_no', 'v.contract_name_text'], (p) => [
           `EXISTS (SELECT 1 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
                     WHERE ri.invoice_id = v.id AND r.receipt_no ILIKE ${p})`,
+          `EXISTS (SELECT 1 FROM credit_notes cn WHERE cn.invoice_id = v.id AND cn.credit_note_no ILIKE ${p})`,
         ])
         .dateRange('v.issue_date', q);
 
@@ -411,7 +486,7 @@ export default function invoiceRoutes(db) {
       if (req.query.page_size) {
         const filterSql = `FROM v_invoice_receivable v WHERE ${where.join(' AND ')}`;
         return res.json(await paginate(db, {
-          selectSql: `SELECT v.* ${filterSql} ORDER BY ${invoiceOrder(q.sort, q.dir)}`,
+          selectSql: `SELECT v.* ${filterSql} ORDER BY ${listOrder(SORT_COLUMNS, 'v.invoice_no', q)}`,
           countSql: `SELECT count(*)::int AS n ${filterSql}`,
           params,
           query: req.query,
@@ -437,7 +512,7 @@ export default function invoiceRoutes(db) {
       const inv = rows[0];
       if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
 
-      const [deliveries, cheques, attachments, payments, receipts, extra, items, contractItemList] = await Promise.all([
+      const [deliveries, cheques, attachments, payments, receipts, extra, items, contractItemList, creditNotes, related] = await Promise.all([
         db.query(
           `SELECT d.*, u.full_name AS recorded_by_name
              FROM invoice_deliveries d LEFT JOIN users u ON u.id = d.recorded_by
@@ -482,6 +557,19 @@ export default function invoiceRoutes(db) {
         ),
         listItems(db, 'invoice', req.params.id),
         listItems(db, 'contract', inv.contract_id),
+        db.query(
+          `SELECT cn.*, u.full_name AS created_by_name FROM credit_notes cn LEFT JOIN users u ON u.id = cn.created_by
+            WHERE cn.invoice_id = $1 ORDER BY cn.created_at`,
+          [req.params.id],
+        ),
+        // ใบเดิมที่ใบนี้ออกแทน และใบใหม่ที่ออกแทนใบนี้
+        db.query(
+          `SELECT i.id, i.invoice_no, i.total_amount, i.status, i.replaces_invoice_id IS NOT DISTINCT FROM $1::uuid AS is_new
+             FROM invoices i
+            WHERE i.replaces_invoice_id = $1 OR i.id = (SELECT x.replaces_invoice_id FROM invoices x WHERE x.id = $1)
+            ORDER BY i.created_at, i.invoice_no`,
+          [req.params.id],
+        ),
       ]);
 
       res.json({
@@ -493,6 +581,9 @@ export default function invoiceRoutes(db) {
         unitName: extra.rows[0]?.unit_name ?? null,
         items,
         contractItems: contractItemList,
+        creditNotes: creditNotes.rows.map(mapCreditNote),
+        replacesInvoice: related.rows.filter((r) => !r.is_new).map(mapRelated)[0] ?? null,
+        replacedBy: related.rows.filter((r) => r.is_new).map(mapRelated),
         priceIncludesVat: extra.rows[0]?.price_includes_vat ?? false,
         payments: payments.rows.map((p) => ({
           id: p.id,
@@ -669,6 +760,7 @@ export default function invoiceRoutes(db) {
 
         if (b.hospitalId !== undefined && b.hospitalId !== inv.hospital_id) {
           if (received > 0) throw ApiError.conflict('ใบแจ้งหนี้นี้มีการรับชำระแล้ว เปลี่ยนลูกค้าไม่ได้');
+          if (Number(inv.credit_total) > 0) throw ApiError.conflict('ใบแจ้งหนี้นี้ออกใบลดหนี้แล้ว เปลี่ยนลูกค้าไม่ได้');
           // ใบที่มีสัญญา เปลี่ยนลูกค้าได้เมื่อเลือกสัญญาของลูกค้าใหม่พร้อมกัน หรือถอดสัญญาออก
           if (nextContractId && nextContractId === inv.contract_id) {
             throw ApiError.badRequest('ใบแจ้งหนี้ที่มีสัญญา เปลี่ยนลูกค้าได้เมื่อเลือกสัญญาของลูกค้าใหม่ หรือถอดสัญญาออก');
@@ -686,6 +778,7 @@ export default function invoiceRoutes(db) {
         const changesBase = moneyKeys.some((k) => b[k] !== undefined);
         const whtRate = b.whtRate ?? Number(inv.wht_rate || 0);
         if (changesBase || b.whtRate !== undefined) {
+          if (Number(inv.credit_total) > 0) throw ApiError.conflict('ใบแจ้งหนี้นี้ออกใบลดหนี้แล้ว แก้ยอดเงินไม่ได้');
           if (changesBase && received > 0) {
             throw ApiError.conflict('ใบแจ้งหนี้นี้มีการรับชำระแล้ว แก้ยอดเงินไม่ได้');
           }
@@ -756,31 +849,70 @@ export default function invoiceRoutes(db) {
     }),
   );
 
+  /**
+   * ยกเลิกใบแจ้งหนี้ พร้อมออกใบลดหนี้และใบใหม่แทนได้ไม่เกิน 4 ใบ ผิดข้อไหนจะไม่บันทึกเลย
+   * ถ้าลดหนี้ไม่เต็มยอด ใบเดิมไม่ถูกยกเลิก และยังค้างส่วนที่เหลือ
+   */
   router.post(
     '/:id/cancel',
     authorize('ADMIN', 'MANAGER', 'ACCOUNTING'),
     asyncHandler(async (req, res) => {
-      const upd = await db.tx(async (client) => {
+      const b = parse(cancelInvoiceSchema, req.body ?? {});
+      // ใบจาก Access ไม่มีหมวดที่เลือกไว้ ใบใหม่จึงใช้หมวดที่ระบบจัดให้
+      const groupCode = b.newInvoices.length ? groupOf(await classifyInvoices(db), req.params.id).groupCode : null;
+      const result = await db.tx(async (client) => {
         // ล็อกใบแจ้งหนี้ไว้ก่อน กันมีการรับเงินแทรกเข้ามาระหว่างยกเลิก
-        const lock = await client.query('SELECT status FROM invoices WHERE id = $1 FOR UPDATE', [req.params.id]);
-        if (!lock.rowCount) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
-        if (lock.rows[0].status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกไปแล้ว');
+        const lock = await client.query('SELECT * FROM invoices WHERE id = $1 FOR UPDATE', [req.params.id]);
+        const inv = lock.rows[0];
+        if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
+        if (inv.status === 'CANCELLED') throw ApiError.conflict('ใบแจ้งหนี้นี้ถูกยกเลิกไปแล้ว');
         // นับเฉพาะเช็คที่ยังใช้ได้ เช็คที่เด้ง คืน หรือยกเลิกแล้วไม่นับ
-        const { rows } = await client.query(`SELECT ${receivedSql('$1')} AS paid`, [req.params.id]);
+        const { rows } = await client.query(`SELECT ${receivedSql('$1')} AS paid`, [inv.id]);
         if (Number(rows[0].paid) > 0) throw ApiError.conflict('ใบแจ้งหนี้นี้มีการรับชำระแล้ว ยกเลิกไม่ได้');
-        return client.query(
-          `UPDATE invoices SET status = 'CANCELLED', note = COALESCE(note,'') || ' [ยกเลิก]'
-            WHERE id = $1 RETURNING invoice_no, total_amount`,
-          [req.params.id],
-        );
+        await assertNoActiveReceipt(client, {
+          table: 'receipt_items', column: 'invoice_id', id: inv.id, message: 'ใบแจ้งหนี้นี้ออกใบเสร็จแล้ว',
+        });
+
+        const creditNote = b.creditNote ? await createCreditNote(client, inv, b.creditNote, req.user.id) : null;
+        const cancelled = !creditNote || creditNote.left === 0;
+        if (cancelled) {
+          await client.query(
+            `UPDATE invoices SET status = 'CANCELLED', note = COALESCE(note,'') || ' [ยกเลิก]' WHERE id = $1`,
+            [inv.id],
+          );
+        }
+        const created = await createReplacements(client, inv, b.newInvoices, { groupCode, userId: req.user.id });
+        return { inv, creditNote, cancelled, created };
       });
+
+      const { inv, creditNote, cancelled, created } = result;
       await audit(db, req, {
-        action: 'CANCEL',
+        action: cancelled ? 'CANCEL' : 'UPDATE',
         entityType: 'INVOICE',
-        entityId: req.params.id,
-        payload: { invoiceNo: upd.rows[0].invoice_no, total: upd.rows[0].total_amount },
+        entityId: inv.id,
+        payload: {
+          invoiceNo: inv.invoice_no,
+          total: inv.total_amount,
+          ...(creditNote ? {
+            creditNoteNo: creditNote.creditNoteNo, creditTotal: b.creditNote.totalAmount,
+            creditReason: b.creditNote.reason, remainingAmount: creditNote.left,
+          } : {}),
+          ...(created.length ? { invoices: created.map((c) => ({ invoiceNo: c.invoice_no, total: c.total_amount })) } : {}),
+        },
       });
-      res.json({ ok: true });
+      for (const c of created) {
+        await audit(db, req, {
+          action: 'CREATE',
+          entityType: 'INVOICE',
+          entityId: c.id,
+          payload: { invoiceNo: c.invoice_no, total: c.total_amount, replacesInvoiceNo: inv.invoice_no },
+        });
+      }
+      res.json({
+        ok: true,
+        cancelled,
+        newInvoices: created.map((c) => ({ id: c.id, invoiceNo: c.invoice_no, totalAmount: c.total_amount })),
+      });
     }),
   );
 
