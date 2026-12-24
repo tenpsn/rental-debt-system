@@ -9,6 +9,9 @@ import { Filters, paginate } from '../lib/query.js';
 import { round2, round4 } from '../lib/numbers.js';
 import { classifyInvoices, groupOf, idFilters } from '../services/invoice-deal.js';
 import { assertNoActiveReceipt, assertPickableGroup } from '../lib/checks.js';
+import {
+  insertItems, itemsLog, itemsSchema, itemsText, itemsTotal, listItems, replaceItems,
+} from '../lib/items.js';
 
 // ผู้ใช้พิมพ์เลขที่ใบแจ้งหนี้เอง ห้ามซ้ำกับใบอื่น
 const invoiceNoSchema = z.string({ error: 'กรุณากรอกเลขที่ใบแจ้งหนี้' }).trim()
@@ -56,6 +59,10 @@ const createSchema = z.object({
   note: z.string().optional().nullable(),
   // หมวดหมู่สินค้า ต้องเลือกเมื่อไม่มีสัญญา หรือสัญญายังไม่มีหมวด
   pickedGroup: pickedGroupSchema,
+  // รายการสินค้า ถ้าส่งมา ระบบสรุปเป็นรายละเอียดของใบให้เอง
+  // ถ้ารายการมีราคา ยอดของใบคือผลรวมของรายการ
+  items: itemsSchema.optional(),
+  priceIncludesVat: z.boolean().default(false),
   // ข้อมูลที่ Access มีเป็นข้อความ เก็บไว้ตามที่พิมพ์
   contractName: z.string().max(500).optional().nullable(),
   sellerName: z.string().max(200).optional().nullable(),
@@ -82,6 +89,9 @@ const updateSchema = z.object({
   vatRate: z.number().min(0).max(100).optional(),
   whtRate: z.number().min(0).max(100).optional(),
   pickedGroup: pickedGroupSchema,
+  // ส่งมาเมื่อไรแทนที่รายการเดิมทั้งหมด
+  items: itemsSchema.optional(),
+  priceIncludesVat: z.boolean().optional(),
   // ผูกหรือย้ายไปสัญญาอื่นภายหลัง ส่ง null เพื่อถอดออกจากสัญญา
   contractId: z.string().uuid().optional().nullable(),
   periodId: z.string().uuid().optional().nullable(),
@@ -191,6 +201,39 @@ async function syncDueDate(client, invoiceId) {
   );
 }
 
+// ออกใบจากสัญญาโดยไม่ได้ส่งรายการและยอดมา ใช้รายการพร้อมราคาของสัญญา
+async function contractItems(client, contract, b) {
+  if (!contract || b.items?.length || (b.amount ?? b.totalAmount ?? b.usageQty ?? null) !== null) return null;
+  if (contract.pricing_mode !== 'FIXED') return null;
+  const items = await listItems(client, 'contract', contract.id);
+  return itemsTotal(items) === null ? null : items;
+}
+
+// แก้ใบที่มีราคาแยกรายการ ยอดของใบคือผลรวมของรายการ ถ้ายอดไม่เปลี่ยนจะไม่แตะช่องเงินเลย
+// จึงแก้ชื่อหรือรุ่นของใบที่รับชำระแล้วได้
+function applyItemPrices(b, inv, oldItems, set) {
+  const hadPrices = itemsTotal(oldItems) !== null;
+  const total = itemsTotal(b.items ?? oldItems);
+  if (hadPrices && b.items === undefined && [b.amount, b.totalAmount, b.usageQty].some((v) => v !== undefined)) {
+    throw ApiError.badRequest('ใบนี้มีราคาแยกรายการ ให้แก้ราคาที่รายการ');
+  }
+  if (total === null) {
+    if (hadPrices) throw ApiError.badRequest('กรุณาใส่ราคาอย่างน้อย 1 รายการ');
+    return;
+  }
+  if (b.items === undefined && b.vatRate === undefined && b.priceIncludesVat === undefined) return;
+  const includesVat = b.priceIncludesVat ?? inv.item_price_includes_vat;
+  const oldRate = Number(inv.vat_rate ?? inv.contract_vat_rate ?? 7);
+  const vatRate = b.vatRate ?? oldRate;
+  const typed = includesVat ? { totalAmount: total } : { amount: total };
+  const money = computeMoney({ ...typed, vatRate });
+  for (const key of ['amount', 'totalAmount', 'usageQty']) delete b[key];
+  const same = vatRate === oldRate && money.total === Number(inv.total_amount) && Math.abs(money.amount - Number(inv.amount)) < 0.005;
+  if (same) delete b.vatRate;
+  else Object.assign(b, typed);
+  set('price_includes_vat', includesVat);
+}
+
 // สร้างใบแจ้งหนี้ 1 ใบ ใช้ทั้งการออกทีละใบและการบันทึกหลายใบพร้อมกัน
 async function createInvoice(client, b, userId) {
   let contract = null;
@@ -223,9 +266,17 @@ async function createInvoice(client, b, userId) {
   }
 
   const vatRate = b.vatRate ?? (contract ? Number(contract.vat_rate) : 7);
+  const fromContract = await contractItems(client, contract, b);
+  const items = fromContract ?? b.items;
+  const includesVat = fromContract ? contract.price_includes_vat : b.priceIncludesVat;
+  const itemTotal = itemsTotal(items);
   let amount = b.amount;
   let totalAmount = b.totalAmount;
-  const hasTotal = b.totalAmount !== undefined && b.totalAmount !== null;
+  if (itemTotal !== null) {
+    amount = includesVat ? null : itemTotal;
+    totalAmount = includesVat ? itemTotal : null;
+  }
+  const hasTotal = totalAmount !== undefined && totalAmount !== null;
   if ((amount === undefined || amount === null) && !hasTotal) {
     if (contract?.pricing_mode === 'PAY_PER_USE') {
       if (b.usageQty === undefined || b.usageQty === null) {
@@ -252,15 +303,16 @@ async function createInvoice(client, b, userId) {
     `INSERT INTO invoices (invoice_no, hospital_id, contract_id, period_id, issue_date, due_date,
                            amount, vat_amount, total_amount, usage_qty, status, note, created_by,
                            description, period_label, seller_id, vat_rate, wht_rate, wht_amount,
-                           payment_term_days, wht_flag, contract_name, seller_name, status_text, group_code)
-     VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,'ISSUED',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
+                           payment_term_days, wht_flag, contract_name, seller_name, status_text, group_code, price_includes_vat)
+     VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,'ISSUED',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *`,
     [b.invoiceNo, hospitalId, contract?.id ?? null, b.periodId || null, b.issueDate ?? null,
      money.amount, money.vat, money.total, b.usageQty ?? null, b.note ?? null, userId,
-     b.description ?? null, b.periodLabel ?? null, b.sellerId ?? null, vatRate,
+     items?.length ? itemsText(items) : b.description ?? null, b.periodLabel ?? null, b.sellerId ?? null, vatRate,
      whtRate, money.wht, contract ? null : (b.paymentTermDays ?? null),
      whtFlag, b.contractName ?? null, b.sellerName ?? null, b.statusText ?? null,
-     contract?.group_code ? null : b.pickedGroup],
+     contract?.group_code ? null : b.pickedGroup, itemTotal !== null && includesVat],
   );
+  await insertItems(client, 'invoice', ins.rows[0].id, items);
   return ins.rows[0];
 }
 
@@ -385,7 +437,7 @@ export default function invoiceRoutes(db) {
       const inv = rows[0];
       if (!inv) throw ApiError.notFound('ไม่พบใบแจ้งหนี้');
 
-      const [deliveries, cheques, attachments, payments, receipts, extra] = await Promise.all([
+      const [deliveries, cheques, attachments, payments, receipts, extra, items, contractItemList] = await Promise.all([
         db.query(
           `SELECT d.*, u.full_name AS recorded_by_name
              FROM invoice_deliveries d LEFT JOIN users u ON u.id = d.recorded_by
@@ -419,21 +471,17 @@ export default function invoiceRoutes(db) {
           [req.params.id],
         ),
         // ข้อมูลที่ใช้พิมพ์ใบแจ้งหนี้ ที่อยู่ เลขภาษี ผู้ประสานงาน
-        // หน่วยของสัญญา และเครื่องของสัญญาบรรทัดละเครื่อง
+        // และหน่วยของสัญญา
         db.query(
-          `SELECT h.address, h.tax_id, h.contact_name, c.unit_name,
-                  (SELECT string_agg(e.name
-                                     || COALESCE(' รุ่น ' || NULLIF(e.model, ''), '')
-                                     || COALESCE(' S/N ' || NULLIF(e.serial_no, ''), '')
-                                     || CASE WHEN e.qty > 1 THEN ' จำนวน ' || e.qty || ' เครื่อง' ELSE '' END,
-                                   chr(10) ORDER BY e.name)
-                     FROM equipment e WHERE e.contract_id = i.contract_id) AS equipment_names
+          `SELECT h.address, h.tax_id, h.contact_name, c.unit_name, i.price_includes_vat
              FROM invoices i
              LEFT JOIN hospitals h ON h.id = i.hospital_id
              LEFT JOIN contracts c ON c.id = i.contract_id
             WHERE i.id = $1`,
           [req.params.id],
         ),
+        listItems(db, 'invoice', req.params.id),
+        listItems(db, 'contract', inv.contract_id),
       ]);
 
       res.json({
@@ -443,7 +491,9 @@ export default function invoiceRoutes(db) {
         hospitalTaxId: extra.rows[0]?.tax_id ?? null,
         hospitalContactName: extra.rows[0]?.contact_name ?? null,
         unitName: extra.rows[0]?.unit_name ?? null,
-        equipmentNames: extra.rows[0]?.equipment_names ?? null,
+        items,
+        contractItems: contractItemList,
+        priceIncludesVat: extra.rows[0]?.price_includes_vat ?? false,
         payments: payments.rows.map((p) => ({
           id: p.id,
           paymentId: p.payment_id,
@@ -564,7 +614,7 @@ export default function invoiceRoutes(db) {
       const result = await db.tx(async (client) => {
         // ล็อกใบแจ้งหนี้ไว้ระหว่างแก้ ไม่ให้มีการตัดชำระแทรกเข้ามาพร้อมกัน
         const { rows } = await client.query(
-          `SELECT i.*, c.pricing_mode, c.unit_price, c.vat_rate AS contract_vat_rate, c.price_includes_vat,
+          `SELECT i.*, i.price_includes_vat AS item_price_includes_vat, c.pricing_mode, c.unit_price, c.vat_rate AS contract_vat_rate, c.price_includes_vat,
                   ${receivedSql('i.id')} AS received
              FROM invoices i LEFT JOIN contracts c ON c.id = i.contract_id
             WHERE i.id = $1 FOR UPDATE OF i`,
@@ -588,7 +638,19 @@ export default function invoiceRoutes(db) {
           contractName: 'contract_name', sellerName: 'seller_name', statusText: 'status_text', whtFlag: 'wht_flag',
         };
         for (const [key, col] of Object.entries(simple)) {
-          if (b[key] !== undefined) set(col, b[key] === '' ? null : b[key]);
+          if (b[key] !== undefined && !(key === 'description' && b.items)) set(col, b[key] === '' ? null : b[key]);
+        }
+
+        const oldItems = await listItems(client, 'invoice', inv.id);
+        applyItemPrices(b, inv, oldItems, set);
+        // แก้รายการแล้ว รายละเอียดของใบต้องตรงกับรายการเสมอ
+        const { items, ...fields } = b;
+        if (items !== undefined) {
+          await replaceItems(client, 'invoice', inv.id, items);
+          fields.description = itemsText(items) || null;
+          set('description', fields.description);
+        } else if (b.description !== undefined && oldItems.length) {
+          throw ApiError.badRequest('ใบนี้มีรายการสินค้าแล้ว ให้แก้ที่รายการ');
         }
 
         // สัญญาหลังแก้ ถ้าไม่ได้ส่งมาใช้ของเดิม
@@ -682,9 +744,9 @@ export default function invoiceRoutes(db) {
             invoiceNo: inv.invoice_no, note: inv.note, usageQty: inv.usage_qty, description: inv.description,
             sellerId: inv.seller_id, issueDate: inv.issue_date,
             amount: Number(inv.amount), vat: Number(inv.vat_amount), total: Number(inv.total_amount),
-            wht: Number(inv.wht_amount),
+            wht: Number(inv.wht_amount), ...(items ? { equipmentList: itemsLog(oldItems) } : {}),
           },
-          after: { ...b, ...(money ?? {}) },
+          after: { ...fields, ...(money ?? {}), ...(items ? { equipmentList: itemsLog(items) } : {}) },
           invoiceNo: b.invoiceNo ?? inv.invoice_no,
         };
       });

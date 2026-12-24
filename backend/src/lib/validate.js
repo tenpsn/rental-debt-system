@@ -27,7 +27,7 @@ export const dateStr = z
   }, 'วันที่ไม่มีอยู่จริง');
 
 // จำนวนเงินสูงสุดที่ฐานข้อมูลเก็บได้ และต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง
-const MAX_MONEY = 999_999_999_999.99;
+export const MAX_MONEY = 999_999_999_999.99;
 const twoDecimals = (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
 const moneyBase = z.number().max(MAX_MONEY, 'จำนวนเงินมากเกินไป').refine(twoDecimals, 'จำนวนเงินมีทศนิยมได้ไม่เกิน 2 ตำแหน่ง');
 // ราคาก่อน VAT ที่ถอดมาจากราคารวม VAT มีทศนิยมได้ถึง 4 ตำแหน่ง

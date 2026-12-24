@@ -270,6 +270,12 @@ export function round4(value: number): number {
 }
 
 
+// ข้อความของหนึ่งรายการ ใช้เหมือนกันทั้งหน้ารายละเอียดและใบพิมพ์
+export function itemLine(e: { name: string; model: string | null; serialNo: string | null; qty: number }, unit = ''): string {
+  return [e.name, e.model && `รุ่น ${e.model}`, e.serialNo && `S/N ${e.serialNo}`, e.qty > 1 && `จำนวน ${e.qty}${unit}`]
+    .filter(Boolean).join(' ');
+}
+
 // ปัดเศษเป็นทศนิยมสองตำแหน่ง ใช้กับยอดเงิน
 export function round2(value: number): number {
   return Math.round(value * 100) / 100;

@@ -2,8 +2,9 @@ import { Component, HostListener, computed, effect, inject, input, signal, untra
 import { Title } from '@angular/platform-browser';
 import { ApiService } from '../core/api.service';
 import { errorMessage } from '../core/auth.interceptor';
-import { ContractDetail, InvoiceDetail, ReceiptDetail } from '../core/models';
-import { money, thaiBahtText, round2 } from '../core/format';
+import { ContractDetail, InvoiceDetail, ReceiptDetail, SavedItem } from '../core/models';
+import { itemLine, money, thaiBahtText, round2, withVat, withoutVat } from '../core/format';
+import { itemsTotal } from '../core/item-rows.component';
 
 // ความกว้างกระดาษ A4 บนจอ และระยะขอบเมื่อย่อให้พอดีจอเล็ก
 const SHEET_WIDTH_PX = 794;
@@ -115,8 +116,8 @@ const COMPANY = {
                 <td class="val center">{{ n + 1 }}</td>
                 <td class="val"><div class="item-name">{{ line.text }}</div></td>
                 <td class="val center">{{ line.qty }}<div class="unit">{{ line.unit }}</div></td>
-                <td class="val num">{{ money(line.unitPrice) }}</td>
-                <td class="val num">{{ money(line.amount) }}</td>
+                <td class="val num">{{ line.unitPrice === null ? '' : money(line.unitPrice) }}</td>
+                <td class="val num">{{ line.amount === null ? '' : money(line.amount) }}</td>
               </tr>
             }
             <!-- แถวว่างด้านล่าง ให้ตารางสูงเท่าเดิม และมีหมายเหตุท้ายช่องรายละเอียด -->
@@ -412,8 +413,9 @@ interface PrintLine {
   text: string;
   qty: string;
   unit: string;
-  unitPrice: number;
-  amount: number;
+  // ว่างคือรวมอยู่ในราคาของรายการอื่นแล้ว
+  unitPrice: number | null;
+  amount: number | null;
 }
 interface PrintDoc {
   titleTh: string;
@@ -440,7 +442,8 @@ interface LineSource {
   key: string;
   description: string | null;
   contractTitle: string | null;
-  equipmentNames: string | null;
+  // รายการที่ไม่มีราคาแยก พิมพ์เป็นชื่ออย่างเดียว
+  items: SavedItem[];
   pricingMode: string | null;
   usageQty: number | null;
   unitName: string | null;
@@ -453,8 +456,8 @@ function toLine(src: LineSource): PrintLine {
   const qty = isPayPerUse ? Number(src.usageQty) : 1;
   const title = src.contractTitle || '';
   let text = src.description || title || 'ค่าเช่า';
-  if (src.equipmentNames) {
-    const machines = src.equipmentNames.split('\n').map((line) => '- ' + line).join('\n');
+  if (src.items.length) {
+    const machines = src.items.map((e) => '- ' + itemLine(e, ' เครื่อง')).join('\n');
     text = title ? title + '\n' + machines : machines;
   }
   return {
@@ -467,11 +470,49 @@ function toLine(src: LineSource): PrintLine {
   };
 }
 
+interface PricedSource {
+  key: string;
+  title: string | null;
+  items: SavedItem[];
+  includesVat: boolean;
+  vatRate: number;
+  totalAmount: number;
+  // จำนวนงวด ใส่เฉพาะใบสั่งซื้อจากสัญญา ราคาในรายการเป็นราคาต่องวด
+  periodCount?: number;
+}
+
+// ใบที่มีราคาแยกรายการ พิมพ์แถวละรายการ ถ้าไม่มีราคาเลยคืนค่าว่างแล้วพิมพ์แบบรวมแถวเดียว
+function pricedLines(src: PricedSource): PrintLine[] | null {
+  const priced = src.items.filter((e) => e.unitPrice !== null);
+  if (!priced.length) return null;
+  const gross = (value: number) => (src.includesVat ? round2(value) : withVat(value, src.vatRate));
+  const periods = src.periodCount;
+  const lines = src.items.map((e, index): PrintLine => {
+    // ใบแจ้งหนี้มีจำนวนในช่องจำนวนแล้ว ใบสั่งซื้อช่องนั้นเป็นจำนวนงวด จึงบอกจำนวนในข้อความ
+    let text = '- ' + itemLine(periods === undefined ? { ...e, qty: 1 } : e);
+    if (index === 0 && src.title && src.title !== e.name) text = src.title + '\n' + text;
+    const lineAmount = e.unitPrice === null ? null : gross(round2(e.qty * e.unitPrice));
+    return {
+      key: src.key + index,
+      text,
+      qty: periods !== undefined ? (lineAmount === null ? '' : money(periods, 0)) : money(e.qty, 0),
+      unit: periods !== undefined && lineAmount !== null ? 'งวด' : '',
+      unitPrice: periods !== undefined || e.unitPrice === null ? lineAmount : gross(e.unitPrice),
+      amount: lineAmount === null ? null : round2(lineAmount * (periods ?? 1)),
+    };
+  });
+  // เศษสตางค์จากการปัด VAT ทีละรายการ ปรับที่รายการสุดท้ายที่มีราคา ให้รวมแล้วเท่ายอดของใบ
+  const last = [...lines].reverse().find((line) => line.amount);
+  const sum = lines.reduce((total, line) => total + (line.amount ?? 0), 0);
+  if (last) last.amount = round2((last.amount ?? 0) + src.totalAmount - sum);
+  return lines;
+}
+
 function creditDays(days: number | null | undefined): string {
   return days ? `${days} วัน` : '';
 }
 
-// ใบแจ้งหนี้ มีหนึ่งรายการ เลขและวันที่เป็นของใบแจ้งหนี้
+// ใบแจ้งหนี้ เลขและวันที่เป็นของใบแจ้งหนี้
 function fromInvoice(inv: InvoiceDetail): PrintDoc {
   return {
     titleTh: 'ใบแจ้งหนี้',
@@ -490,12 +531,19 @@ function fromInvoice(inv: InvoiceDetail): PrintDoc {
     vatAmount: inv.vatAmount,
     totalAmount: inv.totalAmount,
     vatRate: inv.vatRate ?? undefined,
-    lines: [
+    lines: pricedLines({
+      key: inv.id,
+      title: inv.contractTitle || inv.contractNameText,
+      items: inv.items,
+      includesVat: inv.priceIncludesVat,
+      vatRate: Number(inv.vatRate ?? 7),
+      totalAmount: inv.totalAmount,
+    }) ?? [
       toLine({
         key: inv.id,
         description: inv.description,
         contractTitle: inv.contractTitle || inv.contractNameText,
-        equipmentNames: inv.equipmentNames,
+        items: inv.items.length ? inv.items : inv.contractItems,
         pricingMode: inv.pricingMode,
         usageQty: inv.usageQty,
         unitName: inv.unitName,
@@ -508,33 +556,28 @@ function fromInvoice(inv: InvoiceDetail): PrintDoc {
 // ใบสั่งซื้อจากสัญญา ยอดเป็นมูลค่าทั้งสัญญา คือค่าเช่าทุกงวดรวมกัน
 // แบบจ่ายตามใช้ไม่รู้ยอดล่วงหน้า จึงแสดงแค่ราคาต่อหน่วย หมายเหตุใช้ตามที่เขียนในสัญญา
 function fromContract(c: ContractDetail): PrintDoc {
-  const machines = c.equipment
-    .map((e) => {
-      let text = e.name;
-      if (e.model) text += ' รุ่น ' + e.model;
-      if (e.serialNo) text += ' S/N ' + e.serialNo;
-      if (e.qty > 1) text += ` จำนวน ${e.qty} เครื่อง`;
-      return text;
-    })
-    .join('\n');
   const periodCount = c.periods.length;
   const isPayPerUse = c.pricingMode === 'PAY_PER_USE';
   // ราคาในตารางรวม VAT แล้ว เหมือนใบแจ้งหนี้และใบเสร็จ
-  const withVat = (value: number) => round2(value * (1 + Number(c.vatRate) / 100));
-  const periodAmounts = isPayPerUse ? [] : c.periods.map((p) => Number(p.expectedAmount ?? c.periodAmount ?? 0));
+  const gross = (value: number) => withVat(value, c.vatRate);
+  // สัญญาจ้างไม่มียอดต่องวด ถ้าใส่ราคาที่รายการไว้ ใช้ผลรวมของรายการแทน
+  const itemSum = itemsTotal(c.equipment);
+  const itemNet = c.priceIncludesVat ? withoutVat(itemSum, c.vatRate) : itemSum;
+  const periodNet = c.contractType === 'HIRE' ? itemNet : Number(c.periodAmount ?? 0);
+  const periodAmounts = isPayPerUse ? [] : c.periods.map((p) => Number(p.expectedAmount ?? periodNet));
   const netSum = periodAmounts.reduce((sum, value) => sum + value, 0);
   const amount = round2(netSum);
   // ถ้าราคาที่ตกลงรวม VAT ให้บวกจากยอดรวม VAT ของแต่ละงวด
   const total = c.priceIncludesVat
-    ? round2(periodAmounts.reduce((sum, value) => sum + withVat(value), 0))
-    : withVat(amount);
+    ? round2(periodAmounts.reduce((sum, value) => sum + gross(value), 0))
+    : gross(amount);
   const vatAmount = round2(total - amount);
-  const evenPeriods = Math.abs(netSum - Number(c.periodAmount ?? 0) * periodCount) < 0.01;
+  const evenPeriods = Math.abs(netSum - periodNet * periodCount) < 0.01;
   const line = toLine({
     key: c.id,
     description: c.title,
     contractTitle: c.title,
-    equipmentNames: machines || null,
+    items: c.equipment,
     pricingMode: null,
     usageQty: null,
     unitName: null,
@@ -543,12 +586,12 @@ function fromContract(c: ContractDetail): PrintDoc {
   if (isPayPerUse) {
     line.qty = '';
     line.unit = c.unitName || 'หน่วย';
-    line.unitPrice = withVat(Number(c.unitPrice ?? 0));
+    line.unitPrice = gross(Number(c.unitPrice ?? 0));
   } else {
     line.qty = money(periodCount, 0);
     line.unit = 'งวด';
     line.unitPrice = evenPeriods
-      ? withVat(Number(c.periodAmount))
+      ? gross(periodNet)
       : round2(total / (periodCount || 1));
   }
   return {
@@ -567,12 +610,20 @@ function fromContract(c: ContractDetail): PrintDoc {
     amount,
     vatAmount,
     totalAmount: total,
-    lines: [line],
+    lines: pricedLines({
+      key: c.id,
+      title: c.title,
+      items: isPayPerUse ? [] : c.equipment,
+      includesVat: c.priceIncludesVat,
+      vatRate: Number(c.vatRate),
+      totalAmount: total,
+      periodCount,
+    }) ?? [line],
     vatRate: Number(c.vatRate),
   };
 }
 
-// ใบเสร็จ หนึ่งใบแจ้งหนี้ต่อหนึ่งรายการ เลขและวันที่เป็นของใบเสร็จ
+// ใบเสร็จ รวมรายการของทุกใบแจ้งหนี้ เลขและวันที่เป็นของใบเสร็จ
 function fromReceipt(rc: ReceiptDetail): PrintDoc {
   const days = new Set(rc.items.map((it) => it.paymentTermDays ?? null));
   const [onlyDays] = [...days];
@@ -596,7 +647,14 @@ function fromReceipt(rc: ReceiptDetail): PrintDoc {
     amount: rc.amount,
     vatAmount: rc.vatAmount,
     totalAmount: rc.totalAmount,
-    lines: rc.items.map((it) => toLine({ ...it, key: it.invoiceId })),
+    lines: rc.items.flatMap((it) => pricedLines({
+      key: it.invoiceId,
+      title: it.contractTitle,
+      items: it.items,
+      includesVat: it.priceIncludesVat,
+      vatRate: Number(it.vatRate ?? 7),
+      totalAmount: it.totalAmount,
+    }) ?? [toLine({ ...it, items: it.items.length ? it.items : it.contractItems, key: it.invoiceId })]),
     vatRate: rates.size === 1 && onlyRate != null ? Number(onlyRate) : undefined,
   };
 }

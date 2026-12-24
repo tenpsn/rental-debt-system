@@ -6,8 +6,9 @@ import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
-import { Category, Period } from '../core/models';
+import { Category, Period, ProductItem } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
+import { ItemRow, ItemRowsComponent, blankItem, filledItems, hasUnnamedItem, itemsTotal, toItemRows } from '../core/item-rows.component';
 import { collectedPercent, invoiceStateLabel, BILLING_CYCLE_LABEL, CONTRACT_STATUS_LABEL, CONTRACT_TYPE_LABEL, PAYMENT_STATE_LABEL, baht, compactBaht, percent, thaiDate, thaiDateShort, todayIso, round2, withVat, withoutVat } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
 import { Pager, PagerComponent } from '../core/pager.component';
@@ -17,7 +18,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
 @Component({
   selector: 'app-contract-detail',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, PagerComponent, KpiComponent, LoadStateComponent],
+  imports: [CommonModule, FormsModule, RouterLink, DateInputComponent, ItemRowsComponent, ModalDirective, PagerComponent, KpiComponent, LoadStateComponent],
   template: `
     @if (contract(); as c) {
       <div class="page-head">
@@ -66,7 +67,13 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
               <dt>ช่วงสัญญา</dt><dd>{{ thaiDate(c.startDate) }} – {{ c.startDate && !c.endDate ? 'ไม่มีกำหนดสิ้นสุด' : thaiDate(c.endDate) }}</dd>
               <dt>รอบการจ่าย</dt><dd>{{ cycleLabel(c.billingCycle) }}</dd>
               @if (c.contractType === 'HIRE') {
-                <dt>ค่าจ้าง/งวด</dt><dd>กรอกตอนออกใบแจ้งหนี้</dd>
+                <dt>ค่าจ้าง/งวด</dt>
+                <dd>
+                  @if (itemsTotal(c.equipment) > 0) {
+                    {{ baht(itemsTotal(c.equipment), 2) }}
+                    <div class="small muted">{{ c.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }} · แก้ได้ตอนออกใบแจ้งหนี้</div>
+                  } @else { กรอกตอนออกใบแจ้งหนี้ }
+                </dd>
               } @else {
               <dt>{{ c.pricingMode === 'FIXED' ? 'ค่าเช่า/งวด' : 'ราคาต่อหน่วย' }} (ก่อน VAT)</dt>
               <dd>
@@ -87,16 +94,17 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
           <div class="card-head"><h2>รายการ</h2></div>
           <div class="card-body" style="padding:0">
             <table>
-              <thead><tr><th>รายการ</th><th>รุ่น / Serial</th><th class="num">จำนวน</th></tr></thead>
+              <thead><tr><th>รายการ</th><th>รุ่น / Serial</th><th class="num">จำนวน</th><th class="num">ราคาต่องวด</th></tr></thead>
               <tbody>
                 @for (e of c.equipment; track e.id) {
                   <tr>
                     <td>{{ e.name }}</td>
                     <td class="small">{{ e.model || '—' }}<div class="muted mono">{{ e.serialNo }}</div></td>
                     <td class="num">{{ e.qty }}</td>
+                    <td class="num">{{ e.unitPrice === null ? '—' : baht(e.unitPrice) }}</td>
                   </tr>
                 } @empty {
-                  <tr><td colspan="3" class="empty">ยังไม่บันทึกรายการ</td></tr>
+                  <tr><td colspan="4" class="empty">ยังไม่บันทึกรายการ</td></tr>
                 }
               </tbody>
             </table>
@@ -220,7 +228,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
             <div class="alert info" style="margin-bottom:14px">
               ช่วงงวด {{ thaiDate(p.periodStart) }} – {{ thaiDate(p.periodEnd) }}
               @if (isHire()) {
-                · ยอดแต่ละงวดกรอกเอง + VAT {{ contract()?.vatRate }}%
+                · แก้ราคาเฉพาะงวดนี้ได้
               } @else if (contract()?.pricingMode === 'FIXED') {
                 · ค่าเช่า {{ baht(contract()?.periodAmount) }} + VAT {{ contract()?.vatRate }}%
               } @else {
@@ -236,12 +244,6 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                 <label>วันที่ออกใบแจ้งหนี้</label>
                 <app-date-input [(ngModel)]="issueForm.issueDate" />
               </div>
-              @if (isHire()) {
-                <div class="field">
-                  <label>ยอดเงิน ({{ contract()?.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }}) *</label>
-                  <input type="number" min="0" step="0.01" [ngModel]="hireAmount()" (ngModelChange)="hireAmount.set($event === null || $event === '' ? null : Math.max(0, +$event))" />
-                </div>
-              }
               @if (!isHire() && contract()?.pricingMode === 'PAY_PER_USE') {
                 <div class="field">
                   <label>จำนวน {{ contract()?.unitName || 'หน่วย' }}</label>
@@ -263,6 +265,10 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                 </div>
               }
             </div>
+            @if (isHire()) {
+              <app-item-rows style="margin-top:14px" [(rows)]="hireItems" [productItems]="productItems()" [compact]="true"
+                             [label]="'รายการ (ราคา' + (contract()?.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT') + ') *'" />
+            }
             <div class="divider"></div>
             <div class="row between"><span class="muted">ยอดก่อน VAT</span><b>{{ baht(issueAmount()) }}</b></div>
             <div class="row between" style="margin-top:6px">
@@ -343,8 +349,10 @@ export class ContractDetailComponent {
   readonly pickableGroups = signal<Category[]>([]);
   // จำนวนที่ใช้ของสัญญาแบบจ่ายตามใช้ เป็น signal ยอดเงินถึงจะคำนวณใหม่ทุกครั้งที่พิมพ์
   readonly usageQty = signal(0);
-  // ยอดที่กรอกเองของสัญญาจ้าง ยอดแต่ละงวดไม่เท่ากัน
-  readonly hireAmount = signal<number | null>(null);
+  // รายการพร้อมราคาของใบที่กำลังออกจากสัญญาจ้าง แก้เฉพาะงวดนั้นได้
+  readonly hireItems = signal<ItemRow[]>([]);
+  readonly productItems = signal<ProductItem[]>([]);
+  readonly itemsTotal = itemsTotal;
   readonly isHire = computed(() => this.contract()?.contractType === 'HIRE');
   readonly Math = Math;
   readonly withVat = withVat;
@@ -374,26 +382,32 @@ export class ContractDetailComponent {
   readonly periods = computed(() => this.contract()?.periods ?? []);
   readonly periodPager = new Pager(this.periods, 10);
 
-  readonly issueAmount = computed(() => {
+  // คิดใหม่ทุกครั้งที่หน้าจออัปเดต เพราะราคาถูกแก้ในแถวรายการโดยตรง
+  issueAmount() {
     const c = this.contract();
     const p = this.issuePeriod();
     if (!c || !p) return 0;
     if (this.isHire()) {
-      const typed = this.hireAmount() ?? 0;
+      const typed = itemsTotal(this.hireItems());
       return c.priceIncludesVat ? withoutVat(typed, c.vatRate) : typed;
     }
     // ราคารวม VAT ให้ถอดยอดก่อน VAT จากยอดรวม แบบเดียวกับตอนบันทึก
     if (c.pricingMode === 'PAY_PER_USE' && c.priceIncludesVat) return withoutVat(this.usageTotal(), c.vatRate);
     if (c.pricingMode === 'PAY_PER_USE') return round2((c.unitPrice ?? 0) * (this.usageQty() || 0));
     return p.expectedAmount ?? c.periodAmount ?? 0;
-  });
+  }
   // ยอดรวม VAT ของจำนวนที่ใช้ คูณจากราคาต่อหน่วยที่รวม VAT แล้ว
   private readonly usageTotal = computed(() => {
     const c = this.contract();
     return c ? round2(withVat(c.unitPrice, c.vatRate) * (this.usageQty() || 0)) : 0;
   });
-  readonly issueTotal = computed(() => withVat(this.issueAmount(), this.contract()?.vatRate));
-  readonly issueVat = computed(() => this.issueTotal() - this.issueAmount());
+  issueTotal() {
+    return withVat(this.issueAmount(), this.contract()?.vatRate);
+  }
+
+  issueVat() {
+    return this.issueTotal() - this.issueAmount();
+  }
 
   // หัก ณ ที่จ่ายคิดจากยอดก่อน VAT
   issueWht() {
@@ -411,8 +425,16 @@ export class ContractDetailComponent {
       this.api.pickableCategories().subscribe((list) => this.pickableGroups.set(list));
     }
     this.usageQty.set(0);
-    this.hireAmount.set(null);
+    if (this.isHire()) this.fillHireItems();
     this.issuePeriod.set(p);
+  }
+
+  // เติมรายการและราคาจากสัญญาจ้าง ถ้าสัญญาไม่มีรายการ ใช้ชื่อสัญญาแทน
+  private fillHireItems() {
+    const c = this.contract();
+    const rows = toItemRows(c?.equipment ?? []);
+    this.hireItems.set(rows.length ? rows : [{ ...blankItem(), name: c?.title || 'ค่าจ้าง' }]);
+    if (!this.productItems().length) this.api.productItems().subscribe((list) => this.productItems.set(list));
   }
 
   issue() {
@@ -436,12 +458,16 @@ export class ContractDetailComponent {
       pickedGroup: c.pickedGroup ? null : this.issueForm.pickedGroup,
     };
     if (this.isHire()) {
-      const typed = this.hireAmount();
-      if (!(typed !== null && typed > 0)) {
-        this.toast.error('กรุณากรอกยอดเงิน');
+      if (hasUnnamedItem(this.hireItems())) {
+        this.toast.error('กรุณากรอกชื่อรายการให้ครบ');
         return;
       }
-      body[c.priceIncludesVat ? 'totalAmount' : 'amount'] = typed;
+      if (!(itemsTotal(this.hireItems()) > 0)) {
+        this.toast.error('กรุณาใส่ราคาอย่างน้อย 1 รายการ');
+        return;
+      }
+      body['items'] = filledItems(this.hireItems());
+      body['priceIncludesVat'] = c.priceIncludesVat;
     } else if (c.pricingMode === 'PAY_PER_USE') {
       if (!(this.usageQty() > 0)) {
         this.toast.error('กรอกจำนวนที่ใช้ให้มากกว่า 0');

@@ -232,6 +232,9 @@ CREATE TABLE IF NOT EXISTS equipment (
   note         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_equipment_contract ON equipment(contract_id);
+-- ราคาต่อหน่วยของแต่ละรายการตามที่กรอก และลำดับที่กรอก ว่างคือรวมอยู่ในราคารายการอื่น
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS unit_price NUMERIC(16,4);
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS line_no INTEGER GENERATED ALWAYS AS IDENTITY;
 
 -- งวดการเรียกเก็บ (สร้างอัตโนมัติจากช่วงสัญญา + รอบการจ่าย)
 CREATE TABLE IF NOT EXISTS contract_periods (
@@ -277,6 +280,22 @@ CREATE INDEX IF NOT EXISTS idx_invoices_issue ON invoices(issue_date);
 -- 1 งวด ออกใบแจ้งหนี้ได้ 1 ใบ (ยกเลิกแล้วออกใหม่ได้)
 CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_active_period
   ON invoices(period_id) WHERE status <> 'CANCELLED' AND period_id IS NOT NULL;
+
+-- รายการสินค้าของใบแจ้งหนี้ ใบเก่าและใบจาก Access ไม่มีรายการ ใช้ข้อความรายละเอียดแทน
+CREATE TABLE IF NOT EXISTS invoice_items (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  invoice_id   UUID NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  line_no      INTEGER GENERATED ALWAYS AS IDENTITY,
+  name         TEXT NOT NULL,
+  model        TEXT,
+  serial_no    TEXT,
+  qty          INTEGER NOT NULL DEFAULT 1,
+  note         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(invoice_id);
+ALTER TABLE invoice_items ADD COLUMN IF NOT EXISTS unit_price NUMERIC(16,4);
+-- ราคาในรายการของใบนี้กรอกแบบรวม VAT แล้วหรือไม่
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS price_includes_vat BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- ประวัติการจัดส่งใบแจ้งหนี้ (สอบย้อนหลังได้ว่า ส่งเมื่อไร วิธีใด ถึงใคร)
 CREATE TABLE IF NOT EXISTS invoice_deliveries (

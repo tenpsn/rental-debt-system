@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
 import { Filters, ilikeAny, paginate } from '../lib/query.js';
 import { throwMissingOr } from '../lib/checks.js';
+import { itemsJson, mapItem } from '../lib/items.js';
 import { round2, round4 } from '../lib/numbers.js';
 
 // ผู้ใช้พิมพ์เลขที่ใบเสร็จเอง ห้ามซ้ำกับใบอื่นรวมถึงใบที่ยกเลิก
@@ -139,12 +140,7 @@ export default function receiptRoutes(db) {
       const items = await db.query(
         `SELECT ri.*, i.invoice_no, i.issue_date, i.description, i.period_label, i.usage_qty, i.vat_rate,
                 c.pricing_mode, c.unit_name, c.title AS contract_title, c.payment_term_days,
-                (SELECT string_agg(e.name
-                                   || COALESCE(' รุ่น ' || NULLIF(e.model, ''), '')
-                                   || COALESCE(' S/N ' || NULLIF(e.serial_no, ''), '')
-                                   || CASE WHEN e.qty > 1 THEN ' จำนวน ' || e.qty || ' เครื่อง' ELSE '' END,
-                                 chr(10) ORDER BY e.name)
-                   FROM equipment e WHERE e.contract_id = i.contract_id) AS equipment_names
+                i.price_includes_vat, ${itemsJson('invoice', 'i.id')} AS lines, ${itemsJson('contract', 'i.contract_id')} AS contract_lines
            FROM receipt_items ri JOIN invoices i ON i.id = ri.invoice_id
            LEFT JOIN contracts c ON c.id = i.contract_id
           WHERE ri.receipt_id = $1 ORDER BY i.invoice_no`,
@@ -176,7 +172,9 @@ export default function receiptRoutes(db) {
           unitName: it.unit_name,
           contractTitle: it.contract_title,
           paymentTermDays: it.payment_term_days,
-          equipmentNames: it.equipment_names,
+          priceIncludesVat: it.price_includes_vat,
+          items: it.lines.map(mapItem),
+          contractItems: it.contract_lines.map(mapItem),
         })),
       });
     }),

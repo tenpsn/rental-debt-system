@@ -117,7 +117,7 @@ export interface ContractDetail extends Contract {
   hospitalTaxId: string | null;
   hospitalContactName: string | null;
   periods: Period[];
-  equipment: { id: string; name: string; model: string | null; serialNo: string | null; qty: number; note: string | null }[];
+  equipment: SavedItem[];
 }
 
 export interface Invoice {
@@ -237,6 +237,18 @@ export interface Category extends CategoryCount {
   breakdown?: CategoryCount[];
 }
 
+// รายการที่บันทึกไว้ในสัญญาหรือใบแจ้งหนี้
+export interface SavedItem {
+  id: string;
+  name: string;
+  model: string | null;
+  serialNo: string | null;
+  qty: number;
+  // ราคาต่อหน่วยตามที่กรอก ว่างคือรวมอยู่ในราคาของรายการอื่นแล้ว
+  unitPrice: number | null;
+  note?: string | null;
+}
+
 // สินค้าในหมวด ใช้เป็นตัวเลือกช่องรายการในสัญญา
 export interface ProductItem {
   name: string;
@@ -294,7 +306,11 @@ export interface InvoiceDetail extends Invoice {
   hospitalTaxId: string | null;
   hospitalContactName: string | null;
   unitName: string | null;
-  equipmentNames: string | null;
+  // รายการสินค้าของใบ ใบเก่าและใบจาก Access ไม่มี ตอนพิมพ์จะใช้รายการของสัญญาแทน
+  items: SavedItem[];
+  contractItems: SavedItem[];
+  // ราคาในรายการรวม VAT แล้วหรือไม่
+  priceIncludesVat: boolean;
   deliveries: Delivery[];
   cheques: { id: string; chequeNo: string; bankName: string; amount: number; allocatedAmount: number; receivedDate: string; status: string; receivedByName: string | null }[];
   attachments: Attachment[];
@@ -357,7 +373,9 @@ export interface ReceiptDetail extends Receipt {
     unitName: string | null;
     contractTitle: string | null;
     paymentTermDays: number | null;
-    equipmentNames: string | null;
+    items: SavedItem[];
+    contractItems: SavedItem[];
+    priceIncludesVat: boolean;
   }[];
 }
 

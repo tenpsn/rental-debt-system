@@ -6,6 +6,8 @@ import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { Filters, buildSet, ilikeAny } from '../lib/query.js';
 import { assertPickableGroup } from '../lib/checks.js';
+import { round2 } from '../lib/numbers.js';
+import { insertItems, itemsLog, itemsSchema, itemsTotal, listItems, netOf, replaceItems } from '../lib/items.js';
 import {
   regeneratePeriods, buildPeriods, openEndDate, syncPeriods, PERIOD_HAS_INVOICE,
 } from '../services/periods.js';
@@ -49,6 +51,27 @@ function assertPeriodAmount(contractType, pricingMode, periodAmount) {
   if (!(Number(periodAmount) > 0)) throw ApiError.badRequest('กรุณากรอกค่าเช่าต่องวด');
 }
 
+// แบบเหมารายงวดใส่ราคาที่รายการได้ แบบจ่ายตามใช้มีราคาต่อหน่วยของสัญญาแล้ว
+// ราคาของสัญญาจ้างใช้เติมตอนออกใบเท่านั้น ไม่นับเป็นยอดต่องวด
+const usesItemPrices = (pricingMode) => pricingMode === 'FIXED';
+const withoutPrices = (list) => list?.map((e) => ({ ...e, unitPrice: null }));
+
+// แก้สัญญาที่มีราคาแยกรายการ ยอดต่องวดคือผลรวมของรายการ
+// ถ้ายอดรวม VAT ไม่เปลี่ยน ใช้ยอดเดิม จะได้ไม่ต้องยกเลิกใบแจ้งหนี้เพราะเศษทศนิยม
+function applyItemPrices(b, current, oldEquipment) {
+  const total = itemsTotal(b.equipment ?? oldEquipment);
+  if (total === null) return;
+  const vatRate = Number(b.vatRate ?? current.vat_rate);
+  const gross = (net) => round2((Number(net) * (100 + vatRate)) / 100);
+  let net = netOf(total, b.priceIncludesVat ?? current.price_includes_vat, vatRate);
+  if (b.equipment === undefined && b.periodAmount !== undefined && gross(b.periodAmount) !== gross(net)) {
+    throw ApiError.badRequest('สัญญานี้มีราคาแยกรายการ ให้แก้ราคาที่รายการ');
+  }
+  const before = current.period_amount;
+  if (before !== null && Math.abs(net - Number(before)) < 0.005 && gross(net) === gross(before)) net = Number(before);
+  b.periodAmount = net;
+}
+
 // บันทึกสัญญาใหม่หนึ่งฉบับ
 async function insertContract(client, c) {
   const { rows } = await client.query(
@@ -66,16 +89,6 @@ async function insertContract(client, c) {
     ],
   );
   return rows[0];
-}
-
-// ใส่รายการเครื่องของสัญญาทีละรายการ
-async function insertEquipment(client, contractId, list) {
-  for (const e of list || []) {
-    await client.query(
-      `INSERT INTO equipment (contract_id, name, model, serial_no, qty, note) VALUES ($1,$2,$3,$4,$5,$6)`,
-      [contractId, e.name.trim(), e.model ?? null, e.serialNo ?? null, e.qty, e.note ?? null],
-    );
-  }
 }
 
 // ใส่วันควรวางบิลที่แก้เองลงในงวดของสัญญา เฉพาะงวดที่ยังไม่ออกใบแจ้งหนี้
@@ -98,14 +111,6 @@ async function applyPeriodDueDates(client, contractId, list) {
     changed++;
   }
   return changed;
-}
-
-// สรุปรายการเครื่องเป็นข้อความเดียว ไว้เก็บในบันทึกการใช้งาน
-function equipmentText(rows) {
-  if (!rows.length) return 'ไม่มี';
-  return rows
-    .map((e) => [e.name, e.model, e.serialNo ?? e.serial_no ? `(${e.serialNo ?? e.serial_no})` : '', `x${e.qty}`].filter(Boolean).join(' '))
-    .join(', ');
 }
 
 // เทียบค่าใหม่กับค่าเดิม ตัวเลขเทียบเป็นตัวเลข ค่าว่างถือว่าเท่ากัน
@@ -143,17 +148,7 @@ const contractSchema = z.object({
     .array(z.object({ periodNo: z.number().int().positive(), dueDate: dateStr }))
     .max(1000)
     .optional(),
-  equipment: z
-    .array(
-      z.object({
-        name: z.string().min(1),
-        model: z.string().optional().nullable(),
-        serialNo: z.string().optional().nullable(),
-        qty: z.number().int().positive().max(100000).default(1),
-        note: z.string().optional().nullable(),
-      }),
-    )
-    .optional(),
+  equipment: itemsSchema.optional(),
 });
 
 const mapContract = (c) => ({
@@ -301,7 +296,7 @@ export default function contractRoutes(db) {
             ORDER BY cp.period_no`,
           [req.params.id],
         ),
-        db.query('SELECT * FROM equipment WHERE contract_id = $1 ORDER BY name', [req.params.id]),
+        listItems(db, 'contract', req.params.id),
         db.query(
           `SELECT AVG(amount) AS avg_amount FROM invoices WHERE contract_id = $1 AND status <> 'CANCELLED'`,
           [req.params.id],
@@ -358,9 +353,7 @@ export default function contractRoutes(db) {
           daysOverdue: Number(p.days_overdue || 0),
           isOverdueUninvoiced: p.is_overdue_uninvoiced,
         })),
-        equipment: equipment.rows.map((e) => ({
-          id: e.id, name: e.name, model: e.model, serialNo: e.serial_no, qty: e.qty, note: e.note,
-        })),
+        equipment,
       });
     }),
   );
@@ -376,12 +369,16 @@ export default function contractRoutes(db) {
 
       const created = await db.tx(async (client) => {
         if (b.contractType === HIRE_CONTRACT_TYPE) applyHireTerms(b);
+        if (!usesItemPrices(b.pricingMode)) b.equipment = withoutPrices(b.equipment);
+        // ใส่ราคาที่รายการแล้ว ยอดต่องวดคือผลรวมของรายการเสมอ
+        const total = b.contractType === HIRE_CONTRACT_TYPE ? null : itemsTotal(b.equipment);
+        if (total !== null) b.periodAmount = netOf(total, b.priceIncludesVat, b.vatRate);
         assertPeriodAmount(b.contractType, b.pricingMode, b.periodAmount);
         await assertPickableGroup(client, b.pickedGroup);
         const contract = await insertContract(client, { ...b, createdBy: req.user.id });
         const periodCount = await regeneratePeriods(client, contract);
         await applyPeriodDueDates(client, contract.id, b.periodDueDates);
-        await insertEquipment(client, contract.id, b.equipment);
+        await insertItems(client, 'contract', contract.id, b.equipment);
         return { contract, periodCount };
       });
 
@@ -411,7 +408,15 @@ export default function contractRoutes(db) {
         const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1 FOR UPDATE', [req.params.id]);
         const current = rows[0];
         if (!current) throw ApiError.notFound('ไม่พบสัญญา');
-        if ((b.contractType ?? current.contract_type) === HIRE_CONTRACT_TYPE) applyHireTerms(b);
+        const isHire = (b.contractType ?? current.contract_type) === HIRE_CONTRACT_TYPE;
+        if (isHire) applyHireTerms(b);
+        const oldEquipment = await listItems(client, 'contract', current.id);
+        if (!usesItemPrices(b.pricingMode ?? current.pricing_mode)) {
+          // เปลี่ยนมาเป็นแบบที่ไม่ใช้ราคาที่รายการ ล้างราคาเดิมออกด้วย
+          if (b.equipment || itemsTotal(oldEquipment) !== null) b.equipment = withoutPrices(b.equipment ?? oldEquipment);
+        } else if (!isHire && ['equipment', 'periodAmount', 'priceIncludesVat', 'vatRate', 'contractType'].some((key) => b[key] !== undefined)) {
+          applyItemPrices(b, current, oldEquipment);
+        }
         // ตรวจค่าเช่าต่องวดเมื่อแก้ราคา รูปแบบ หรือประเภท สัญญาเดิมที่ไม่มีค่าเช่าและไม่ได้แก้ยังบันทึกได้
         const priceTouched = [['periodAmount', 'period_amount'], ['pricingMode', 'pricing_mode'], ['contractType', 'contract_type']]
           .some(([key, col]) => b[key] !== undefined && !sameValue(b[key], current[col]));
@@ -515,12 +520,8 @@ export default function contractRoutes(db) {
         // รายการเครื่อง ส่งมาเมื่อไรแทนที่ของเดิมทั้งหมด ไม่กระทบงวดและใบแจ้งหนี้
         let equipmentChange = null;
         if (b.equipment !== undefined) {
-          const { rows: oldEquipment } = await client.query(
-            'DELETE FROM equipment WHERE contract_id = $1 RETURNING name, model, serial_no, qty',
-            [contract.id],
-          );
-          await insertEquipment(client, contract.id, b.equipment);
-          equipmentChange = { before: equipmentText(oldEquipment), after: equipmentText(b.equipment) };
+          await replaceItems(client, 'contract', contract.id, b.equipment);
+          equipmentChange = { before: itemsLog(oldEquipment), after: itemsLog(b.equipment) };
         }
         return { contract, regenerated, cancelledInvoices, before: current, equipmentChange, dueDatesChanged };
       });

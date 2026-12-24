@@ -9,19 +9,20 @@ import { ToastService } from '../core/toast.service';
 import { RequestService } from '../core/request.service';
 import { AttachmentActions, AttachmentCardComponent } from '../core/attachment-card.component';
 import { errorMessage } from '../core/auth.interceptor';
-import { Category, Contract, Hospital, InvoiceDetail, Period, User } from '../core/models';
+import { Category, Contract, Hospital, InvoiceDetail, Period, ProductItem, User } from '../core/models';
 import { DateInputComponent } from '../core/date-input.component';
-import { collectedPercent, invoiceStateLabel, CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, percent, thaiDate, thaiDateShort, todayIso, round2 } from '../core/format';
+import { ItemRow, ItemRowsComponent, blankItem, filledItems, hasUnnamedItem, itemsTotal, toItemRows, withOldAmount } from '../core/item-rows.component';
+import { collectedPercent, invoiceStateLabel, CHEQUE_STATUS_LABEL, DELIVERY_METHOD_LABEL, DELIVERY_STATUS_LABEL, PAYMENT_METHOD_LABEL, CONTRACT_TYPE_LABEL, baht, baht4, fileIcon, itemLine, percent, thaiDate, thaiDateShort, todayIso, round2, withVat } from '../core/format';
 import { ModalDirective } from '../core/modal.directive';
 import { detailLoader } from '../core/page-helpers';
-import { KpiComponent, LoadStateComponent } from '../core/ui.components';
+import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core/ui.components';
 
 @Component({
   selector: 'app-invoice-detail',
   standalone: true,
   imports: [
     CommonModule, FormsModule, RouterLink, DateInputComponent, ModalDirective, SearchSelectComponent, AttachmentCardComponent,
-    KpiComponent, LoadStateComponent,
+    KpiComponent, LoadStateComponent, ItemRowsComponent, ActiveSwitchComponent,
   ],
   template: `
     @if (inv(); as i) {
@@ -123,7 +124,15 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
             <div class="card-body">
               <dl class="kv">
                 <dt>วันที่ออก</dt><dd>{{ thaiDate(i.issueDate) }}</dd>
-                @if (i.description) { <dt>รายละเอียดสินค้า</dt><dd>{{ i.description }}</dd> }
+                @if (i.items.length) {
+                  <dt>รายละเอียดสินค้า</dt>
+                  <dd>
+                    @for (e of i.items; track e.id) {
+                      <div>{{ itemLine(e) }}{{ e.unitPrice !== null ? ' · ' + baht(e.unitPrice) : '' }}</div>
+                    }
+                    @if (hasPrices(i)) { <div class="small muted">ราคาต่อหน่วย {{ i.priceIncludesVat ? 'รวม VAT แล้ว' : 'ก่อน VAT' }}</div> }
+                  </dd>
+                } @else if (i.description) { <dt>รายละเอียดสินค้า</dt><dd>{{ i.description }}</dd> }
                 <dt>หมวดหมู่</dt><dd>{{ i.groupCode }}{{ i.deal === 'RENT' ? ' · เช่า' : i.deal === 'SALE' ? ' · ขาย' : '' }}{{ i.isNma ? ' · NMA โคราช' : '' }}</dd>
                 @if (i.periodStart) { <dt>ช่วงงวด</dt><dd>{{ thaiDate(i.periodStart) }} – {{ thaiDate(i.periodEnd) }}</dd> }
                 @if (i.pricingMode) { <dt>รูปแบบ</dt><dd>{{ i.pricingMode === 'FIXED' ? 'เหมารายงวด' : 'จ่ายตามใช้' }}</dd> }
@@ -277,7 +286,14 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
                 </select>
               </div>
             }
-            <div class="field"><label>รายละเอียดสินค้า</label><input [(ngModel)]="edit.description" /></div>
+            @if (pricedByItem(i)) {
+              <app-item-rows [(rows)]="edit.items" [productItems]="productItems()" label="รายละเอียดสินค้า" [compact]="true" [lockPrice]="i.chequeReceivedAmount > 0" />
+              @if (!(i.chequeReceivedAmount > 0)) {
+                <app-active-switch [(on)]="edit.priceIncludesVat" [label]="'รวม VAT ' + (edit.vatRate || 0) + '%'" />
+              }
+            } @else {
+              <div class="field"><label>รายละเอียดสินค้า</label><input [(ngModel)]="edit.description" /></div>
+            }
             <div class="grid grid-2">
               <div class="field"><label>งวดที่</label><input [(ngModel)]="edit.periodLabel" placeholder="9/26" /></div>
               <div class="field">
@@ -291,7 +307,11 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
             <div class="grid grid-3">
               <div class="field">
                 <label>ยอดรวม VAT</label>
-                <input type="number" min="0" step="0.01" [(ngModel)]="edit.totalAmount" [disabled]="i.chequeReceivedAmount > 0 || !!i.usageQty" />
+                @if (pricedByItem(i)) {
+                  <input [value]="baht(editTotal())" disabled />
+                } @else {
+                  <input type="number" min="0" step="0.01" [(ngModel)]="edit.totalAmount" [disabled]="i.chequeReceivedAmount > 0 || !!i.usageQty" />
+                }
               </div>
               <div class="field">
                 <label>VAT (%)</label>
@@ -426,8 +446,32 @@ export class InvoiceDetailComponent {
   edit = {
     invoiceNo: '', issueDate: '' as string | null, hospitalId: '', description: '', periodLabel: '',
     sellerId: null as string | null, totalAmount: 0, vatRate: 7, whtRate: 0, note: '',
-    contractId: null as string | null, periodId: null as string | null, pickedGroup: '',
+    contractId: null as string | null, periodId: null as string | null, pickedGroup: '', items: [] as ItemRow[], priceIncludesVat: false,
   };
+  readonly productItems = signal<ProductItem[]>([]);
+
+  hasPrices(i: InvoiceDetail): boolean {
+    return i.items.some((e) => e.unitPrice !== null);
+  }
+
+  // ใบจาก Access และใบที่คิดตามจำนวนที่ใช้ แก้ยอดรวมแบบเดิม ใบอื่นใส่ราคาที่รายการ
+  pricedByItem(i: InvoiceDetail): boolean {
+    return this.hasPrices(i) || (!i.fromAccess && !i.usageQty);
+  }
+
+  // ใบเก่าที่ยังไม่มีราคาแยกรายการ เอายอดรวม VAT เดิมใส่ที่รายการแรก
+  private savedItems(i: InvoiceDetail): ItemRow[] {
+    if (!this.pricedByItem(i)) return toItemRows(i.items);
+    const name = i.description || i.contractTitle || 'ค่าเช่า';
+    return withOldAmount(toItemRows(i.items), Number(i.totalAmount), name);
+  }
+
+  // ยอดรวม VAT จากราคาในรายการ
+  editTotal(): number {
+    const total = itemsTotal(this.edit.items);
+    return this.edit.priceIncludesVat ? total : withVat(total, this.edit.vatRate);
+  }
+
   // หมวดที่เลือกให้ใบได้ ไม่รวมโคราชเพราะระบบดูจากชื่อโรงพยาบาลเอง
   readonly pickableGroups = signal<Category[]>([]);
 
@@ -452,6 +496,7 @@ export class InvoiceDetailComponent {
   });
 
   readonly baht = baht;
+  readonly itemLine = itemLine;
   readonly baht4 = baht4;
   readonly thaiDate = thaiDate;
   readonly thaiDateShort = thaiDateShort;
@@ -534,7 +579,12 @@ export class InvoiceDetailComponent {
       contractId: i.contractId,
       periodId: i.periodId,
       pickedGroup: i.pickedGroup ?? '',
+      items: this.savedItems(i),
+      priceIncludesVat: this.hasPrices(i) ? i.priceIncludesVat : true,
     };
+    if (this.pricedByItem(i) && !this.productItems().length) {
+      this.api.productItems().subscribe((list) => this.productItems.set(list));
+    }
     if (!this.pickableGroups().length) {
       this.api.pickableCategories().subscribe((list) => this.pickableGroups.set(list));
     }
@@ -596,7 +646,22 @@ export class InvoiceDetailComponent {
       this.toast.error('กรุณาเลือกหมวดหมู่สินค้า');
       return;
     }
+    const priced = this.pricedByItem(i);
+    if (priced && !(itemsTotal(e.items) > 0)) {
+      this.toast.error('กรุณาใส่ราคาอย่างน้อย 1 รายการ');
+      return;
+    }
+    if (hasUnnamedItem(e.items)) {
+      this.toast.error('กรุณากรอกชื่อรายการให้ครบ');
+      return;
+    }
     const body: Record<string, unknown> = {};
+    const items = filledItems(e.items);
+    const oldFlag = this.hasPrices(i) ? i.priceIncludesVat : true;
+    if (JSON.stringify(items) !== JSON.stringify(filledItems(this.savedItems(i))) || (priced && e.priceIncludesVat !== oldFlag)) {
+      body['items'] = items;
+      body['priceIncludesVat'] = e.priceIncludesVat;
+    }
     if (e.invoiceNo.trim() !== i.invoiceNo) body['invoiceNo'] = e.invoiceNo.trim();
     if (groupChanged) body['pickedGroup'] = e.pickedGroup || null;
     const text = (v: string) => v.trim() || null;
@@ -608,13 +673,16 @@ export class InvoiceDetailComponent {
     if (text(e.periodLabel) !== (i.periodLabel ?? null)) body['periodLabel'] = text(e.periodLabel);
     if (e.sellerId !== i.sellerId) body['sellerId'] = e.sellerId;
     if (text(e.note) !== (i.note ?? null)) body['note'] = text(e.note);
-    if (Number(e.totalAmount) !== Number(i.totalAmount)) body['totalAmount'] = Number(e.totalAmount);
+    if (!priced && Number(e.totalAmount) !== Number(i.totalAmount)) body['totalAmount'] = Number(e.totalAmount);
     // ช่อง VAT ว่าง ถือว่าไม่ได้แก้ ไม่ส่งเป็นศูนย์
     const vatFilled = e.vatRate !== null && e.vatRate !== undefined && String(e.vatRate) !== '';
     if (vatFilled && Number(e.vatRate) !== Number(i.vatRate ?? 7)) body['vatRate'] = Number(e.vatRate);
     if (Number(e.whtRate) !== Number(i.whtRate || 0)) body['whtRate'] = Number(e.whtRate);
     // เปลี่ยนอัตรา VAT อย่างเดียว ให้คงยอดรวมเดิมไว้ แล้วถอด VAT ใหม่
-    if (body['vatRate'] !== undefined && body['totalAmount'] === undefined) body['totalAmount'] = Number(e.totalAmount);
+    // ใบที่มีราคาแยกรายการ ระบบคิดยอดจากรายการให้เอง
+    if (body['vatRate'] !== undefined && body['totalAmount'] === undefined && !this.hasPrices(i) && !body['items']) {
+      body['totalAmount'] = Number(e.totalAmount);
+    }
     if (!Object.keys(body).length) {
       this.editOpen.set(false);
       return;

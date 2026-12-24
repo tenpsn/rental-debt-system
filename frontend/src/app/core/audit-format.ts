@@ -47,7 +47,7 @@ const FIELD_LABEL: Record<string, string> = {
   fileName: 'ชื่อไฟล์', sizeBytes: 'ขนาดไฟล์', size: 'ขนาดไฟล์', entityType: 'แนบกับ',
   contractType: 'ประเภทสัญญา', billingCycle: 'รอบการจ่าย', pricingMode: 'รูปแบบคิดเงิน',
   paymentTermDays: 'เครดิตเทอม (วัน)', vatRate: 'VAT (%)', priceIncludesVat: 'กรอกราคาแบบรวม VAT', whtRate: 'หัก ณ ที่จ่าย (%)', wht: 'ยอดหัก ณ ที่จ่าย',
-  equipmentList: 'รายการเครื่อง', regenerated: 'สร้างงวดใหม่',
+  equipmentList: 'รายการ', regenerated: 'สร้างงวดใหม่',
   name: 'ชื่อ', code: 'รหัส', rule: 'มีอะไรบ้าง', province: 'จังหวัด', hospitalType: 'ประเภท',
   contactName: 'ผู้ประสานงาน', contactPhone: 'โทรศัพท์ผู้ประสานงาน', contactEmail: 'อีเมลผู้ประสานงาน', address: 'ที่อยู่',
   fullName: 'ชื่อ', email: 'อีเมล', role: 'ตำแหน่ง', phone: 'โทรศัพท์', isActive: 'สถานะ', isNma: 'กลุ่ม NMA',
