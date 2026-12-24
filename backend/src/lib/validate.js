@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ApiError } from './errors.js';
+import { todayIso } from './dates.js';
 
 /** ตรวจสอบข้อมูลด้วย zod แล้วคืนค่าที่ผ่านการแปลง type */
 export function parse(schema, data) {
@@ -25,6 +26,9 @@ export const dateStr = z
     const date = new Date(Date.UTC(y, m - 1, d));
     return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d && y >= 2000 && y <= 2100;
   }, 'วันที่ไม่มีอยู่จริง');
+
+// วันที่ของเรื่องที่เกิดขึ้นแล้ว เช่น วันที่ได้รับเงิน ต้องไม่เกินวันนี้
+export const pastDate = (label) => dateStr.refine((value) => value <= todayIso(), `${label}ต้องไม่เกินวันนี้`);
 
 // จำนวนเงินสูงสุดที่ฐานข้อมูลเก็บได้ และต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง
 export const MAX_MONEY = 999_999_999_999.99;

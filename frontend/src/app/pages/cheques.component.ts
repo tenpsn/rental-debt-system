@@ -227,7 +227,7 @@ type PaymentSortKey = 'paidDay' | 'amount';
             <div class="grid grid-3">
               <div class="field"><label>จำนวนเงิน</label><input class="auto-amount" readonly aria-label="จำนวนเงินรวมจากใบแจ้งหนี้ที่ติ๊ก" [value]="baht(chequeAllocation.total())" /></div>
               <div class="field"><label>วันที่หน้าเช็ค</label><app-date-input [(ngModel)]="form.chequeDate" /></div>
-              <div class="field"><label>วันที่รับเช็ค</label><app-date-input [(ngModel)]="form.receivedDate" /></div>
+              <div class="field"><label>วันที่รับเช็ค</label><app-date-input noFuture [(ngModel)]="form.receivedDate" /></div>
             </div>
             <div class="grid grid-2">
               <div class="field">
@@ -239,7 +239,7 @@ type PaymentSortKey = 'paidDay' | 'amount';
                   <option value="HAND_DELIVERED">นำส่งด้วยตนเอง</option>
                 </select>
               </div>
-              <div class="field"><label>วันที่ถึงบริษัท</label><app-date-input [(ngModel)]="form.companyReceivedDate" /></div>
+              <div class="field"><label>วันที่ถึงบริษัท</label><app-date-input noFuture [(ngModel)]="form.companyReceivedDate" /></div>
             </div>
             <div class="grid grid-3">
               <div class="field">
@@ -249,10 +249,10 @@ type PaymentSortKey = 'paidDay' | 'amount';
                 </select>
               </div>
               @if (needsDepositDate()) {
-                <div class="field"><label>วันที่นำฝาก *</label><app-date-input [(ngModel)]="form.depositedDate" /></div>
+                <div class="field"><label>วันที่นำฝาก *</label><app-date-input noFuture [(ngModel)]="form.depositedDate" /></div>
               }
               @if (form.status === 'CLEARED') {
-                <div class="field"><label>วันที่เงินเข้า *</label><app-date-input [(ngModel)]="form.clearedDate" /></div>
+                <div class="field"><label>วันที่เงินเข้า *</label><app-date-input noFuture [(ngModel)]="form.clearedDate" /></div>
               }
             </div>
 
@@ -275,7 +275,7 @@ type PaymentSortKey = 'paidDay' | 'amount';
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <app-hospital-picker [hospitals]="hospitals()" [(hospitalId)]="payment.hospitalId" (hospitalIdChange)="paymentAllocation.load($event)" />
             <div class="grid grid-2">
-              <div class="field"><label>วันที่ได้รับเงิน *</label><app-date-input [(ngModel)]="payment.paidOn" /></div>
+              <div class="field"><label>วันที่ได้รับเงิน *</label><app-date-input noFuture [(ngModel)]="payment.paidOn" /></div>
               <div class="field">
                 <label>วิธีชำระ</label>
                 <select [(ngModel)]="payment.method">

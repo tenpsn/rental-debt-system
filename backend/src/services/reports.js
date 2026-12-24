@@ -86,6 +86,7 @@ function periodScope(filters) {
 const REP_NAME = "COALESCE(u.full_name, 'ยังไม่กำหนดผู้แทน')";
 
 // งวดสัญญา ณ วันที่เลือก งวดที่ออกใบแจ้งหนี้หลังวันนั้น ถือว่ายังไม่ได้แจ้งหนี้
+// ใบที่ไม่มีวันที่ออก นับว่าแจ้งหนี้แล้ว
 const periodsCte = (asOfRef) => `
   base AS (
     SELECT cp.id, cp.contract_id, cp.period_no, cp.period_start, cp.period_end, cp.due_date,
@@ -98,7 +99,8 @@ const periodsCte = (asOfRef) => `
       JOIN hospitals h ON h.id = c.hospital_id
       LEFT JOIN LATERAL (
              SELECT i.id AS invoice_id FROM invoices i
-              WHERE i.period_id = cp.id AND i.status <> 'CANCELLED' AND i.issue_date <= ${asOfRef}::date
+              WHERE i.period_id = cp.id AND i.status <> 'CANCELLED'
+                AND (i.issue_date IS NULL OR i.issue_date <= ${asOfRef}::date)
               LIMIT 1
            ) inv ON TRUE
       LEFT JOIN LATERAL (
@@ -108,6 +110,19 @@ const periodsCte = (asOfRef) => `
      WHERE c.status <> 'CANCELLED'
 `;
 
+// ยอดของใบแจ้งหนี้ ณ วันที่เลือก ใบลดหนี้ที่ออกหลังวันนั้นยังไม่หัก
+// หัก ณ ที่จ่ายถูกลดตามใบลดหนี้ไปแล้ว จึงคิดกลับตามสัดส่วน
+const billAsOfJoin = (asOfRef) => `
+      LEFT JOIN (
+        SELECT invoice_id, SUM(total_amount) AS amount FROM credit_notes
+         WHERE issue_date > ${asOfRef}::date GROUP BY invoice_id
+      ) later ON later.invoice_id = i.id
+      CROSS JOIN LATERAL (
+        SELECT i.total_amount - i.credit_total + COALESCE(later.amount, 0) AS total,
+               COALESCE(ROUND(i.wht_amount * (i.total_amount - i.credit_total + later.amount)
+                              / NULLIF(i.total_amount - i.credit_total, 0), 2), i.wht_amount) AS wht
+      ) bill`;
+
 // ใบแจ้งหนี้ ณ วันที่เลือก ใช้แทน v_invoice_receivable ในรายงาน ตัวเลขทุกตัวจะได้อิงวันเดียวกัน
 // นับเฉพาะใบที่ออกภายในวันนั้น เช็คที่รับภายในวันนั้น การส่งภายในวันนั้น และอายุหนี้นับถึงวันนั้น
 // เช็คนับว่าเงินเข้า เมื่อวันที่เงินเข้าอยู่ภายในวันที่เลือก ใบที่ยกเลิกไม่นับตั้งแต่ตรงนี้
@@ -115,28 +130,29 @@ function invoicesAsOfCte(asOfRef) {
   return `inv AS (
     SELECT i.id, i.invoice_no, i.hospital_id, i.contract_id,
            i.issue_date, rcv.due_date,
-           -- ยอดหลังหักใบลดหนี้
-           (i.total_amount - i.credit_total) AS total_amount,
-           i.wht_amount,
+           -- ยอดหลังหักใบลดหนี้ที่ออกภายในวันที่เลือก
+           bill.total AS total_amount,
+           bill.wht AS wht_amount,
            -- เช็คที่รับแล้วแต่เงินยังไม่เข้า
            (COALESCE(paid.allocated, 0) - COALESCE(paid.cleared, 0))::numeric(14,2) AS pending_cheque_amount,
-           (COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount)::numeric(14,2) AS cleared_amount,
+           (COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + bill.wht)::numeric(14,2) AS cleared_amount,
            -- หนี้ค้างนับจากเช็คที่เงินเข้าแล้ว เงินโอน และยอดหัก ณ ที่จ่าย
-           (i.total_amount - i.credit_total - COALESCE(paid.cleared, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS outstanding_amount,
-           (i.total_amount - i.credit_total - COALESCE(paid.allocated, 0) - COALESCE(oth.paid, 0) - i.wht_amount)::numeric(14,2) AS unallocated_amount,
+           (bill.total - COALESCE(paid.cleared, 0) - COALESCE(oth.paid, 0) - bill.wht)::numeric(14,2) AS outstanding_amount,
+           (bill.total - COALESCE(paid.allocated, 0) - COALESCE(oth.paid, 0) - bill.wht)::numeric(14,2) AS unallocated_amount,
            -- นับว่าส่งแล้วเมื่อโรงพยาบาลได้รับเท่านั้น
            rcv.hospital_received_on,
            COALESCE(att.n, 0) AS attachment_count,
            COALESCE(GREATEST(${asOfRef}::date - rcv.due_date, 0), 0) AS days_overdue,
            CASE
-             WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount - i.credit_total THEN 'PAID'
-             WHEN COALESCE(paid.allocated, 0) + COALESCE(oth.paid, 0) + i.wht_amount >= i.total_amount - i.credit_total THEN 'AWAITING_CLEARANCE'
+             WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) + bill.wht >= bill.total THEN 'PAID'
+             WHEN COALESCE(paid.allocated, 0) + COALESCE(oth.paid, 0) + bill.wht >= bill.total THEN 'AWAITING_CLEARANCE'
              WHEN COALESCE(paid.cleared, 0) + COALESCE(oth.paid, 0) > 0 THEN 'PARTIAL'
              WHEN COALESCE(paid.allocated, 0) > 0 THEN 'AWAITING_CLEARANCE'
              WHEN rcv.hospital_received_on IS NOT NULL THEN 'SENT'
              ELSE 'NOT_SENT'
            END AS payment_state
       FROM invoices i
+      ${billAsOfJoin(asOfRef)}
       LEFT JOIN LATERAL (
         SELECT SUM(a.amount) AS allocated,
                SUM(CASE WHEN ch.status = 'CLEARED' AND COALESCE(ch.cleared_date, ch.received_date) <= ${asOfRef}::date
@@ -677,14 +693,15 @@ export function createReportsService(db) {
                SUM(r.amount) OVER (PARTITION BY r.invoice_id ORDER BY r.received_date, r.ref) AS running_total
           FROM receipts r
       )
-      SELECT i.id, i.invoice_no, i.total_amount - i.credit_total AS total_amount, i.hospital_id, i.issue_date,
+      SELECT i.id, i.invoice_no, bill.total AS total_amount, i.hospital_id, i.issue_date,
              -- วันครบกำหนด ถ้ายังไม่มีให้นับเครดิตจากวันออกใบ
              COALESCE(i.due_date, i.issue_date + COALESCE(c.payment_term_days, i.payment_term_days, 30))::text AS due_date,
              c.contract_no, cp.period_no,
              h.name AS hospital_name, h.rep_id, h.province, ${REP_NAME} AS rep_name,
              (SELECT MIN(pd.received_date) FROM paid pd
-               WHERE pd.invoice_id = i.id AND pd.running_total + i.wht_amount >= i.total_amount - i.credit_total) AS paid_date
+               WHERE pd.invoice_id = i.id AND pd.running_total + bill.wht >= bill.total) AS paid_date
         FROM invoices i
+        ${billAsOfJoin(asOf)}
         LEFT JOIN contracts c ON c.id = i.contract_id
         JOIN hospitals h ON h.id = i.hospital_id
         LEFT JOIN users u ON u.id = h.rep_id

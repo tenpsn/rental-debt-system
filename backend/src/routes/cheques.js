@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { listAttachments, mapAllocation } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { cancelSchema, dateStr, parse, positiveMoney } from '../lib/validate.js';
+import { cancelSchema, dateStr, parse, pastDate, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { Filters } from '../lib/query.js';
@@ -14,15 +14,16 @@ const createSchema = z.object({
   bankName: z.string().min(1, 'กรุณากรอกธนาคาร'),
   bankBranch: z.string().optional().nullable(),
   amount: positiveMoney,
+  // วันที่หน้าเช็คลงล่วงหน้าได้ วันที่อื่นเป็นเรื่องที่เกิดขึ้นแล้ว ต้องไม่เกินวันนี้
   chequeDate: dateStr,
-  receivedDate: dateStr,
+  receivedDate: pastDate('วันที่รับเช็ค'),
   receivedBy: z.string().uuid().optional().nullable(),
   hospitalId: z.string().uuid(),
   deliveryMethod: z.enum(['REP_PICKUP', 'SENT_TO_COMPANY', 'REP_TO_COMPANY', 'HAND_DELIVERED']).default('REP_PICKUP'),
-  companyReceivedDate: dateStr.optional().nullable(),
+  companyReceivedDate: pastDate('วันที่ถึงบริษัท').optional().nullable(),
   status: z.enum(['RECEIVED', 'DEPOSITED', 'CLEARED', 'BOUNCED', 'RETURNED']).default('RECEIVED'),
-  depositedDate: dateStr.optional().nullable(),
-  clearedDate: dateStr.optional().nullable(),
+  depositedDate: pastDate('วันที่นำฝาก').optional().nullable(),
+  clearedDate: pastDate('วันที่เงินเข้า').optional().nullable(),
   note: z.string().optional().nullable(),
   allocations: z
     .array(z.object({ invoiceId: z.string().uuid(), amount: positiveMoney }))
@@ -251,9 +252,9 @@ export default function chequeRoutes(db) {
       const b = parse(
         z.object({
           status: z.enum(['RECEIVED', 'DEPOSITED', 'CLEARED', 'BOUNCED', 'RETURNED']).optional(),
-          companyReceivedDate: dateStr.optional().nullable(),
-          depositedDate: dateStr.optional().nullable(),
-          clearedDate: dateStr.optional().nullable(),
+          companyReceivedDate: pastDate('วันที่ถึงบริษัท').optional().nullable(),
+          depositedDate: pastDate('วันที่นำฝาก').optional().nullable(),
+          clearedDate: pastDate('วันที่เงินเข้า').optional().nullable(),
           note: z.string().optional().nullable(),
         }),
         req.body,
@@ -278,6 +279,14 @@ export default function chequeRoutes(db) {
         throw ApiError.conflict('สถานะเช็คต้องเปลี่ยนตามลำดับ รับเช็ค นำฝาก แล้วเงินเข้าหรือเด้ง ถ้ากดผิดให้ผู้ดูแลระบบหรือผู้จัดการแก้');
       }
       if (b.status !== fromStatus) assertCanClear(req.user, b.status);
+      // วันที่เงินเข้าใช้คิดยอดในรายงาน ผู้แทนแก้เองไม่ได้ รวมถึงวันที่นำฝากของเช็คที่เงินเข้าแล้ว
+      if (req.user.role === 'REP' && (b.clearedDate !== undefined || (fromStatus === 'CLEARED' && b.depositedDate !== undefined))) {
+        throw ApiError.forbidden('ผู้แทนแก้วันที่เงินเข้าหรือวันที่นำฝากของเช็คที่เงินเข้าแล้วไม่ได้');
+      }
+      // เช็คที่เงินเข้าแล้วต้องมีวันที่เงินเข้าเสมอ ส่วนเช็คที่เงินยังไม่เข้าต้องไม่มี
+      const nextStatus = b.status ?? fromStatus;
+      if (nextStatus === 'CLEARED' && b.clearedDate === null) throw ApiError.badRequest('กรุณาระบุวันที่เงินเข้า');
+      if (nextStatus !== 'CLEARED' && b.clearedDate) throw ApiError.badRequest('ใส่วันที่เงินเข้าได้เฉพาะเช็คที่เงินเข้าแล้ว');
       // วันที่นำฝาก ตอนเปลี่ยนเป็นนำฝากแล้วถ้าไม่ระบุใช้วันนี้ ถ้าย้อนกลับไปรับเช็คแล้วให้ล้างทิ้ง
       let depositedDate = b.depositedDate;
       // ต้องระบุวันที่นำฝาก ยกเว้นเคยนำฝากแล้ว เช่น ผู้ดูแลระบบย้อนจากเงินเข้า ให้ใช้วันที่เดิม
@@ -301,7 +310,9 @@ export default function chequeRoutes(db) {
       }
       if (b.status && b.status !== 'CLEARED') clearedDate = null;
       const earliest = (depositedDate === undefined ? before.rows[0].deposited_date : depositedDate) || before.rows[0].received_date;
-      if (clearedDate && clearedDate < earliest) {
+      // แก้วันที่นำฝากอย่างเดียว ต้องเทียบกับวันที่เงินเข้าเดิมด้วย
+      const finalCleared = clearedDate === undefined ? before.rows[0].cleared_date : clearedDate;
+      if ((clearedDate || depositedDate) && finalCleared && finalCleared < earliest) {
         throw ApiError.badRequest('วันที่เงินเข้าต้องไม่อยู่ก่อนวันที่นำฝากหรือวันที่รับเช็ค');
       }
       if (clearedDate !== undefined) { params.push(clearedDate); sets.push(`cleared_date = $${params.length}`); }

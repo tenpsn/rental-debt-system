@@ -1,4 +1,4 @@
-import { Component, ElementRef, Injector, OnDestroy, afterNextRender, computed, forwardRef, inject, input, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, Injector, OnDestroy, afterNextRender, booleanAttribute, computed, forwardRef, inject, input, signal, viewChild } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
 import { THAI_MONTHS_LONG, THAI_MONTHS_SHORT, todayIso } from './format';
 
@@ -11,6 +11,7 @@ interface CalendarDay {
   day: number;
   inMonth: boolean;
   isToday: boolean;
+  blocked: boolean;
 }
 
 // แปลงปี เดือน วัน เป็นข้อความรูปแบบที่ API ใช้
@@ -70,7 +71,7 @@ function dateToIso(date: Date): string {
           <button type="button" class="di-title" (click)="toggleView()" [attr.aria-label]="view() === 'days' ? 'เลือกเดือน' : 'กลับไปเลือกวัน'">
             {{ title() }}
           </button>
-          <button type="button" class="di-nav" (click)="shift(1)" [attr.aria-label]="view() === 'days' ? 'เดือนถัดไป' : 'ปีถัดไป'">
+          <button type="button" class="di-nav" [class.blocked]="nextBlocked()" [attr.aria-disabled]="nextBlocked()" (click)="shift(1)" [attr.aria-label]="view() === 'days' ? 'เดือนถัดไป' : 'ปีถัดไป'">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
           </button>
         </div>
@@ -87,6 +88,7 @@ function dateToIso(date: Date): string {
                 [class.out]="!d.inMonth"
                 [class.today]="d.isToday"
                 [class.selected]="d.iso === value()"
+                [disabled]="d.blocked"
                 [attr.data-iso]="d.iso"
                 [attr.tabindex]="d.iso === focusIso() ? 0 : -1"
                 [attr.aria-label]="longLabel(d.iso)"
@@ -104,6 +106,7 @@ function dateToIso(date: Date): string {
                 class="di-month"
                 [class.selected]="isSelectedMonth($index)"
                 [class.current]="isCurrentMonth($index)"
+                [disabled]="isBlockedMonth($index)"
                 (click)="pickMonth($index)"
               >{{ m }}</button>
             }
@@ -166,6 +169,7 @@ function dateToIso(date: Date): string {
     }
     .di-day:hover { background: #f2f6fb; }
     .di-day.out { color: #b3bfcc; }
+    .di-day:disabled, .di-month:disabled, .di-nav.blocked { color: #cfd7e0; background: none; cursor: not-allowed; }
     .di-day.today { color: var(--brand); font-weight: 700; }
     .di-day.today::after {
       content: ''; position: absolute; bottom: 3px; width: 3px; height: 3px; border-radius: 50%; background: var(--brand);
@@ -201,6 +205,8 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
   // ข้อความบอกว่าช่องนี้คือวันที่อะไร ใช้กับโปรแกรมอ่านหน้าจอ
   readonly ariaLabel = input<string>('');
   readonly placeholder = input<string>('เลือกวันที่');
+  // ใช้กับวันที่ของเรื่องที่เกิดขึ้นแล้ว จะเลือกวันหลังจากวันนี้ไม่ได้
+  readonly noFuture = input(false, { transform: booleanAttribute });
 
   private host = inject(ElementRef<HTMLElement>);
   private injector = inject(Injector);
@@ -240,11 +246,21 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
     const offset = (first.getDay() + 6) % 7;
     const start = new Date(year, month, 1 - offset);
     const today = this.today();
+    const noFuture = this.noFuture();
     return Array.from({ length: 42 }, (_, i) => {
       const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const iso = dateToIso(date);
-      return { iso, day: date.getDate(), inMonth: date.getMonth() === month, isToday: iso === today };
+      return { iso, day: date.getDate(), inMonth: date.getMonth() === month, isToday: iso === today, blocked: noFuture && iso > today };
     });
+  });
+
+  // เดือนหรือปีถัดไปอยู่ในอนาคตทั้งหมด จึงเลื่อนไปไม่ได้
+  readonly nextBlocked = computed(() => {
+    if (!this.noFuture()) return false;
+    const next = this.view() === 'days'
+      ? dateToIso(new Date(this.viewYear(), this.viewMonth() + 1, 1))
+      : toIso(this.viewYear() + 1, 0, 1);
+    return next > this.today();
   });
 
   private onChange: (value: string) => void = () => {};
@@ -273,10 +289,11 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
 
   private openPanel(): void {
     this.today.set(todayIso());
-    const base = parseIso(this.value()) ?? parseIso(todayIso())!;
+    const start = this.limit(this.value() || this.today());
+    const base = parseIso(start)!;
     this.viewYear.set(base.getFullYear());
     this.viewMonth.set(base.getMonth());
-    this.focusIso.set(this.value() || this.today());
+    this.focusIso.set(start);
     this.view.set('days');
     this.open.set(true);
     this.reposition();
@@ -333,7 +350,13 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
     this.position.set({ top, left, width });
   }
 
+  // ถ้าห้ามวันในอนาคต วันที่เกินวันนี้จะถูกปรับเป็นวันนี้
+  private limit(iso: string): string {
+    return this.noFuture() && iso > this.today() ? this.today() : iso;
+  }
+
   pick(iso: string): void {
+    if (this.limit(iso) !== iso) return;
     this.value.set(iso);
     this.onChange(iso);
     this.close(true);
@@ -346,6 +369,7 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
   }
 
   shift(step: number): void {
+    if (step > 0 && this.nextBlocked()) return;
     if (this.view() === 'months') {
       this.viewYear.update((y) => y + step);
       return;
@@ -379,6 +403,10 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
     return now.getFullYear() === this.viewYear() && now.getMonth() === month;
   }
 
+  isBlockedMonth(month: number): boolean {
+    return this.noFuture() && toIso(this.viewYear(), month, 1) > this.today();
+  }
+
   longLabel(iso: string): string {
     const date = parseIso(iso)!;
     return `${date.getDate()} ${THAI_MONTHS_LONG[date.getMonth()]} ${date.getFullYear() + 543}`;
@@ -409,7 +437,7 @@ export class DateInputComponent implements ControlValueAccessor, OnDestroy {
     const move = moves[event.key];
     if (!move) return;
     event.preventDefault();
-    const next = move();
+    const next = parseIso(this.limit(dateToIso(move())))!;
     this.viewYear.set(next.getFullYear());
     this.viewMonth.set(next.getMonth());
     this.focusIso.set(dateToIso(next));

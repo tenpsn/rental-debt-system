@@ -26,7 +26,7 @@ const DUPLICATE_MESSAGES = {
   regions_code_key: 'รหัสภาคนี้มีอยู่แล้ว',
   uq_cheque_no_bank: 'เช็คเลขที่นี้ของธนาคารนี้ถูกบันทึกไว้แล้ว',
   uq_allocation: 'ตัดชำระใบแจ้งหนี้ใบเดียวกันซ้ำในเช็คเดียวกันไม่ได้',
-  uq_invoice_active_period: 'งวดนี้ออกใบแจ้งหนี้ไปแล้ว',
+  uq_invoice_single_period: 'งวดนี้ออกใบแจ้งหนี้ไปแล้ว',
   uq_contract_period: 'งวดนี้มีอยู่ในสัญญาแล้ว',
   product_groups_pkey: 'รหัสหมวดหมู่นี้มีอยู่แล้ว',
   receipts_receipt_no_key: 'เลขที่ใบเสร็จนี้มีอยู่แล้ว',

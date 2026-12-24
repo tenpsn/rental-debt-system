@@ -6,8 +6,8 @@ import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
-import { Category, DealKey, Overview, UninvoicedPeriod } from '../core/models';
-import { baht, bucketColor, compactBaht, monthRangeParams, percent, thaiDate } from '../core/format';
+import { Category, CategoryRow, DealKey, NMA_CODE, Overview, UninvoicedPeriod } from '../core/models';
+import { baht, bucketColor, compactBaht, monthRangeParams, percent, round2, thaiDate } from '../core/format';
 import { ListLoader } from '../core/page-helpers';
 import { CategoryPickerComponent, isOnlyCategory } from '../core/category-picker.component';
 import { KpiComponent, LoadStateComponent } from '../core/ui.components';
@@ -98,25 +98,43 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
                       <span class="chip blue">{{ c.code }}</span>
                       <span class="small"> {{ c.name }}</span>
                     </td>
-                    <td class="num">{{ c.invoiceCount | number }}</td>
-                    <td class="num">{{ baht(c.invoiceAmount) }}</td>
-                    <td class="num" style="color:var(--green)">{{ baht(c.receivedAmount) }}@if (c.whtAmount) {<div class="small muted">หัก ณ ที่จ่าย {{ baht(c.whtAmount) }}</div>}</td>
-                    <td class="num" style="color:var(--amber)">
-                      {{ baht(c.outstandingAmount) }}
-                      <div class="small muted">{{ c.outstandingCount | number }} ใบ</div>
-                    </td>
-                    <td>
-                      <div class="row" style="gap:6px">
-                        <div class="progress" style="flex:1"><span [style.width.%]="c.collectionRate"></span></div>
-                        <span class="small">{{ percent(c.collectionRate, 0) }}</span>
-                      </div>
-                    </td>
+                    <ng-container [ngTemplateOutlet]="categoryCells" [ngTemplateOutletContext]="{ $implicit: c }" />
                   </tr>
                 } @empty {
                   <tr><td colspan="6" class="empty">ไม่มีข้อมูลตามเงื่อนไข</td></tr>
                 }
               </tbody>
+              @if (categoryRows().length) {
+                <tfoot>
+                  <tr class="sum-row">
+                    <td>รวม</td>
+                    <ng-container [ngTemplateOutlet]="categoryCells" [ngTemplateOutletContext]="{ $implicit: categoryTotal() }" />
+                  </tr>
+                  @if (nmaRow(); as n) {
+                    <tr class="nma-row">
+                      <td><span class="small muted">ในจำนวนนี้เป็นของโคราช</span> <span class="chip blue" style="margin-left:4px">{{ n.code }}</span></td>
+                      <ng-container [ngTemplateOutlet]="categoryCells" [ngTemplateOutletContext]="{ $implicit: n }" />
+                    </tr>
+                  }
+                </tfoot>
+              }
             </table>
+            <!-- ช่องตัวเลขของแถวหมวด แถวรวม และแถวโคราช ใช้ร่วมกัน -->
+            <ng-template #categoryCells let-c>
+              <td class="num">{{ c.invoiceCount | number }}</td>
+              <td class="num">{{ baht(c.invoiceAmount) }}</td>
+              <td class="num" style="color:var(--green)">{{ baht(c.receivedAmount) }}@if (c.whtAmount) {<div class="small muted">หัก ณ ที่จ่าย {{ baht(c.whtAmount) }}</div>}</td>
+              <td class="num" style="color:var(--amber)">
+                {{ baht(c.outstandingAmount) }}
+                <div class="small muted">{{ c.outstandingCount | number }} ใบ</div>
+              </td>
+              <td>
+                <div class="row" style="gap:6px">
+                  <div class="progress" style="flex:1"><span [style.width.%]="c.collectionRate"></span></div>
+                  <span class="small">{{ percent(c.collectionRate, 0) }}</span>
+                </div>
+              </td>
+            </ng-template>
           </div>
         </div>
       </div>
@@ -243,6 +261,9 @@ type CategorySortKey = 'invoiceCount' | 'invoiceAmount' | 'receivedAmount' | 'ou
     }
   `,
   styles: `
+    /* แถวรวมท้ายตารางหมวดหมู่ และแถวยอดของโคราชที่รวมอยู่ในนั้นแล้ว */
+    .sum-row td { font-weight: 700; background: #f8fafc; border-top: 2px solid var(--line); }
+    .nma-row td { border-top: 1px dashed var(--line); }
     /* กล่องสรุป 5 กล่อง จอกว้างอยู่แถวเดียว จอแคบแบ่งเป็นแถวละ 3 และ 2 ให้เต็มแถวพอดี */
     .grid-kpi.kpi-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); transition: opacity .15s; }
     .grid-kpi.kpi-5.is-loading { opacity: .55; }
@@ -308,7 +329,16 @@ export class DashboardComponent {
   readonly categoryTab = signal<DealKey>('all');
   readonly agingTab = signal<DealKey>('all');
   readonly repTab = signal<DealKey>('all');
-  readonly sortedCategories = computed(() => this.categorySort.apply(this.overview()?.byCategory[this.categoryTab()] ?? []));
+  private readonly categoryData = computed(() => this.overview()?.byCategory[this.categoryTab()] ?? []);
+  // NMA เป็นกลุ่มโรงพยาบาล ใบของโคราชอยู่ในหมวดสินค้าอยู่แล้ว จึงแยกออกจากแถวหมวด ไม่ให้นับซ้ำ
+  readonly categoryRows = computed(() => this.categoryData().filter((c) => c.code !== NMA_CODE));
+  readonly sortedCategories = computed(() => this.categorySort.apply(this.categoryRows()));
+  readonly categoryTotal = computed(() => this.sumCategories(this.categoryRows()));
+  // ถ้าทุกใบเป็นของโคราช แถวนี้จะซ้ำกับแถวรวม จึงไม่แสดง
+  readonly nmaRow = computed(() => {
+    const row = this.categoryData().find((c) => c.code === NMA_CODE);
+    return row?.invoiceCount && row.invoiceCount !== this.categoryTotal().invoiceCount ? row : null;
+  });
   // เรียงจากทุกงวดก่อน แล้วแสดงแค่ 8 งวดแรก
   readonly topUninvoiced = computed(() => this.uninvoicedSort.apply(this.uninvoiced()).slice(0, 8));
 
@@ -316,6 +346,22 @@ export class DashboardComponent {
     // โหลดตัวเลือกของตัวกรองพร้อมกับตัวเลขในหน้า ไม่ต้องรอกัน
     this.api.categories().subscribe((rows) => this.categories.set(rows));
     this.load();
+  }
+
+  // อัตราจัดเก็บของแถวรวมคิดแบบเดียวกับเซิร์ฟเวอร์ คือไม่นับหัก ณ ที่จ่าย
+  private sumCategories(rows: CategoryRow[]): CategoryRow {
+    const sum = (key: Exclude<keyof CategoryRow, 'code' | 'name'>) => round2(rows.reduce((total, r) => total + r[key], 0));
+    const invoiceAmount = sum('invoiceAmount');
+    const receivedAmount = sum('receivedAmount');
+    const whtAmount = sum('whtAmount');
+    const expected = invoiceAmount - whtAmount;
+    return {
+      code: '', name: '', invoiceAmount, receivedAmount, whtAmount,
+      invoiceCount: sum('invoiceCount'),
+      outstandingAmount: sum('outstandingAmount'),
+      outstandingCount: sum('outstandingCount'),
+      collectionRate: expected > 0 ? round2((receivedAmount / expected) * 100) : 0,
+    };
   }
 
   // ความสูงแท่งเทียบกับแท่งที่ยอดมากที่สุด หักที่ของตัวเลขบนหัวแท่งออกก่อน

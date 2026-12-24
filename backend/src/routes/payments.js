@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { listAttachments, mapAllocation } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { cancelSchema, dateStr, parse, positiveMoney } from '../lib/validate.js';
+import { cancelSchema, parse, pastDate, positiveMoney } from '../lib/validate.js';
 import { Filters } from '../lib/query.js';
 import { lockAndAssertNoActiveReceipt, validateAllocations } from '../lib/checks.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
@@ -12,7 +12,7 @@ import { round2 } from '../lib/numbers.js';
 // รับชำระแบบโอนหรือเงินสด 1 ครั้ง ตัดชำระได้หลายใบแจ้งหนี้
 const createSchema = z.object({
   hospitalId: z.string().uuid(),
-  paidOn: dateStr.optional().nullable(),
+  paidOn: pastDate('วันที่ได้รับเงิน').optional().nullable(),
   method: z.enum(['TRANSFER', 'CASH', 'OTHER']).optional().nullable(),
   amount: positiveMoney,
   reference: z.string().max(200).optional().nullable(),

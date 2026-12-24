@@ -119,11 +119,17 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set BOOLEAN NOT NULL DEFAULT
 -- เวลาที่ผู้ดูแลเปลี่ยนบทบาท token ที่ออกก่อนเวลานี้ใช้ไม่ได้ ทุกเครื่องต้องเข้าระบบใหม่
 ALTER TABLE users ADD COLUMN IF NOT EXISTS sessions_revoked_at TIMESTAMPTZ;
 
+-- เก็บอีเมลเป็นตัวพิมพ์เล็กเสมอ กันอีเมลซ้ำที่ต่างแค่ตัวพิมพ์
+-- ถ้ามีคนใช้อีเมลเดียวกันอยู่แล้วจะไม่แตะ ให้ผู้ดูแลแก้เอง
+UPDATE users u SET email = lower(u.email)
+ WHERE u.email <> lower(u.email)
+   AND NOT EXISTS (SELECT 1 FROM users o WHERE o.id <> u.id AND lower(o.email) = lower(u.email));
+
 -- บัญชีผู้ดูแลระบบคนแรก รหัสผ่านเริ่มต้นคือ P@ssw0rd
--- ถ้ามีบัญชีนี้อยู่แล้วจะไม่แก้อะไร รหัสผ่านเดิมไม่ถูกรีเซ็ต
+-- สร้างเฉพาะตอนที่ยังไม่มีผู้ใช้ในระบบเลย เปลี่ยนอีเมลแล้วรันซ้ำ บัญชีนี้จะไม่กลับมาอีก
 INSERT INTO users (email, password_hash, full_name, role)
-VALUES ('admin@medrental.co.th', '$2a$10$Feh7DsVXiTMwSNaiJZNPTOt9ue.uM2j3MwAqgtimqGsi5R7rcXxqK', 'ผู้ดูแลระบบ', 'ADMIN')
-ON CONFLICT (email) DO NOTHING;
+SELECT 'admin@medrental.co.th', '$2a$10$Feh7DsVXiTMwSNaiJZNPTOt9ue.uM2j3MwAqgtimqGsi5R7rcXxqK', 'ผู้ดูแลระบบ', 'ADMIN'
+ WHERE NOT EXISTS (SELECT 1 FROM users);
 
 CREATE TABLE IF NOT EXISTS hospitals (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -540,8 +546,8 @@ CREATE INDEX IF NOT EXISTS idx_invoices_import_batch ON invoices(import_batch) W
 -- ---------------------------------------------------------------------------
 -- Views คำนวณสถานะ (ใช้ร่วมกันทั้ง API และรายงาน)
 -- ---------------------------------------------------------------------------
--- due_date ของงวด คือวันควรวางบิล เท่ากับวันสิ้นงวด รันซ้ำได้
-UPDATE contract_periods SET due_date = period_end WHERE due_date IS DISTINCT FROM period_end;
+-- due_date ของงวด คือวันควรวางบิล ระบบใส่วันสิ้นงวดให้ตอนสร้างงวด
+-- ผู้ใช้แก้วันเองได้ จึงห้ามตั้งค่าทับในไฟล์นี้
 
 -- วันครบกำหนดนับจากวันที่โรงพยาบาลได้รับครั้งแรก บวกเครดิตเทอม การส่งให้ผู้แทนไม่นับ
 -- ถ้าโรงพยาบาลยังไม่ได้รับจะไม่มีวันครบกำหนด รันซ้ำได้ ค่าจะคำนวณใหม่ให้ตรงเสมอ

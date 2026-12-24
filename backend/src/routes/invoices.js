@@ -2,13 +2,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { listAttachments, mapCreditNote } from '../lib/detail-rows.js';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { dateStr, nonNegativeMoney, parse, positiveMoney } from '../lib/validate.js';
+import { nonNegativeMoney, parse, pastDate, positiveMoney } from '../lib/validate.js';
 import { assertRepAccess, authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { Filters, listOrder, paginate } from '../lib/query.js';
 import { round2, round4 } from '../lib/numbers.js';
 import { classifyInvoices, groupOf, idFilters } from '../services/invoice-deal.js';
 import { assertNoActiveReceipt, assertPickableGroup } from '../lib/checks.js';
+import { lockInvoices } from '../lib/locks.js';
 import {
   insertItems, itemsLog, itemsSchema, itemsText, itemsTotal, listItems, replaceItems,
 } from '../lib/items.js';
@@ -46,7 +47,7 @@ const createSchema = z.object({
   hospitalId: z.string().uuid().optional().nullable(),
   periodId: z.string().uuid().optional().nullable(),
   invoiceNo: invoiceNoSchema,
-  issueDate: dateStr.optional().nullable(),
+  issueDate: pastDate('วันที่ใบแจ้งหนี้').optional().nullable(),
   amount: nonNegativeMoney.optional().nullable(),
   totalAmount: nonNegativeMoney.optional().nullable(),
   vatRate: z.number().min(0).max(100).optional().nullable(),
@@ -73,7 +74,7 @@ const createSchema = z.object({
 const updateSchema = z.object({
   note: z.string().optional().nullable(),
   usageQty: z.number().nonnegative().max(10_000_000).optional(),
-  issueDate: dateStr.optional().nullable(),
+  issueDate: pastDate('วันที่ใบแจ้งหนี้').optional().nullable(),
   contractName: z.string().max(500).optional().nullable(),
   sellerName: z.string().max(200).optional().nullable(),
   statusText: z.string().max(1000).optional().nullable(),
@@ -102,19 +103,19 @@ const cancelInvoiceSchema = z.object({
   creditNote: z.object({
     creditNoteNo: z.string({ error: 'กรุณากรอกเลขที่ใบลดหนี้' }).trim()
       .min(1, 'กรุณากรอกเลขที่ใบลดหนี้').max(60, 'เลขที่ใบลดหนี้ยาวเกินไป'),
-    issueDate: dateStr,
+    issueDate: pastDate('วันที่ใบลดหนี้'),
     reason: z.string({ error: 'กรุณากรอกเหตุผลที่ลดหนี้' }).trim().min(1, 'กรุณากรอกเหตุผลที่ลดหนี้').max(1000),
     totalAmount: positiveMoney,
   }).optional().nullable(),
   newInvoices: z.array(z.object({
     invoiceNo: invoiceNoSchema,
-    issueDate: dateStr,
+    issueDate: pastDate('วันที่ใบแจ้งหนี้ใบใหม่'),
     totalAmount: positiveMoney,
   })).max(4, 'ออกใบใหม่ได้ไม่เกิน 4 ใบ').default([]),
 });
 
 const deliverySchema = z.object({
-  deliveredOn: dateStr,
+  deliveredOn: pastDate('วันที่ส่ง'),
   method: z.enum(['COURIER_TO_REP', 'COURIER_TO_HOSPITAL', 'HAND_TO_REP', 'HAND_TO_HOSPITAL', 'EMAIL', 'POST']),
   status: z.enum(['IN_TRANSIT', 'DELIVERED', 'ACKNOWLEDGED', 'RETURNED']).default('DELIVERED'),
   recipientType: z.enum(['REP', 'HOSPITAL', 'OTHER']).default('REP'),
@@ -259,7 +260,8 @@ function applyItemPrices(b, inv, oldItems, set) {
 async function createInvoice(client, b, userId, replacesId = null) {
   let contract = null;
   if (b.contractId) {
-    const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1', [b.contractId]);
+    // ล็อกสัญญาไว้ กันมีคนยกเลิกหรือแก้สัญญาระหว่างออกใบ
+    const { rows } = await client.query('SELECT * FROM contracts WHERE id = $1 FOR SHARE', [b.contractId]);
     contract = rows[0];
     if (!contract) throw ApiError.notFound('ไม่พบสัญญา');
     if (contract.status === 'CANCELLED') throw ApiError.conflict('สัญญานี้ถูกยกเลิกแล้ว ออกใบแจ้งหนี้ไม่ได้');
@@ -409,7 +411,7 @@ async function applyContractLink(client, inv, b, set) {
   if (contractId === inv.contract_id && periodId === inv.period_id) return false;
 
   if (contractId && contractId !== inv.contract_id) {
-    const { rows } = await client.query('SELECT hospital_id, status FROM contracts WHERE id = $1', [contractId]);
+    const { rows } = await client.query('SELECT hospital_id, status FROM contracts WHERE id = $1 FOR SHARE', [contractId]);
     const contract = rows[0];
     if (!contract) throw ApiError.notFound('ไม่พบสัญญา');
     if (contract.status === 'CANCELLED') throw ApiError.conflict('สัญญานี้ถูกยกเลิกแล้ว ผูกใบแจ้งหนี้ไม่ได้');
@@ -432,6 +434,7 @@ async function applyContractLink(client, inv, b, set) {
 function rowError(err, index, invoiceNo, label = 'แถวที่') {
   const prefix = `${label} ${index + 1}: `;
   if (err instanceof ApiError) return new ApiError(err.status, err.code, prefix + err.message, err.details);
+  if (err?.constraint === 'uq_invoice_single_period') return ApiError.conflict(`${prefix}งวดนี้ออกใบแจ้งหนี้ไปแล้ว`);
   if (err?.code === '23505') return ApiError.conflict(`${prefix}เลขที่ใบแจ้งหนี้ ${invoiceNo || ''} มีอยู่แล้ว`);
   if (err?.code === '23503') return ApiError.badRequest(`${prefix}ข้อมูลที่อ้างถึงไม่มีอยู่ในระบบ`);
   return err;
@@ -703,12 +706,13 @@ export default function invoiceRoutes(db) {
       if (!Object.keys(b).length) throw ApiError.badRequest('ไม่มีข้อมูลที่จะแก้ไข');
 
       const result = await db.tx(async (client) => {
-        // ล็อกใบแจ้งหนี้ไว้ระหว่างแก้ ไม่ให้มีการตัดชำระแทรกเข้ามาพร้อมกัน
+        // ล็อกใบแจ้งหนี้ก่อน แล้วค่อยอ่านยอดรับชำระ จะได้เห็นเงินที่เพิ่งบันทึกระหว่างรอล็อก
+        await lockInvoices(client, [req.params.id]);
         const { rows } = await client.query(
           `SELECT i.*, i.price_includes_vat AS item_price_includes_vat, c.pricing_mode, c.unit_price, c.vat_rate AS contract_vat_rate, c.price_includes_vat,
                   ${receivedSql('i.id')} AS received
              FROM invoices i LEFT JOIN contracts c ON c.id = i.contract_id
-            WHERE i.id = $1 FOR UPDATE OF i`,
+            WHERE i.id = $1`,
           [req.params.id],
         );
         const inv = rows[0];
@@ -861,6 +865,13 @@ export default function invoiceRoutes(db) {
       // ใบจาก Access ไม่มีหมวดที่เลือกไว้ ใบใหม่จึงใช้หมวดที่ระบบจัดให้
       const groupCode = b.newInvoices.length ? groupOf(await classifyInvoices(db), req.params.id).groupCode : null;
       const result = await db.tx(async (client) => {
+        // ออกใบใหม่ต้องใช้สัญญาด้วย ล็อกสัญญาก่อนใบแจ้งหนี้ ลำดับเดียวกับตอนแก้สัญญา กันรอกันเองจนค้าง
+        if (b.newInvoices.length) {
+          await client.query(
+            'SELECT 1 FROM contracts WHERE id = (SELECT contract_id FROM invoices WHERE id = $1) FOR SHARE',
+            [req.params.id],
+          );
+        }
         // ล็อกใบแจ้งหนี้ไว้ก่อน กันมีการรับเงินแทรกเข้ามาระหว่างยกเลิก
         const lock = await client.query('SELECT * FROM invoices WHERE id = $1 FOR UPDATE', [req.params.id]);
         const inv = lock.rows[0];

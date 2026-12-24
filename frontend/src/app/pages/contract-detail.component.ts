@@ -246,7 +246,7 @@ import { KpiComponent, LoadStateComponent } from '../core/ui.components';
               </div>
               <div class="field">
                 <label>วันที่ออกใบแจ้งหนี้</label>
-                <app-date-input [(ngModel)]="issueForm.issueDate" />
+                <app-date-input noFuture [(ngModel)]="issueForm.issueDate" />
               </div>
               @if (!isHire() && contract()?.pricingMode === 'PAY_PER_USE') {
                 <div class="field">

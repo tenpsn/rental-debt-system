@@ -283,7 +283,7 @@ import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <div class="grid grid-2">
               <div class="field"><label>เลขที่ IV *</label><input [(ngModel)]="edit.invoiceNo" maxlength="60" /></div>
-              <div class="field"><label>วันที่</label><app-date-input [(ngModel)]="edit.issueDate" /></div>
+              <div class="field"><label>วันที่</label><app-date-input noFuture [(ngModel)]="edit.issueDate" /></div>
             </div>
             @if (!edit.contractId) {
               <div class="field">
@@ -381,7 +381,7 @@ import { ActiveSwitchComponent, KpiComponent, LoadStateComponent } from '../core
           <div class="modal-head"><h2>บันทึกการจัดส่งใบแจ้งหนี้</h2></div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
             <div class="grid grid-2">
-              <div class="field"><label>วันที่ส่ง</label><app-date-input [(ngModel)]="delivery.deliveredOn" /></div>
+              <div class="field"><label>วันที่ส่ง</label><app-date-input noFuture [(ngModel)]="delivery.deliveredOn" /></div>
               <div class="field">
                 <label>วิธีจัดส่ง</label>
                 <select [(ngModel)]="delivery.method" (ngModelChange)="matchRecipient($event)">

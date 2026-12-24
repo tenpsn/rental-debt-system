@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ApiError } from '../lib/errors.js';
-import { cancelSchema, dateStr, parse } from '../lib/validate.js';
+import { cancelSchema, parse, pastDate } from '../lib/validate.js';
 import { authorize } from '../middleware/auth.js';
 import { audit } from '../lib/audit.js';
 import { lockInvoices } from '../lib/locks.js';
@@ -18,7 +18,7 @@ const createSchema = z.object({
   receiptNo: receiptNoSchema,
   hospitalId: z.string().uuid(),
   receiptType: z.enum(['RECEIPT', 'TAX_INVOICE']),
-  issueDate: dateStr,
+  issueDate: pastDate('วันที่ออกใบเสร็จ'),
   invoiceIds: z.array(z.string().uuid()).min(1, 'กรุณาเลือกใบแจ้งหนี้อย่างน้อย 1 ใบ').max(200),
   note: z.string().max(1000).optional().nullable(),
 });

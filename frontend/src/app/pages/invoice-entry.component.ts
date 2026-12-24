@@ -68,7 +68,7 @@ interface EntryRow {
           <div class="entry-grid">
             <div class="field">
               <label>วันที่</label>
-              <app-date-input [(ngModel)]="r.issueDate" />
+              <app-date-input noFuture [(ngModel)]="r.issueDate" />
             </div>
             <div class="field">
               <label>เลขที่ IV *</label>

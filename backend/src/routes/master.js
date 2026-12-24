@@ -364,6 +364,8 @@ export default function masterRoutes(db) {
     authorize('ADMIN'),
     asyncHandler(async (req, res) => {
       const b = parse(userSchema.partial(), req.body);
+      // เก็บอีเมลเป็นตัวพิมพ์เล็กเสมอ กันอีเมลซ้ำที่ต่างแค่ตัวพิมพ์
+      if (b.email) b.email = b.email.toLowerCase();
       const { rows: current } = await db.query('SELECT role, region_id, is_active FROM users WHERE id = $1', [req.params.id]);
       if (!current.length) throw ApiError.notFound('ไม่พบผู้ใช้');
       assertRepRegion(b.role ?? current[0].role, b.regionId !== undefined ? b.regionId : current[0].region_id);

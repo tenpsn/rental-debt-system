@@ -38,7 +38,7 @@ interface NewInvoiceRow {
           @if (withCreditNote) {
             <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
               <div class="field"><label for="credit-no">เลขที่ใบลดหนี้ *</label><input id="credit-no" [(ngModel)]="creditNote.creditNoteNo" maxlength="60" /></div>
-              <div class="field"><label>วันที่ *</label><app-date-input [(ngModel)]="creditNote.issueDate" /></div>
+              <div class="field"><label>วันที่ *</label><app-date-input noFuture [(ngModel)]="creditNote.issueDate" /></div>
               <div class="field">
                 <label for="credit-total">ยอดลดหนี้ รวม VAT *</label>
                 <input id="credit-total" type="number" min="0" step="0.01" [max]="remaining()" [(ngModel)]="creditNote.totalAmount" (ngModelChange)="splitEvenly()" />
@@ -57,7 +57,7 @@ interface NewInvoiceRow {
           @for (r of rows; track $index; let n = $index) {
             <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
               <div class="field"><label [for]="'new-no-' + n">ใบที่ {{ n + 1 }} เลขที่ IV *</label><input [id]="'new-no-' + n" [(ngModel)]="r.invoiceNo" maxlength="60" /></div>
-              <div class="field"><label>วันที่ *</label><app-date-input [(ngModel)]="r.issueDate" /></div>
+              <div class="field"><label>วันที่ *</label><app-date-input noFuture [(ngModel)]="r.issueDate" /></div>
               <div class="field"><label [for]="'new-total-' + n">ยอดรวม VAT *</label><input [id]="'new-total-' + n" type="number" min="0" step="0.01" [(ngModel)]="r.totalAmount" /></div>
             </div>
           }

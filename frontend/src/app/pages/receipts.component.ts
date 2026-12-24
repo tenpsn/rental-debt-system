@@ -130,7 +130,7 @@ type ReceiptSortKey = 'issueDate' | 'totalAmount';
                   <option value="RECEIPT">ใบเสร็จรับเงิน (ไม่มีใบกำกับภาษี)</option>
                 </select>
               </div>
-              <div class="field"><label>วันที่ออก</label><app-date-input [(ngModel)]="form.issueDate" /></div>
+              <div class="field"><label>วันที่ออก</label><app-date-input noFuture [(ngModel)]="form.issueDate" /></div>
             </div>
             <div class="grid grid-2">
               <div class="field">

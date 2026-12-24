@@ -479,6 +479,11 @@ export default function contractRoutes(db) {
         let regenerated = false;
         let cancelledInvoices = [];
         if (termsChanged) {
+          // ล็อกใบแจ้งหนี้ก่อน แล้วค่อยอ่านยอดรับชำระ จะได้เห็นเงินที่เพิ่งบันทึกระหว่างรอล็อก
+          await client.query(
+            `SELECT id FROM invoices WHERE contract_id = $1 AND status <> 'CANCELLED' ORDER BY id FOR UPDATE`,
+            [contract.id],
+          );
           const { rows: active } = await client.query(
             `SELECT i.id, i.invoice_no, i.total_amount,
                     (SELECT COUNT(*) FROM cheque_allocations a JOIN cheques ch ON ch.id = a.cheque_id
@@ -487,7 +492,7 @@ export default function contractRoutes(db) {
                     (SELECT r.receipt_no FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
                       WHERE ri.invoice_id = i.id AND ri.is_active LIMIT 1) AS receipt_no
                FROM invoices i WHERE i.contract_id = $1 AND i.status <> 'CANCELLED'
-              ORDER BY i.invoice_no FOR UPDATE OF i`,
+              ORDER BY i.invoice_no`,
             [contract.id],
           );
           // บิลที่ออกใบเสร็จแล้ว ต้องยกเลิกใบเสร็จก่อน

@@ -9,15 +9,7 @@ import { audit } from '../lib/audit.js';
 import { UUID_PATTERN, lookupDocRef } from '../lib/doc-ref.js';
 import { config } from '../config.js';
 import { todayIso } from '../lib/dates.js';
-
-// ชนิดไฟล์ที่รับ กับนามสกุลที่จะใช้ตั้งชื่อไฟล์
-const EXT_BY_MIME = {
-  'application/pdf': '.pdf',
-  'image/jpeg': '.jpg',
-  'image/png': '.png',
-  'image/tiff': '.tif',
-  'image/webp': '.webp',
-};
+import { EXTENSIONS_BY_MIME, detectMime, safeFileName } from '../lib/file-type.js';
 
 // ประเภทเอกสาร กับชื่อตารางและชื่อโฟลเดอร์ที่ใช้เก็บไฟล์
 const ENTITIES = {
@@ -42,7 +34,7 @@ const storage = multer.diskStorage({
   },
   // ตั้งชื่อไฟล์ใหม่ และใช้นามสกุลตามชนิดไฟล์ที่ตรวจแล้ว ไม่ใช้นามสกุลจากชื่อไฟล์เดิม
   filename: (_req, file, cb) => {
-    cb(null, `${crypto.randomUUID()}${EXT_BY_MIME[file.mimetype]}`);
+    cb(null, `${crypto.randomUUID()}${EXTENSIONS_BY_MIME[file.mimetype][0]}`);
   },
 });
 
@@ -54,7 +46,7 @@ const upload = multer({
     if (!ENTITIES[req.body.entityType]) {
       return cb(ApiError.badRequest('ประเภทเอกสารไม่ถูกต้อง'));
     }
-    if (!EXT_BY_MIME[file.mimetype]) {
+    if (!EXTENSIONS_BY_MIME[file.mimetype]) {
       return cb(ApiError.badRequest('รับเฉพาะไฟล์ PDF หรือรูปภาพ (JPG/PNG/TIFF)'));
     }
     cb(null, true);
@@ -71,7 +63,10 @@ export default function attachmentRoutes(db) {
     asyncHandler(async (req, res) => {
       if (!req.file) throw ApiError.badRequest('ไม่พบไฟล์ที่อัปโหลด');
       const { entityType, entityId } = req.body;
+      let mimeType;
       try {
+        mimeType = detectMime(req.file.path);
+        if (!mimeType) throw ApiError.badRequest('ไฟล์นี้ไม่ใช่ PDF หรือรูปภาพจริง หรือไฟล์เสีย');
         const entity = ENTITIES[entityType];
         if (!entity) throw ApiError.badRequest('ประเภทเอกสารไม่ถูกต้อง');
         if (!UUID_PATTERN.test(String(entityId ?? ''))) throw ApiError.badRequest('รหัสเอกสารไม่ถูกต้อง');
@@ -86,12 +81,12 @@ export default function attachmentRoutes(db) {
 
       const relativePath = path.relative(config.uploadDir, req.file.path);
       // เก็บชื่อไฟล์แบบ relative ต่อ uploadDir
-      const original = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
+      const original = safeFileName(Buffer.from(req.file.originalname, 'latin1').toString('utf8'), mimeType);
 
       const { rows } = await db.query(
         `INSERT INTO attachments (entity_type, entity_id, file_name, stored_name, mime_type, size_bytes, uploaded_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, created_at`,
-        [entityType, entityId, original, relativePath, req.file.mimetype, req.file.size, req.user.id],
+        [entityType, entityId, original, relativePath, mimeType, req.file.size, req.user.id],
       );
 
       // เก็บเลขที่เอกสารไว้ด้วย จะได้รู้ว่าไฟล์นี้แนบกับใบไหน
@@ -118,7 +113,7 @@ export default function attachmentRoutes(db) {
       res.setHeader('Content-Type', file.mime_type);
       res.setHeader(
         'Content-Disposition',
-        `${req.query.inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.file_name)}`,
+        `${req.query.inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(safeFileName(file.file_name, file.mime_type))}`,
       );
       fs.createReadStream(full).pipe(res);
     }),

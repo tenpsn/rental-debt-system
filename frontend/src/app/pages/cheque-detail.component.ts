@@ -38,13 +38,13 @@ import { AllocationTableComponent, CancelledNoteComponent, KpiComponent, LoadSta
             </select>
             @if (statusDateLabel(c.status); as label) {
               <div style="width:170px" [title]="label">
-                <app-date-input [(ngModel)]="statusDate" [attr.aria-label]="label" />
+                <app-date-input noFuture [(ngModel)]="statusDate" [attr.aria-label]="label" />
               </div>
             }
             @if (needsDepositForClear(c)) {
               <div style="width:170px" title="วันที่นำฝาก">
                 <div class="small muted">วันที่นำฝาก</div>
-                <app-date-input [(ngModel)]="depositDate" aria-label="วันที่นำฝาก" />
+                <app-date-input noFuture [(ngModel)]="depositDate" aria-label="วันที่นำฝาก" />
               </div>
             }
             <button class="btn primary" (click)="updateStatus()" [disabled]="busy() || newStatus === c.status">อัปเดตสถานะ</button>
